@@ -1,0 +1,2810 @@
+import React, { useEffect, useState } from 'react';
+import { useAuth, isSuperAdminIdentity } from '../context/AuthContext';
+import { useData } from '../context/DataContext';
+import { emitTopNotification } from '../context/NotificationContext';
+import {
+  X,
+  Store as StoreIcon,
+  Phone,
+  CreditCard,
+  CheckCircle2,
+  ChevronRight,
+  ArrowLeft,
+  Copy,
+  ExternalLink,
+  Sparkles,
+  AlertCircle,
+  Mail,
+  Lock,
+  FileText,
+  Download,
+  QrCode,
+  Eye,
+  EyeOff,
+  ShieldCheck
+} from 'lucide-react';
+import { ManualPaymentType, StoreSubscriptionPlan, SubscriptionPlanItem, DEFAULT_SUBSCRIPTION_PLANS } from '../types';
+import { apiDeleteDoc, apiGetOrder, apiQueryCollection, apiSetDoc, getBackendAuthHeaders, SERVER_TIMESTAMP_SENTINEL } from '../lib/backendApi';
+import { validateHarshPassword } from '../lib/passwordPolicy';
+import { auth, cleanFirestoreData } from '../lib/firebase';
+import { getAccountLookup, normalizeEmail, upsertAccountLookup } from '../lib/identityUtils';
+import {
+  generatePaymentReceiptPdf,
+  generateStoreDetailsPdf,
+  generateQrCodeDataUrl,
+  PaymentReceiptData,
+  StoreDetailsData
+} from '../lib/pdfGenerator';
+import { maskPhoneNumber } from '../lib/maskUtils';
+
+interface AuthModalProps {
+  isOpen: boolean;
+  initialMode?: 'signin' | 'signup';
+  onClose: () => void;
+  onShowToast: (msg: string) => void;
+}
+
+export const sanitizeDisplayError = (msg: string | null): string => {
+  if (!msg) return '';
+  const lower = String(msg).toLowerCase();
+  if (lower.includes('existing_store_wrong_password:')) {
+    const parts = msg.split(':');
+    return parts.slice(2).join(':').trim() || 'Please enter your store password or sign in with Google to access your store.';
+  }
+  if (lower.includes('existing_auth_password_mismatch')) {
+    return 'This email previously had an account with a different password. Enter your previous password, reset your password below, or sign in with Google to continue.';
+  }
+  if (lower.includes('unauthorized-domain') || lower.includes('unauthorized_domain')) {
+    return msg.replace(/^UNAUTHORIZED_DOMAIN:\s*/i, '').trim() ||
+      'This live domain is not authorized for sign-in yet. Add it to your Authentication Authorized domains list.';
+  }
+  if (
+    lower.includes('invalid-credential') ||
+    lower.includes('invalid credential') ||
+    lower.includes('wrong-password') ||
+    lower.includes('auth/invalid-credential') ||
+    lower.includes('auth/wrong-password') ||
+    lower.includes('error (auth/')
+  ) {
+    return 'Invalid credentials entered. Please check your email and password and try again.';
+  }
+  if (lower.includes('email_overwritten') || lower.includes('replaced on your account')) {
+    return 'This email address has been replaced on your account. Please log in using your updated email address.';
+  }
+  if (lower.includes('account_not_found_or_deleted') || lower.includes('user-not-found') || lower.includes('auth/user-not-found')) {
+    return 'No account exists for this email yet. Please fill in the form below to create your account and store.';
+  }
+  if (lower.includes('pending_activation')) {
+    return 'Access Denied: Your store account is awaiting email confirmation. Please click the activation link sent to your email before logging in.';
+  }
+  if (lower.includes('email-already-in-use')) {
+    return 'Please sign in with your password or Google to access the account linked to this email.';
+  }
+  if (lower.includes('weak-password')) {
+    return 'Password is too weak. Use at least 8 characters combining uppercase, lowercase, numbers, and special characters.';
+  }
+  if (lower.includes('invalid-email')) {
+    return 'Please enter a valid email address.';
+  }
+  if (lower.includes('user-disabled')) {
+    return 'This account has been disabled. Please contact customer support.';
+  }
+  if (lower.includes('too-many-requests')) {
+    return 'Too many login attempts. Please wait a moment and try again.';
+  }
+  if (lower.includes('network-request-failed')) {
+    return 'Network connection issue. Please check your internet connection.';
+  }
+  if (lower.includes('popup-closed-by-user') || lower.includes('cancelled-popup-request')) {
+    return '';
+  }
+
+  let clean = msg;
+  clean = clean.replace(/FirebaseError:\s*/gi, '');
+  clean = clean.replace(/Firebase:\s*/gi, '');
+  clean = clean.replace(/Error\s*\(auth\/[a-zA-Z0-9-]+\)\.?/gi, 'Invalid credentials.');
+  clean = clean.replace(/\(auth\/[a-zA-Z0-9-]+\)/gi, '');
+  clean = clean.replace(/auth\/[a-zA-Z0-9-]+/gi, '');
+  clean = clean.replace(/firebase/gi, 'system');
+  clean = clean.replace(/firestore/gi, 'database');
+  return clean.trim() || 'Invalid credentials entered. Please check your email and password and try again.';
+};
+
+const formatAuthError = (err: any): string => {
+  if (!err) return 'Authentication failed. Please verify your credentials.';
+  const raw = String(err?.code || err?.message || err);
+  return sanitizeDisplayError(raw);
+};
+
+export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'signin', onClose, onShowToast }) => {
+  const { user, userProfile, signInWithGoogle, signInWithEmail, signUpWithEmail, resetPassword } = useAuth();
+  const { stores, createStore, activateStoreSubscription, setActiveStoreSlug, subscriptionPlans, checkIdentityAvailability, createOrder, updateOrderStatus } = useData();
+
+  // Active plans configured by admin (falling back to standard defaults if empty)
+  const activePlans: SubscriptionPlanItem[] =
+    subscriptionPlans && subscriptionPlans.length > 0
+      ? subscriptionPlans.filter((p) => p.active !== false)
+      : DEFAULT_SUBSCRIPTION_PLANS;
+
+  // Mode: 'signin' | 'signup' | 'forgot_password'
+  const [mode, setMode] = useState<'signin' | 'signup' | 'forgot_password'>(initialMode);
+
+  // Signin fields
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [showSignInPassword, setShowSignInPassword] = useState(false);
+
+  // Forgot password
+  const [forgotEmail, setForgotEmail] = useState('');
+  const [resetSent, setResetSent] = useState(false);
+
+  // Store Owner Signup fields
+  const [name, setName] = useState('');
+  const [regPassword, setRegPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
+  const [showRegPassword, setShowRegPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+  const [storeName, setStoreName] = useState('');
+  const [storeContactEmail, setStoreContactEmail] = useState('');
+  const [storePhone, setStorePhone] = useState('');
+  const [paymentType, setPaymentType] = useState<ManualPaymentType>('paybill');
+  const [paybillNumber, setPaybillNumber] = useState('');
+  const [accountNumber, setAccountNumber] = useState('');
+  const [tillNumber, setTillNumber] = useState('');
+
+  // Subscription step
+  const [signupStep, setSignupStep] = useState<'details' | 'subscription' | 'created'>('details');
+  const [selectedPlan, setSelectedPlan] = useState<StoreSubscriptionPlan>('starter');
+  const [subPhone, setSubPhone] = useState('');
+  const [subPaymentStatus, setSubPaymentStatus] = useState<'idle' | 'initiating' | 'waiting' | 'success'>('idle');
+  const [subTimer, setSubTimer] = useState(180);
+  const [subOrderId, setSubOrderId] = useState<string | null>(null);
+  const [subCheckoutRequestId, setSubCheckoutRequestId] = useState('');
+  const [subLiveGateway, setSubLiveGateway] = useState(false);
+  const pendingSubProvisionRef = React.useRef<{
+    ownerUid: string;
+    createdUser: any;
+    cleanEmail: string;
+    payerPhone: string;
+    planInfo: SubscriptionPlanItem;
+    planFee: number;
+    planDuration: number;
+  } | null>(null);
+  const [createdStoreSlug, setCreatedStoreSlug] = useState('');
+
+  // Created Store Notification & PDF attachments
+  const [paymentReceiptDoc, setPaymentReceiptDoc] = useState<PaymentReceiptData | null>(null);
+  const [storeDetailsDoc, setStoreDetailsDoc] = useState<StoreDetailsData | null>(null);
+  const [storeQrCodeUrl, setStoreQrCodeUrl] = useState<string | null>(null);
+  const [generatedStoreNumber, setGeneratedStoreNumber] = useState<string>('');
+  const [activationDateDisplay, setActivationDateDisplay] = useState<string>('');
+  const [expiryDateDisplay, setExpiryDateDisplay] = useState<string>('');
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [loginNotice, setLoginNotice] = useState<string | null>(null);
+  const [needsPasswordRecovery, setNeedsPasswordRecovery] = useState(false);
+  const [recoveryResetSent, setRecoveryResetSent] = useState(false);
+
+  // Reset transient errors and sync initialMode cleanly whenever modal opens (placed before early return)
+  useEffect(() => {
+    if (isOpen) {
+      setMode(initialMode);
+      setError(null);
+      setLoginNotice(null);
+      setNeedsPasswordRecovery(false);
+      setRecoveryResetSent(false);
+      setSignupStep('details');
+      setSubPaymentStatus('idle');
+      setSubOrderId(null);
+      setSubCheckoutRequestId('');
+      setSubLiveGateway(false);
+      pendingSubProvisionRef.current = null;
+      if (user) {
+        const signedInEmail = userProfile?.email || user.email || '';
+        const signedInName = userProfile?.displayName || user.displayName || '';
+        if (signedInEmail) setEmail(signedInEmail);
+        if (signedInName) setName((prev) => prev || signedInName);
+      }
+    }
+  }, [isOpen, initialMode]);
+
+  // Surface any AuthModal error at the top of the system & auto-clear after 5 seconds
+  useEffect(() => {
+    if (!error) return;
+    emitTopNotification(sanitizeDisplayError(error), 'error');
+    const timer = setTimeout(() => {
+      setError(null);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [error]);
+
+  useEffect(() => {
+    if (!loginNotice) return;
+    emitTopNotification(loginNotice, 'info');
+    const timer = setTimeout(() => {
+      setLoginNotice(null);
+    }, 5000);
+    return () => clearTimeout(timer);
+  }, [loginNotice]);
+
+  // Countdown & real-time M-Pesa STK polling for paid store subscription
+  useEffect(() => {
+    if (subPaymentStatus !== 'waiting' || !subOrderId) return;
+
+    let isMounted = true;
+    let pollCount = 0;
+    let settled = false;
+
+    const timerInterval = setInterval(() => {
+      setSubTimer((prev) => {
+        if (prev <= 1) {
+          clearInterval(timerInterval);
+          if (!settled && isMounted) {
+            settled = true;
+            updateOrderStatus(subOrderId, 'cancelled', undefined, 'Subscription STK push timed out after 3 minutes').catch(() => {});
+            setError('M-Pesa subscription payment timed out after 3 minutes. Please try again.');
+            setSubPaymentStatus('idle');
+            setSubOrderId(null);
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    const completePaidProvisioning = async (confirmedReceipt: string) => {
+      if (settled) return;
+      settled = true;
+      const ctx = pendingSubProvisionRef.current;
+      if (!ctx) return;
+
+      try {
+        const baseSlug = storeName
+          .toLowerCase()
+          .trim()
+          .replace(/[^a-z0-9]/g, '-')
+          .replace(/-+/g, '-');
+        const uniqueSlug = `${baseSlug}-${Math.floor(1000 + Math.random() * 9000)}`;
+        const storeNumber = 'STORE-' + Math.floor(100000 + Math.random() * 900000);
+        const now = new Date();
+        const planExpires = new Date(Date.now() + ctx.planDuration * 24 * 60 * 60 * 1000).toISOString();
+        const activationDateStr = now.toLocaleDateString('en-KE', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const expiryDateStr = new Date(planExpires).toLocaleDateString('en-KE', { year: 'numeric', month: 'short', day: 'numeric' });
+        const fullStoreUrl = `${window.location.origin}/?store=${encodeURIComponent(uniqueSlug)}`;
+
+        const storeDocId = await createStore({
+          storeNumber,
+          slug: uniqueSlug,
+          name: storeName.trim(),
+          ownerUid: ctx.ownerUid,
+          ownerEmail: ctx.cleanEmail,
+          contactEmail: storeContactEmail.trim() || ctx.cleanEmail,
+          contactPhone: storePhone.trim(),
+          verified: true,
+          active: true,
+          theme: 'emerald',
+          paymentConfig: {
+            type: paymentType,
+            paybillNumber: paymentType === 'paybill' || paymentType === 'both' ? paybillNumber.trim() : undefined,
+            accountNumber: paymentType === 'paybill' || paymentType === 'both' ? accountNumber.trim() : undefined,
+            tillNumber: paymentType === 'till' || paymentType === 'both' ? tillNumber.trim() : undefined,
+          },
+          subscription: {
+            plan: ctx.planInfo.id,
+            planName: ctx.planInfo.name,
+            status: 'active',
+            expiresAt: planExpires,
+            monthlyFee: ctx.planFee,
+            durationDays: ctx.planDuration,
+            paidAt: now.toISOString(),
+            mpesaReceipt: confirmedReceipt,
+          },
+        });
+
+        if (ctx.createdUser && !isSuperAdminIdentity(ctx.createdUser)) {
+          try {
+            await apiSetDoc(
+              'users',
+              ctx.ownerUid,
+              cleanFirestoreData({
+                uid: ctx.ownerUid,
+                email: ctx.cleanEmail,
+                authEmail: normalizeEmail(ctx.createdUser.email || ctx.cleanEmail),
+                displayName: (name || storeName).trim(),
+                status: 'approved',
+                role: 'store_owner',
+                accountIntent: 'store_owner',
+                storeId: storeDocId,
+                storeSlug: uniqueSlug,
+                storeNumber,
+                phone: storePhone.trim(),
+                emailVerified: true,
+                approvedAt: SERVER_TIMESTAMP_SENTINEL,
+                updatedAt: SERVER_TIMESTAMP_SENTINEL,
+              }),
+              true
+            );
+            await upsertAccountLookup({
+              uid: ctx.ownerUid,
+              email: ctx.cleanEmail,
+              authEmail: normalizeEmail(ctx.createdUser.email || ctx.cleanEmail),
+              phone: storePhone.trim(),
+            });
+          } catch (usrErr) {
+            console.warn('Store owner sync notice:', usrErr);
+          }
+        }
+
+        await activateStoreSubscription(storeDocId, {
+          plan: ctx.planInfo.id,
+          planName: ctx.planInfo.name,
+          status: 'active',
+          monthlyFee: ctx.planFee,
+          durationDays: ctx.planDuration,
+          paidAt: now.toISOString(),
+          expiresAt: planExpires,
+          mpesaReceipt: confirmedReceipt,
+        });
+
+        setCreatedStoreSlug(uniqueSlug);
+        setGeneratedStoreNumber(storeNumber);
+        setActivationDateDisplay(activationDateStr);
+        setExpiryDateDisplay(expiryDateStr);
+
+        let storeQrDataUrl = '';
+        try {
+          storeQrDataUrl = await generateQrCodeDataUrl(fullStoreUrl);
+          setStoreQrCodeUrl(storeQrDataUrl);
+        } catch (qrErr) {
+          console.warn('QR code generation notice:', qrErr);
+        }
+
+        setPaymentReceiptDoc({
+          receiptNo: confirmedReceipt,
+          storeName: storeName.trim(),
+          storeNumber,
+          ownerName: name || storeName.trim(),
+          ownerEmail: ctx.cleanEmail,
+          payerPhone: ctx.payerPhone,
+          planName: ctx.planInfo.name,
+          amount: ctx.planFee,
+          paidAt: activationDateStr,
+          expiresAt: expiryDateStr,
+          storeUrl: fullStoreUrl,
+          qrCodeDataUrl: storeQrDataUrl || undefined,
+        });
+        setStoreDetailsDoc({
+          storeNumber,
+          storeName: storeName.trim(),
+          ownerName: name || storeName.trim(),
+          storeUrl: fullStoreUrl,
+          storeEmail: ctx.cleanEmail,
+          contactPhone: storePhone.trim(),
+          contactEmail: storeContactEmail.trim() || ctx.cleanEmail,
+          activationDate: activationDateStr,
+          expiryDate: expiryDateStr,
+          planName: ctx.planInfo.name,
+          qrCodeDataUrl: storeQrDataUrl || undefined,
+        });
+
+        setActiveStoreSlug(uniqueSlug);
+        const url = new URL(window.location.href);
+        url.searchParams.set('store', uniqueSlug);
+        window.history.pushState({}, '', url.toString());
+
+        if (isMounted) {
+          setSubPaymentStatus('success');
+          setSignupStep('created');
+          setSubOrderId(null);
+          onShowToast(`Store ${storeNumber} is now ACTIVE! Receipt ${confirmedReceipt}. Opening ${storeName.trim()}...`);
+          setTimeout(() => {
+            onClose();
+          }, 1500);
+        }
+      } catch (err: any) {
+        if (isMounted) {
+          setError(err?.message || 'Payment confirmed, but store activation failed. Please contact support.');
+          setSubPaymentStatus('idle');
+        }
+      }
+    };
+
+    const pollSubscriptionStatus = async () => {
+      if (settled) return;
+      pollCount += 1;
+      try {
+        const orderSnap = await apiGetOrder<{
+          status?: string;
+          mpesaRef?: string;
+          failureMessage?: string;
+          callbackConfirmed?: boolean;
+        }>(subOrderId).catch(() => null);
+        if (orderSnap?.exists && orderSnap.order && isMounted && !settled) {
+          const st = orderSnap.order.status;
+          if (st === 'completed' && orderSnap.order.mpesaRef) {
+            await completePaidProvisioning(orderSnap.order.mpesaRef);
+            return;
+          } else if (st === 'insufficient_funds') {
+            settled = true;
+            setError(`‼️ Insufficient funds on ${maskPhoneNumber(subPhone)} please top up to continue`);
+            setSubPaymentStatus('idle');
+            setSubOrderId(null);
+            return;
+          } else if (st === 'cancelled' || st === 'failed') {
+            settled = true;
+            const cancelMsg = orderSnap.order.failureMessage || `❌ Payment has been cancelled on ${maskPhoneNumber(subPhone)}.`;
+            setError(cancelMsg);
+            onShowToast(cancelMsg);
+            setSubPaymentStatus('idle');
+            setSubOrderId(null);
+            return;
+          }
+        }
+
+        const authHdrs = await getBackendAuthHeaders();
+        const res = await fetch(`/api/v1/payments/status/${subOrderId}`, { headers: authHdrs });
+        if (res.ok && isMounted && !settled) {
+          const data = await res.json().catch(() => ({}));
+          if (data.status === 'completed' && data.callbackConfirmed && data.mpesaRef) {
+            await completePaidProvisioning(data.mpesaRef);
+            return;
+          } else if (data.status === 'insufficient_funds') {
+            settled = true;
+            await updateOrderStatus(subOrderId, 'insufficient_funds', undefined, 'Insufficient funds in M-Pesa account').catch(() => {});
+            setError(`‼️ Insufficient funds on ${maskPhoneNumber(subPhone)} please top up to continue`);
+            setSubPaymentStatus('idle');
+            setSubOrderId(null);
+            return;
+          } else if (data.status === 'cancelled' || data.status === 'failed') {
+            settled = true;
+            const isCancel = data.status === 'cancelled';
+            const failMsg =
+              data.failureMessage ||
+              (isCancel ? `❌ Payment has been cancelled on ${maskPhoneNumber(subPhone)}.` : `Payment could not be completed on ${maskPhoneNumber(subPhone)}.`);
+            if (isCancel) {
+              await updateOrderStatus(subOrderId, 'cancelled', undefined, failMsg).catch(() => {});
+            }
+            setError(failMsg);
+            onShowToast(failMsg);
+            setSubPaymentStatus('idle');
+            setSubOrderId(null);
+            return;
+          }
+        }
+
+        if (subLiveGateway && subCheckoutRequestId && pollCount >= 12 && pollCount % 6 === 0) {
+          const qRes = await fetch(
+            `/api/v1/payments/query-stk/${encodeURIComponent(subCheckoutRequestId)}?mode=till&orderId=${encodeURIComponent(subOrderId)}`,
+            { headers: authHdrs }
+          );
+          if (qRes.ok && isMounted && !settled) {
+            const qData = await qRes.json().catch(() => ({}));
+            if (qData.liveQuery) {
+              if (qData.normalizedStatus === 'completed' && qData.callbackConfirmed && qData.mpesaRef) {
+                await completePaidProvisioning(qData.mpesaRef);
+              } else if (qData.normalizedStatus === 'insufficient_funds') {
+                settled = true;
+                await updateOrderStatus(subOrderId, 'insufficient_funds', undefined, qData.failureMessage).catch(() => {});
+                setError(`‼️ Insufficient funds on ${maskPhoneNumber(subPhone)} please top up to continue`);
+                setSubPaymentStatus('idle');
+                setSubOrderId(null);
+              } else if (qData.normalizedStatus === 'cancelled') {
+                settled = true;
+                const failMsg = qData.failureMessage || `❌ Payment has been cancelled on ${maskPhoneNumber(subPhone)}.`;
+                await updateOrderStatus(subOrderId, 'cancelled', undefined, failMsg).catch(() => {});
+                setError(failMsg);
+                onShowToast(failMsg);
+                setSubPaymentStatus('idle');
+                setSubOrderId(null);
+              }
+            }
+          }
+        }
+      } catch {
+        // Polling network tolerance
+      }
+    };
+
+    pollSubscriptionStatus();
+    const pollInterval = setInterval(pollSubscriptionStatus, 2000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(timerInterval);
+      clearInterval(pollInterval);
+    };
+  }, [subPaymentStatus, subOrderId, subLiveGateway, subCheckoutRequestId]);
+
+  if (!isOpen) return null;
+
+  const isUsingSignedInAccount = Boolean(
+    user &&
+      normalizeEmail(email) &&
+      normalizeEmail(userProfile?.email || user.email) === normalizeEmail(email)
+  );
+
+  const cleanTypedSignupEmail = email.trim().toLowerCase();
+  const matchedExistingStoreInForm =
+    mode === 'signup' && signupStep === 'details' && cleanTypedSignupEmail
+      ? stores.find(
+          (s) =>
+            (s.ownerEmail && s.ownerEmail.toLowerCase().trim() === cleanTypedSignupEmail) ||
+            (s.contactEmail && s.contactEmail.toLowerCase().trim() === cleanTypedSignupEmail)
+        )
+      : undefined;
+
+  const selectedPlanObj =
+    activePlans.find((p) => p.id === selectedPlan) ||
+    activePlans[0] ||
+    DEFAULT_SUBSCRIPTION_PLANS[0];
+  const isSelectedPlanFree = Number(selectedPlanObj?.price ?? 0) <= 0;
+
+  // Helper to find store strictly registered to a specific user email or UID
+  const findRegisteredStore = async (userUid?: string, userEmail?: string | null) => {
+    const cleanEmail = userEmail?.trim().toLowerCase();
+    
+    // 1. In-memory check
+    let matchingStore = stores.find(
+      (s) =>
+        (userUid && s.ownerUid === userUid) ||
+        (cleanEmail && s.ownerEmail && s.ownerEmail.toLowerCase() === cleanEmail) ||
+        (cleanEmail && s.contactEmail && s.contactEmail.toLowerCase() === cleanEmail)
+    );
+
+    // 2. Direct database query fallback (including updated login email lookup -> ownerUid)
+    if (!matchingStore && (userUid || cleanEmail)) {
+      try {
+        let resolvedOwnerUid = userUid;
+        if (!resolvedOwnerUid && cleanEmail) {
+          const lookup = await getAccountLookup('email', cleanEmail);
+          if (lookup && lookup.active !== false && lookup.uid) {
+            resolvedOwnerUid = lookup.uid;
+            matchingStore = stores.find((s) => s.ownerUid === resolvedOwnerUid);
+          }
+        }
+
+        if (!matchingStore) {
+          const queries = [];
+          if (resolvedOwnerUid) {
+            queries.push(
+              apiQueryCollection('stores', {
+                filters: [{ field: 'ownerUid', op: '==', value: resolvedOwnerUid }],
+                limitCount: 1,
+              })
+            );
+          }
+          if (cleanEmail) {
+            queries.push(
+              apiQueryCollection('stores', {
+                filters: [{ field: 'ownerEmail', op: '==', value: cleanEmail }],
+                limitCount: 1,
+              })
+            );
+            queries.push(
+              apiQueryCollection('stores', {
+                filters: [{ field: 'contactEmail', op: '==', value: cleanEmail }],
+                limitCount: 1,
+              })
+            );
+          }
+          const results = await Promise.all(queries);
+          for (const docs of results) {
+            if (docs && docs.length > 0) {
+              matchingStore = { id: docs[0].id, ...(docs[0].data as any) } as any;
+              break;
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Store query notice:', err);
+      }
+    }
+
+    return matchingStore;
+  };
+
+  // Helper to direct an authenticated owner straight into their store
+  const redirectToStore = (targetStore: { slug: string; name: string }, toastMessage?: string) => {
+    setActiveStoreSlug(targetStore.slug);
+    const url = new URL(window.location.href);
+    url.searchParams.set('store', targetStore.slug);
+    window.history.pushState({}, '', url.toString());
+    onShowToast(toastMessage || `Welcome back! Opening your store "${targetStore.name}"...`);
+    onClose();
+  };
+
+  const switchToStoreLoginScreen = (storeObj: { name?: string }, targetEmail: string, customNotice?: string) => {
+    const notice =
+      customNotice ||
+      `Store "${storeObj.name || targetEmail}" is registered to ${targetEmail}. Enter your password or sign in with Google below to open it.`;
+    setError(null);
+    setNeedsPasswordRecovery(false);
+    setRecoveryResetSent(false);
+    setEmail(targetEmail);
+    setForgotEmail(targetEmail);
+    setPassword('');
+    setRegPassword('');
+    setConfirmPassword('');
+    setSignupStep('details');
+    setMode('signin');
+    setLoginNotice(notice);
+    onShowToast(`Sign in below to open "${storeObj.name || targetEmail}".`);
+  };
+
+  // Allow login to an email's existing active store instead of throwing a duplicate-store error
+  const handleExistingStoreAccess = async (existingStore: any, cleanEmail: string) => {
+    const activeSignedInEmail = normalizeEmail(userProfile?.email || auth.currentUser?.email);
+    const currentMatchesStore =
+      auth.currentUser &&
+      (auth.currentUser.uid === existingStore.ownerUid ||
+        activeSignedInEmail === cleanEmail);
+
+    if (currentMatchesStore) {
+      redirectToStore(existingStore, `Welcome back! Directing you to your store "${existingStore.name}"...`);
+      return;
+    }
+
+    if (regPassword.trim().length >= 6) {
+      setLoading(true);
+      try {
+        const loggedUser = await signInWithEmail(cleanEmail, regPassword);
+        if (loggedUser) {
+          if (isSuperAdminIdentity(loggedUser)) {
+            setActiveStoreSlug(null);
+            const url = new URL(window.location.href);
+            url.searchParams.delete('store');
+            window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
+            onShowToast('Welcome Super Admin! Directing you to the main store...');
+            onClose();
+            return;
+          }
+          const resolvedStore = (await findRegisteredStore(loggedUser.uid, cleanEmail)) || existingStore;
+          redirectToStore(resolvedStore, `Signed in! Opening your store "${resolvedStore.name}"...`);
+          return;
+        }
+      } catch (loginErr: any) {
+        const raw = String(loginErr?.message || loginErr?.code || loginErr);
+        if (raw.includes('EMAIL_OVERWRITTEN')) {
+          const msg = 'This email address has been replaced on your account. Please log in using your updated email address.';
+          setError(msg);
+          onShowToast(msg);
+          return;
+        }
+        console.warn('Direct existing-store login notice:', loginErr?.code || loginErr);
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    switchToStoreLoginScreen(existingStore, cleanEmail);
+  };
+
+  // 1. Google Sign-In
+  const handleGoogleLogin = async () => {
+    setError(null);
+    setLoading(true);
+    try {
+      const loggedUser = await signInWithGoogle();
+      if (loggedUser) {
+        const isSuper = isSuperAdminIdentity(loggedUser);
+
+        if (isSuper) {
+          // Super admin is ALWAYS directed to the main store
+          setActiveStoreSlug(null);
+          const url = new URL(window.location.href);
+          url.searchParams.delete('store');
+          window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
+          onShowToast('Welcome Super Admin! Directing you to the main store...');
+        } else {
+          const matchingStore = await findRegisteredStore(loggedUser.uid, loggedUser.email);
+          if (matchingStore) {
+            // Direct strictly to their own store and NOT to a store registered to a different email
+            setActiveStoreSlug(matchingStore.slug);
+            const url = new URL(window.location.href);
+            url.searchParams.set('store', matchingStore.slug);
+            window.history.pushState({}, '', url.toString());
+            onShowToast(`Welcome back! Directing you to your store "${matchingStore.name}"...`);
+          } else {
+            // Normal user without a store -> Ensure they are at main store
+            setActiveStoreSlug(null);
+            const url = new URL(window.location.href);
+            url.searchParams.delete('store');
+            window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
+            onShowToast('Signed in successfully with Google!');
+          }
+        }
+        onClose();
+      }
+    } catch (err: any) {
+      if (
+        err?.code === 'auth/popup-closed-by-user' ||
+        err?.code === 'auth/cancelled-popup-request'
+      ) {
+        return;
+      }
+      const friendlyMsg = formatAuthError(err);
+      setError(friendlyMsg);
+      onShowToast(friendlyMsg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 2. Email & Password Sign-In
+  const handleSignIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      const loggedUser = await signInWithEmail(email, password);
+      setLoginNotice(null);
+      const cleanEmail = email.trim().toLowerCase();
+      const userUid = loggedUser?.uid;
+
+      const isSuper =
+        isSuperAdminIdentity(loggedUser) ||
+        userUid === 'fgCRw7s42WVIbOQ7p2GnJTbrVHe2';
+
+      if (isSuper) {
+        // Super Admin is ALWAYS directed to the central / main store
+        setActiveStoreSlug(null);
+        const url = new URL(window.location.href);
+        url.searchParams.delete('store');
+        window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
+        onShowToast('Welcome Super Admin! Directing you to the main store...');
+      } else {
+        // Find store registered to this specific user's email or UID
+        const matchingStore = await findRegisteredStore(userUid, cleanEmail);
+
+        if (matchingStore) {
+          // Direct strictly to their own store and NOT to a store registered to a different email
+          setActiveStoreSlug(matchingStore.slug);
+          const url = new URL(window.location.href);
+          url.searchParams.set('store', matchingStore.slug);
+          window.history.pushState({}, '', url.toString());
+          onShowToast(`Welcome back! Directing you to your store "${matchingStore.name}"...`);
+        } else {
+          // User has no personal store -> Direct to main marketplace
+          setActiveStoreSlug(null);
+          const url = new URL(window.location.href);
+          url.searchParams.delete('store');
+          window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
+          onShowToast('Signed in successfully!');
+        }
+      }
+
+      onClose();
+    } catch (err: any) {
+      console.warn('Authentication notice:', err?.code || err);
+      const raw = String(err?.message || err?.code || err);
+      const typedEmail = email.trim();
+
+      // Requirement: Reject login with replaced/overwritten login email
+      if (raw.includes('EMAIL_OVERWRITTEN')) {
+        setEmail('');
+        setPassword('');
+        const msg = 'This email address has been replaced on your account. Please log in using your updated email address.';
+        setError(msg);
+        onShowToast(msg);
+        return;
+      }
+
+      // If no account exists yet in auth, preserve email and guide user cleanly to Create Account
+      if (
+        raw.includes('ACCOUNT_NOT_FOUND_OR_DELETED') ||
+        err?.code === 'auth/user-not-found' ||
+        raw.includes('user-not-found')
+      ) {
+        setPassword('');
+        setEmail(typedEmail);
+        const msg = 'No account exists for this email yet. You can create a new account and store below.';
+        setError(msg);
+        onShowToast(msg);
+        setMode('signup');
+        setSignupStep('details');
+        return;
+      }
+
+      // On wrong details or failed login, clear password (preserve email when guiding into a specific store)
+      if (!loginNotice) {
+        setEmail('');
+      }
+      setPassword('');
+
+      // Requirement: Deny login if store account is pending confirmation email activation
+      if (raw.includes('PENDING_ACTIVATION')) {
+        const msg = 'Access Denied: Your store account is awaiting email confirmation. Please check your inbox and click the activation link before logging in.';
+        setError(msg);
+        onShowToast(msg);
+        return;
+      }
+
+      const friendlyMsg = formatAuthError(err);
+      setError(friendlyMsg);
+      onShowToast(friendlyMsg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 3. Password Reset Request
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!forgotEmail.trim()) {
+      setError('Please enter your email address to receive reset instructions.');
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      await resetPassword(forgotEmail.trim());
+      setResetSent(true);
+      onShowToast(`Password reset link sent to ${forgotEmail.trim()}! Please check your inbox.`);
+    } catch (err: any) {
+      console.warn('Password reset notice:', err?.code || err);
+      const friendlyMsg = formatAuthError(err);
+      setError(friendlyMsg);
+      onShowToast(friendlyMsg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 4. Store Owner Registration Step 1
+  const handleSignUpStep1 = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setLoginNotice(null);
+
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      setError('Please provide your email address.');
+      return;
+    }
+
+    // Reject previous overwritten emails immediately
+    const typedLookup = await getAccountLookup('email', cleanEmail);
+    if (typedLookup && typedLookup.active === false) {
+      const msg = 'This email address has been replaced on your account and is no longer accepted. Please log in using your updated email address.';
+      setError(msg);
+      onShowToast(msg);
+      return;
+    }
+
+    // If this email already has an active store registered, log the user directly into that store (never return an error)
+    const existingStore = await findRegisteredStore(undefined, cleanEmail);
+    if (existingStore) {
+      await handleExistingStoreAccess(existingStore, cleanEmail);
+      return;
+    }
+
+    if (!isUsingSignedInAccount) {
+      if (regPassword !== confirmPassword) {
+        setError('Passwords do not match. Please re-enter.');
+        return;
+      }
+      const pwdCheck = validateHarshPassword(regPassword);
+      if (!pwdCheck.valid) {
+        setError(pwdCheck.error || 'Password must contain at least 8 characters with uppercase, lowercase, numbers, and special characters.');
+        return;
+      }
+    }
+    if (!storeName.trim()) {
+      setError('Please provide your Store Name.');
+      return;
+    }
+    if (!storePhone.trim()) {
+      setError('Please provide your Store Contact Phone number.');
+      return;
+    }
+
+    // Check identity uniqueness excluding current signed-in user (and only enforce orphaned email lookup if another active user/store owns it)
+    const identityCheck = await checkIdentityAvailability(cleanEmail, storePhone.trim(), user?.uid);
+    if (identityCheck.phoneTaken) {
+      const msg = identityCheck.message || 'This phone number is already registered to another account.';
+      setError(msg);
+      onShowToast(msg);
+      return;
+    }
+    if (identityCheck.emailTaken && isUsingSignedInAccount) {
+      const msg = identityCheck.message || 'This email address is already registered to another account.';
+      setError(msg);
+      onShowToast(msg);
+      return;
+    }
+
+    if (paymentType === 'paybill') {
+      if (!paybillNumber.trim() || !accountNumber.trim()) {
+        setError('Please enter both Paybill Number and Account Number.');
+        return;
+      }
+    } else if (paymentType === 'till') {
+      if (!tillNumber.trim()) {
+        setError('Please enter your Till Number.');
+        return;
+      }
+    } else if (paymentType === 'both') {
+      if (!paybillNumber.trim() || !accountNumber.trim() || !tillNumber.trim()) {
+        setError('Please provide Paybill Number, Account Number, and Till Number.');
+        return;
+      }
+    }
+
+    setNeedsPasswordRecovery(false);
+    setRecoveryResetSent(false);
+    setSubPhone(storePhone.trim());
+    setSignupStep('subscription');
+  };
+
+  // 5. Store Owner Subscription Payment & Provisioning
+  const handleInitiateSubscriptionPayment = async () => {
+    const planInfo = activePlans.find((p) => p.id === selectedPlan) || activePlans[0] || DEFAULT_SUBSCRIPTION_PLANS[0];
+    const planFee = Number(planInfo.price ?? 0);
+    const isFreePlan = planFee <= 0;
+
+    const cleanSubPhone = subPhone.replace(/\s+/g, '').replace(/-/g, '').replace(/\+/g, '').replace(/^254/, '0');
+    if (!isFreePlan && !/^(07|01)[0-9]{8}$/.test(cleanSubPhone)) {
+      setError('Please enter a valid Kenyan M-Pesa phone number (e.g. 07******78 or 01******45) for subscription payment.');
+      return;
+    }
+
+    const cleanEmail = email.trim().toLowerCase();
+
+    const typedLookup = await getAccountLookup('email', cleanEmail);
+    if (typedLookup && typedLookup.active === false) {
+      const msg = 'This email address has been replaced on your account and is no longer accepted. Please log in using your updated email address.';
+      setError(msg);
+      onShowToast(msg);
+      return;
+    }
+
+    // If this email already has an active store, log the user straight into that store instead of returning an error
+    const existingStore = await findRegisteredStore(undefined, cleanEmail);
+    if (existingStore) {
+      await handleExistingStoreAccess(existingStore, cleanEmail);
+      return;
+    }
+
+    setError(null);
+    setNeedsPasswordRecovery(false);
+    setSubPaymentStatus('initiating');
+
+    try {
+      // 1. Reuse signed-in user if email matches active profile email, or run unified signUpWithEmail
+      let createdUser: any = null;
+      const currentAuthMatches =
+        auth.currentUser &&
+        normalizeEmail(userProfile?.email || auth.currentUser.email) === cleanEmail;
+
+      if (currentAuthMatches && auth.currentUser) {
+        createdUser = auth.currentUser;
+        try {
+          await apiDeleteDoc('deleted_accounts', createdUser.uid);
+        } catch (_) {}
+      } else {
+        createdUser = await signUpWithEmail(
+          email,
+          regPassword,
+          name || storeName,
+          'store_owner',
+          null,
+          storePhone.trim()
+        );
+      }
+
+      const ownerUid = createdUser?.uid || 'pending_owner';
+      const planDuration = planInfo.durationDays || 30;
+
+      // 2A. Free Plan (price === 0): create store immediately without payment or STK push
+      if (isFreePlan) {
+        const baseSlug = storeName
+          .toLowerCase()
+          .trim()
+          .replace(/[^a-z0-9]/g, '-')
+          .replace(/-+/g, '-');
+        const uniqueSlug = `${baseSlug}-${Math.floor(1000 + Math.random() * 9000)}`;
+        const storeNumber = 'STORE-' + Math.floor(100000 + Math.random() * 900000);
+        const planExpires = new Date(Date.now() + planDuration * 24 * 60 * 60 * 1000).toISOString();
+        const mpesaReceiptCode = `FREE-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+        const now = new Date();
+        const activationDateStr = now.toLocaleDateString('en-KE', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+        const expiryDateStr = new Date(planExpires).toLocaleDateString('en-KE', { year: 'numeric', month: 'short', day: 'numeric' });
+        const fullStoreUrl = `${window.location.origin}/?store=${encodeURIComponent(uniqueSlug)}`;
+
+        const storeDocId = await createStore({
+          storeNumber,
+          slug: uniqueSlug,
+          name: storeName.trim(),
+          ownerUid,
+          ownerEmail: cleanEmail,
+          contactEmail: storeContactEmail.trim() || cleanEmail,
+          contactPhone: storePhone.trim(),
+          verified: true,
+          active: true,
+          theme: 'emerald',
+          paymentConfig: {
+            type: paymentType,
+            paybillNumber: paymentType === 'paybill' || paymentType === 'both' ? paybillNumber.trim() : undefined,
+            accountNumber: paymentType === 'paybill' || paymentType === 'both' ? accountNumber.trim() : undefined,
+            tillNumber: paymentType === 'till' || paymentType === 'both' ? tillNumber.trim() : undefined,
+          },
+          subscription: {
+            plan: planInfo.id,
+            planName: planInfo.name,
+            status: 'active',
+            expiresAt: planExpires,
+            monthlyFee: 0,
+            durationDays: planDuration,
+            paidAt: now.toISOString(),
+            mpesaReceipt: mpesaReceiptCode,
+          },
+        });
+
+        if (createdUser && !isSuperAdminIdentity(createdUser)) {
+          try {
+            await apiSetDoc(
+              'users',
+              ownerUid,
+              cleanFirestoreData({
+                uid: ownerUid,
+                email: cleanEmail,
+                authEmail: normalizeEmail(createdUser.email || cleanEmail),
+                displayName: (name || storeName).trim(),
+                status: 'approved',
+                role: 'store_owner',
+                accountIntent: 'store_owner',
+                storeId: storeDocId,
+                storeSlug: uniqueSlug,
+                storeNumber,
+                phone: storePhone.trim(),
+                emailVerified: true,
+                approvedAt: SERVER_TIMESTAMP_SENTINEL,
+                updatedAt: SERVER_TIMESTAMP_SENTINEL,
+              }),
+              true
+            );
+            await upsertAccountLookup({
+              uid: ownerUid,
+              email: cleanEmail,
+              authEmail: normalizeEmail(createdUser.email || cleanEmail),
+              phone: storePhone.trim(),
+            });
+          } catch (usrErr) {
+            console.warn('Store owner sync notice:', usrErr);
+          }
+        }
+
+        await activateStoreSubscription(storeDocId, {
+          plan: planInfo.id,
+          planName: planInfo.name,
+          status: 'active',
+          monthlyFee: 0,
+          durationDays: planDuration,
+          paidAt: now.toISOString(),
+          expiresAt: planExpires,
+          mpesaReceipt: mpesaReceiptCode,
+        });
+
+        setCreatedStoreSlug(uniqueSlug);
+        setGeneratedStoreNumber(storeNumber);
+        setActivationDateDisplay(activationDateStr);
+        setExpiryDateDisplay(expiryDateStr);
+
+        let storeQrDataUrl = '';
+        try {
+          storeQrDataUrl = await generateQrCodeDataUrl(fullStoreUrl);
+          setStoreQrCodeUrl(storeQrDataUrl);
+        } catch (qrErr) {
+          console.warn('QR code generation notice:', qrErr);
+        }
+
+        setPaymentReceiptDoc({
+          receiptNo: mpesaReceiptCode,
+          storeName: storeName.trim(),
+          storeNumber,
+          ownerName: name || storeName.trim(),
+          ownerEmail: cleanEmail,
+          payerPhone: storePhone.trim(),
+          planName: planInfo.name,
+          amount: 0,
+          paidAt: activationDateStr,
+          expiresAt: expiryDateStr,
+          storeUrl: fullStoreUrl,
+          qrCodeDataUrl: storeQrDataUrl || undefined,
+        });
+        setStoreDetailsDoc({
+          storeNumber,
+          storeName: storeName.trim(),
+          ownerName: name || storeName.trim(),
+          storeUrl: fullStoreUrl,
+          storeEmail: cleanEmail,
+          contactPhone: storePhone.trim(),
+          contactEmail: storeContactEmail.trim() || cleanEmail,
+          activationDate: activationDateStr,
+          expiryDate: expiryDateStr,
+          planName: planInfo.name,
+          qrCodeDataUrl: storeQrDataUrl || undefined,
+        });
+
+        setActiveStoreSlug(uniqueSlug);
+        const url = new URL(window.location.href);
+        url.searchParams.set('store', uniqueSlug);
+        window.history.pushState({}, '', url.toString());
+
+        setSubPaymentStatus('success');
+        setSignupStep('created');
+
+        onShowToast(`Store ${storeNumber} created and activated! Opening ${storeName.trim()}...`);
+        setTimeout(() => {
+          onClose();
+        }, 1500);
+        return;
+      }
+
+      // 2B. Paid Plan (price > 0): Create Backend Order & Request Live M-Pesa STK Push
+      const orderId = await createOrder({
+        customerType: 'registered',
+        userId: ownerUid,
+        userEmail: cleanEmail,
+        purchaseType: 'self',
+        recipientPhone: cleanSubPhone,
+        payerPhone: cleanSubPhone,
+        paymentMethodType: 'till',
+        accountReference: null,
+        bundleId: `sub-${planInfo.id}`,
+        bundleName: `${planInfo.name} Store Subscription`,
+        network: 'M-Pesa',
+        category: 'subscription',
+        amount: planFee,
+        referralCode: null,
+        discountAmount: 0,
+        storeId: null,
+        storeName: storeName.trim(),
+      });
+
+      const stkHeaders = await getBackendAuthHeaders();
+      const stkRes = await fetch('/api/v1/payments/stk-push', {
+        method: 'POST',
+        headers: stkHeaders,
+        body: JSON.stringify({
+          orderId,
+          amount: planFee,
+          payerPhone: cleanSubPhone,
+          recipientPhone: cleanSubPhone,
+          bundleName: `${planInfo.name} Store Plan`,
+          network: 'M-Pesa',
+          purchaseType: 'self',
+          paymentMethodType: 'till',
+          accountReference: null,
+        }),
+      });
+      const stkData = await stkRes.json().catch(() => ({}));
+
+      if (!stkRes.ok || stkData.success === false) {
+        const errMsg = stkData.message || 'Unable to send subscription M-Pesa STK Push. Please check your number or M-Pesa keys.';
+        await updateOrderStatus(orderId, 'cancelled', undefined, errMsg).catch(() => {});
+        setError(errMsg);
+        onShowToast(errMsg);
+        setSubPaymentStatus('idle');
+        return;
+      }
+
+      pendingSubProvisionRef.current = {
+        ownerUid,
+        createdUser,
+        cleanEmail,
+        payerPhone: cleanSubPhone,
+        planInfo,
+        planFee,
+        planDuration,
+      };
+      setSubOrderId(orderId);
+      setSubCheckoutRequestId(stkData.checkoutRequestId || '');
+      setSubLiveGateway(Boolean(stkData.liveGateway));
+      setSubTimer(180);
+      setSubPaymentStatus('waiting');
+      onShowToast(stkData.customerMessage || `STK push prompt sent to ${maskPhoneNumber(cleanSubPhone)} for KSh ${planFee.toLocaleString()}.`);
+    } catch (err: any) {
+      console.warn('Subscription error:', err);
+      const rawMsg = String(err?.message || err);
+      if (rawMsg.includes('EXISTING_STORE_WRONG_PASSWORD:')) {
+        const parts = rawMsg.split(':');
+        const storeLabel = parts[1] || cleanEmail;
+        const noticeText = parts.slice(2).join(':').trim();
+        setSubPaymentStatus('idle');
+        switchToStoreLoginScreen({ name: storeLabel }, cleanEmail, noticeText);
+        return;
+      }
+      if (rawMsg.includes('EXISTING_AUTH_PASSWORD_MISMATCH')) {
+        setNeedsPasswordRecovery(true);
+      }
+      const friendlyMsg = formatAuthError(err);
+      setError(friendlyMsg);
+      setSubPaymentStatus('idle');
+    }
+  };
+
+  const handleSendInlineRecoveryReset = async () => {
+    const clean = email.trim();
+    if (!clean) return;
+    setLoading(true);
+    try {
+      await resetPassword(clean);
+      setRecoveryResetSent(true);
+      onShowToast(`Password reset email sent to ${clean}! Reset your password via the link, then sign in or complete store creation.`);
+    } catch (err: any) {
+      onShowToast(formatAuthError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleContinueWithGoogleInSignup = async () => {
+    setLoading(true);
+    setError(null);
+    setLoginNotice(null);
+    try {
+      const loggedUser = await signInWithGoogle();
+      if (loggedUser) {
+        if (isSuperAdminIdentity(loggedUser)) {
+          setActiveStoreSlug(null);
+          const url = new URL(window.location.href);
+          url.searchParams.delete('store');
+          window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
+          onShowToast('Welcome Super Admin! Directing you to the main store...');
+          onClose();
+          return;
+        }
+        const matchingStore = await findRegisteredStore(loggedUser.uid, loggedUser.email);
+        if (matchingStore) {
+          redirectToStore(matchingStore, `Welcome back! Directing you to your store "${matchingStore.name}"...`);
+          return;
+        }
+        const gEmail = normalizeEmail(loggedUser.email);
+        if (gEmail) setEmail(gEmail);
+        if (loggedUser.displayName && !name) setName(loggedUser.displayName);
+        setNeedsPasswordRecovery(false);
+        onShowToast('Signed in with Google! Click "Pay & Activate Store" to finish creating your store.');
+      }
+    } catch (err: any) {
+      setError(formatAuthError(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div
+      style={{
+        position: 'fixed',
+        inset: 0,
+        zIndex: 9999,
+        display: 'flex',
+        justifyContent: 'center',
+        alignItems: 'center',
+        backgroundColor: '#ffffff',
+        backgroundImage: 'radial-gradient(circle at center, rgba(255, 255, 255, 0.85) 0%, rgba(240, 246, 255, 0.94) 100%), url("/assets/aistudio/file_00000000b48481faaf45b379097d9030_b59b22ac.png")',
+        backgroundRepeat: 'no-repeat',
+        backgroundPosition: 'center center',
+        backgroundSize: 'min(580px, 90vw)',
+        backdropFilter: 'blur(4px)',
+        WebkitBackdropFilter: 'blur(4px)',
+        margin: 0,
+        padding: '16px',
+        overflowY: 'auto',
+        fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
+      }}
+    >
+      <div
+        style={{
+          background: 'rgba(255, 255, 255, 0.97)',
+          backdropFilter: 'blur(16px)',
+          WebkitBackdropFilter: 'blur(16px)',
+          padding: '28px 24px',
+          borderRadius: '24px',
+          boxShadow: '0 25px 50px -12px rgba(0, 60, 200, 0.16), 0 0 1px 1px rgba(0, 0, 0, 0.06)',
+          border: '1px solid rgba(220, 230, 248, 0.95)',
+          width: '100%',
+          maxWidth: mode === 'signup' ? '540px' : '420px',
+          position: 'relative',
+          maxHeight: '92vh',
+          overflowY: 'auto',
+        }}
+      >
+        {/* Close Button */}
+        <button
+          type="button"
+          onClick={onClose}
+          style={{
+            position: 'absolute',
+            top: '16px',
+            right: '16px',
+            background: 'none',
+            border: 'none',
+            fontSize: '18px',
+            cursor: 'pointer',
+            color: '#888',
+          }}
+          title="Close"
+        >
+          <X style={{ width: '20px', height: '20px' }} />
+        </button>
+
+        {/* Vidziko Data Hub Brand Logo */}
+        <div style={{ textAlign: 'center', marginBottom: '14px' }}>
+          <img
+            src="/assets/aistudio/file_00000000b48481faaf45b379097d9030_b59b22ac.png"
+            alt="Vidziko Data Hub"
+            style={{
+              height: '58px',
+              width: 'auto',
+              margin: '0 auto',
+              objectFit: 'contain',
+              display: 'block',
+            }}
+          />
+        </div>
+
+        {/* Store login guidance notice */}
+        {loginNotice && (
+          <div
+            role="status"
+            style={{
+              padding: '10px 12px',
+              backgroundColor: '#eff6ff',
+              border: '1px solid #93c5fd',
+              borderRadius: '6px',
+              color: '#1e40af',
+              fontSize: '13px',
+              marginBottom: '15px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <StoreIcon style={{ width: '16px', height: '16px', flexShrink: 0 }} />
+              <span style={{ fontWeight: 500 }}>{loginNotice}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLoginNotice(null)}
+              style={{
+                background: 'none',
+                border: 'none',
+                color: '#1e40af',
+                cursor: 'pointer',
+                padding: '2px',
+                fontSize: '14px',
+                lineHeight: 1,
+              }}
+              title="Dismiss notice"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* Error notification */}
+        {error && (
+          <div
+            role="alert"
+            style={{
+              padding: '10px 12px',
+              backgroundColor: '#fee2e2',
+              border: '1px solid #f87171',
+              borderRadius: '6px',
+              color: '#991b1b',
+              fontSize: '13px',
+              marginBottom: '15px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: '8px',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <AlertCircle style={{ width: '16px', height: '16px', flexShrink: 0 }} />
+              <span style={{ fontWeight: 500 }}>{sanitizeDisplayError(error)}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setError(null)}
+              style={{
+                background: 'none',
+                border: 'none',
+                color: '#991b1b',
+                cursor: 'pointer',
+                padding: '2px',
+                fontSize: '14px',
+                lineHeight: 1,
+              }}
+              title="Dismiss error"
+            >
+              ✕
+            </button>
+          </div>
+        )}
+
+        {/* ================= MODE 1: LOGIN (EXACT USER SPEC) ================= */}
+        {mode === 'signin' && (
+          <div>
+            <h2
+              style={{
+                marginBottom: '20px',
+                textAlign: 'center',
+                color: '#333',
+                fontSize: '22px',
+                fontWeight: 'bold',
+              }}
+            >
+              Log In
+            </h2>
+
+            <form onSubmit={handleSignIn} id="loginForm">
+              <div style={{ marginBottom: '15px' }}>
+                <label
+                  htmlFor="email"
+                  style={{
+                    display: 'block',
+                    marginTop: '5px',
+                    marginBottom: '5px',
+                    fontSize: '14px',
+                    color: '#555',
+                    fontWeight: 500,
+                  }}
+                >
+                  Email
+                </label>
+                <input
+                  type="email"
+                  id="email"
+                  name="email"
+                  required
+                  placeholder="Enter your email"
+                  value={email}
+                  onChange={(e) => {
+                    setEmail(e.target.value);
+                    if (error) setError(null);
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    border: '1px solid #ccc',
+                    borderRadius: '4px',
+                    boxSizing: 'border-box',
+                    fontSize: '15px',
+                  }}
+                />
+              </div>
+
+              <div style={{ marginBottom: '15px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <label
+                    htmlFor="password"
+                    style={{
+                      display: 'block',
+                      marginTop: '5px',
+                      marginBottom: '5px',
+                      fontSize: '14px',
+                      color: '#555',
+                      fontWeight: 500,
+                    }}
+                  >
+                    Password
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      if (email.trim()) setForgotEmail(email.trim());
+                      setMode('forgot_password');
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#007bff',
+                      fontSize: '13px',
+                      cursor: 'pointer',
+                      padding: 0,
+                    }}
+                  >
+                    Forgot Password?
+                  </button>
+                </div>
+                <div style={{ position: 'relative' }}>
+                  <input
+                    type={showSignInPassword ? 'text' : 'password'}
+                    id="password"
+                    name="password"
+                    required
+                    placeholder="Enter your password"
+                    value={password}
+                    onChange={(e) => {
+                      setPassword(e.target.value);
+                      if (error) setError(null);
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '10px 38px 10px 10px',
+                      border: '1px solid #ccc',
+                      borderRadius: '4px',
+                      boxSizing: 'border-box',
+                      fontSize: '15px',
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowSignInPassword((v) => !v)}
+                    aria-label={showSignInPassword ? 'Hide password' : 'Show password'}
+                    style={{
+                      position: 'absolute',
+                      right: '8px',
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      background: 'none',
+                      border: 'none',
+                      color: '#64748b',
+                      cursor: 'pointer',
+                      padding: '4px',
+                      display: 'flex',
+                      alignItems: 'center',
+                    }}
+                  >
+                    {showSignInPassword ? <EyeOff style={{ width: '16px', height: '16px' }} /> : <Eye style={{ width: '16px', height: '16px' }} />}
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={loading}
+                style={{
+                  width: '100%',
+                  padding: '10px',
+                  backgroundColor: '#007bff',
+                  border: 'none',
+                  color: 'white',
+                  fontSize: '16px',
+                  fontWeight: 'bold',
+                  borderRadius: '4px',
+                  cursor: loading ? 'not-allowed' : 'pointer',
+                  marginTop: '10px',
+                }}
+              >
+                {loading ? 'Logging in...' : 'Login'}
+              </button>
+            </form>
+
+            <div
+              style={{
+                textAlign: 'center',
+                margin: '15px 0',
+                position: 'relative',
+                color: '#777',
+                fontSize: '14px',
+              }}
+            >
+              <span style={{ background: '#fff', padding: '0 10px', position: 'relative', zIndex: 1 }}>OR</span>
+              <div
+                style={{
+                  position: 'absolute',
+                  top: '50%',
+                  left: 0,
+                  right: 0,
+                  height: '1px',
+                  background: '#ddd',
+                  zIndex: 0,
+                }}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={handleGoogleLogin}
+              disabled={loading}
+              id="googleSignInBtn"
+              style={{
+                width: '100%',
+                padding: '10px',
+                backgroundColor: '#ffffff',
+                border: '1px solid #ccc',
+                color: '#333',
+                fontSize: '15px',
+                fontWeight: 500,
+                borderRadius: '4px',
+                cursor: 'pointer',
+                display: 'flex',
+                justifyContent: 'center',
+                alignItems: 'center',
+                gap: '10px',
+              }}
+            >
+              <svg width="18" height="18" viewBox="0 0 48 48">
+                <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+                <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+                <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+                <path fill="#34A835" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+              </svg>
+              <span>Sign in with Google</span>
+            </button>
+
+            {/* Switch to Create Store */}
+            <div style={{ marginTop: '20px', textAlign: 'center', fontSize: '13px', color: '#666' }}>
+              <span>Don't have a store account? </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setLoginNotice(null);
+                  setMode('signup');
+                  setSignupStep('details');
+                }}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#007bff',
+                  fontWeight: 'bold',
+                  cursor: 'pointer',
+                  padding: 0,
+                }}
+              >
+                Create Store / Register
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* ================= MODE 2: FORGOT PASSWORD ================= */}
+        {mode === 'forgot_password' && (
+          <div>
+            <h2
+              style={{
+                marginBottom: '15px',
+                textAlign: 'center',
+                color: '#333',
+                fontSize: '22px',
+                fontWeight: 'bold',
+              }}
+            >
+              Reset Password
+            </h2>
+            <p style={{ textAlign: 'center', fontSize: '13px', color: '#666', marginBottom: '20px' }}>
+              Enter your registered email and we will send you a secure link to reset your password.
+            </p>
+
+            {resetSent ? (
+              <div style={{ textAlign: 'center', padding: '15px 0' }}>
+                <CheckCircle2 style={{ width: '40px', height: '40px', color: '#0a9f35', margin: '0 auto 10px' }} />
+                <h4 style={{ fontWeight: 'bold', fontSize: '16px', color: '#111', marginBottom: '6px' }}>
+                  Reset Email Dispatched!
+                </h4>
+                <p style={{ fontSize: '13px', color: '#555', marginBottom: '20px' }}>
+                  Check <strong>{forgotEmail}</strong> for instructions to update your password.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetSent(false);
+                    setMode('signin');
+                  }}
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    backgroundColor: '#007bff',
+                    border: 'none',
+                    color: 'white',
+                    fontSize: '15px',
+                    fontWeight: 'bold',
+                    borderRadius: '4px',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Back to Login
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleResetPassword}>
+                <div style={{ marginBottom: '15px' }}>
+                  <label
+                    htmlFor="forgotEmail"
+                    style={{
+                      display: 'block',
+                      marginBottom: '5px',
+                      fontSize: '14px',
+                      color: '#555',
+                      fontWeight: 500,
+                    }}
+                  >
+                    Registered Email Address
+                  </label>
+                  <input
+                    type="email"
+                    id="forgotEmail"
+                    required
+                    placeholder="Enter your email"
+                    value={forgotEmail}
+                    onChange={(e) => setForgotEmail(e.target.value)}
+                    style={{
+                      width: '100%',
+                      padding: '10px',
+                      border: '1px solid #ccc',
+                      borderRadius: '4px',
+                      boxSizing: 'border-box',
+                      fontSize: '15px',
+                    }}
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    backgroundColor: '#007bff',
+                    border: 'none',
+                    color: 'white',
+                    fontSize: '16px',
+                    fontWeight: 'bold',
+                    borderRadius: '4px',
+                    cursor: loading ? 'not-allowed' : 'pointer',
+                    marginTop: '10px',
+                  }}
+                >
+                  {loading ? 'Sending link...' : 'Send Password Reset Link'}
+                </button>
+
+                <div style={{ marginTop: '15px', textAlign: 'center' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setError(null);
+                      setMode('signin');
+                    }}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#555',
+                      fontSize: '13px',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    ← Back to Login
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+        )}
+
+        {/* ================= MODE 3: CREATE STORE OWNER ACCOUNT & SUBSCRIBE ================= */}
+        {mode === 'signup' && (
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '15px' }}>
+              <h2
+                style={{
+                  margin: 0,
+                  color: '#333',
+                  fontSize: '20px',
+                  fontWeight: 'bold',
+                }}
+              >
+                {signupStep === 'details' && 'Create Your Store'}
+                {signupStep === 'subscription' && 'Select Store Plan'}
+                {signupStep === 'created' && 'Store Ready!'}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setMode('signin')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#007bff',
+                  fontSize: '13px',
+                  cursor: 'pointer',
+                }}
+              >
+                Back to Login
+              </button>
+            </div>
+
+            {signupStep === 'details' && (
+              <form onSubmit={handleSignUpStep1} style={{ fontSize: '13px' }}>
+                <p style={{ color: '#666', fontSize: '12px', marginBottom: '15px' }}>
+                  Your store will be provisioned 100% blank so you can add products, set custom prices, and receive direct M-Pesa orders.
+                </p>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '10px' }}>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '3px', fontWeight: 600, color: '#444' }}>Your Full Name *</label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. John Doe"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: '4px', boxSizing: 'border-box' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '3px', fontWeight: 600, color: '#444' }}>Email Address *</label>
+                    <input
+                      type="email"
+                      required
+                      placeholder="owner@domain.co.ke"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: '4px', boxSizing: 'border-box' }}
+                    />
+                  </div>
+                </div>
+
+                {matchedExistingStoreInForm && (
+                  <div
+                    style={{
+                      backgroundColor: '#eff6ff',
+                      border: '1px solid #93c5fd',
+                      borderRadius: '8px',
+                      padding: '10px 12px',
+                      marginBottom: '10px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '10px',
+                      fontSize: '12px',
+                      color: '#1e3a8a',
+                    }}
+                  >
+                    <div style={{ lineHeight: 1.4 }}>
+                      <strong>Store found:</strong> {matchedExistingStoreInForm.name} is linked to{' '}
+                      <strong>{cleanTypedSignupEmail}</strong>. You can log directly into this store now.
+                    </div>
+                    <button
+                      type="button"
+                      disabled={loading}
+                      onClick={() =>
+                        handleExistingStoreAccess(
+                          matchedExistingStoreInForm,
+                          cleanTypedSignupEmail
+                        )
+                      }
+                      style={{
+                        backgroundColor: '#2563eb',
+                        color: '#ffffff',
+                        border: 'none',
+                        borderRadius: '6px',
+                        padding: '7px 11px',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        cursor: loading ? 'not-allowed' : 'pointer',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {loading ? 'Opening...' : 'Log In to Store →'}
+                    </button>
+                  </div>
+                )}
+
+                {isUsingSignedInAccount ? (
+                  <div
+                    style={{
+                      backgroundColor: '#ecfdf5',
+                      border: '1px solid #a7f3d0',
+                      borderRadius: '6px',
+                      padding: '8px 10px',
+                      marginBottom: '10px',
+                      fontSize: '12px',
+                      color: '#065f46',
+                      fontWeight: 600,
+                    }}
+                  >
+                    Signed in as <strong>{email}</strong> — your store will be linked directly to this account without needing a new password.
+                  </div>
+                ) : (
+                  <div style={{ marginBottom: '10px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '8px' }}>
+                      <div>
+                        <label style={{ display: 'block', marginBottom: '3px', fontWeight: 600, color: '#444' }}>Password *</label>
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            type={showRegPassword ? 'text' : 'password'}
+                            required
+                            placeholder="Letters, numbers & symbol"
+                            value={regPassword}
+                            onChange={(e) => setRegPassword(e.target.value)}
+                            style={{ width: '100%', padding: '8px 32px 8px 8px', border: '1px solid #ccc', borderRadius: '4px', boxSizing: 'border-box' }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowRegPassword((v) => !v)}
+                            aria-label={showRegPassword ? 'Hide password' : 'Show password'}
+                            style={{
+                              position: 'absolute',
+                              right: '6px',
+                              top: '50%',
+                              transform: 'translateY(-50%)',
+                              background: 'none',
+                              border: 'none',
+                              color: '#64748b',
+                              cursor: 'pointer',
+                              padding: '2px',
+                              display: 'flex',
+                              alignItems: 'center',
+                            }}
+                          >
+                            {showRegPassword ? <EyeOff style={{ width: '14px', height: '14px' }} /> : <Eye style={{ width: '14px', height: '14px' }} />}
+                          </button>
+                        </div>
+                      </div>
+                      <div>
+                        <label style={{ display: 'block', marginBottom: '3px', fontWeight: 600, color: '#444' }}>Confirm Password *</label>
+                        <div style={{ position: 'relative' }}>
+                          <input
+                            type={showConfirmPassword ? 'text' : 'password'}
+                            required
+                            placeholder="Re-enter strong password"
+                            value={confirmPassword}
+                            onChange={(e) => setConfirmPassword(e.target.value)}
+                            style={{ width: '100%', padding: '8px 32px 8px 8px', border: '1px solid #ccc', borderRadius: '4px', boxSizing: 'border-box' }}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowConfirmPassword((v) => !v)}
+                            aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+                            style={{
+                              position: 'absolute',
+                              right: '6px',
+                              top: '50%',
+                              transform: 'translateY(-50%)',
+                              background: 'none',
+                              border: 'none',
+                              color: '#64748b',
+                              cursor: 'pointer',
+                              padding: '2px',
+                              display: 'flex',
+                              alignItems: 'center',
+                            }}
+                          >
+                            {showConfirmPassword ? <EyeOff style={{ width: '14px', height: '14px' }} /> : <Eye style={{ width: '14px', height: '14px' }} />}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Live Harsh Password Strength Meter & Checklist */}
+                    {(() => {
+                      const pwdEval = validateHarshPassword(regPassword);
+                      const barColor =
+                        pwdEval.score >= 85
+                          ? '#059669'
+                          : pwdEval.score >= 60
+                          ? '#d97706'
+                          : '#dc2626';
+                      return (
+                        <div
+                          style={{
+                            backgroundColor: '#f8fafc',
+                            border: `1px solid ${regPassword ? (pwdEval.valid ? '#a7f3d0' : '#fecaca') : '#e2e8f0'}`,
+                            borderRadius: '8px',
+                            padding: '8px 10px',
+                            fontSize: '11px',
+                          }}
+                        >
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '5px' }}>
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 700, color: '#334155' }}>
+                              <ShieldCheck style={{ width: '13px', height: '13px', color: barColor }} />
+                              <span>Harsh Password Policy</span>
+                            </span>
+                            <span style={{ fontWeight: 800, color: regPassword ? barColor : '#64748b' }}>
+                              {pwdEval.label}
+                            </span>
+                          </div>
+                          <div style={{ height: '4px', backgroundColor: '#e2e8f0', borderRadius: '99px', overflow: 'hidden', marginBottom: '6px' }}>
+                            <div
+                              style={{
+                                height: '100%',
+                                width: `${pwdEval.score}%`,
+                                backgroundColor: barColor,
+                                transition: 'width 0.2s ease',
+                              }}
+                            />
+                          </div>
+                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '3px 8px' }}>
+                            {pwdEval.checks.map((item) => (
+                              <div
+                                key={item.id}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  color: item.passed ? '#047857' : '#64748b',
+                                  fontWeight: item.passed ? 700 : 500,
+                                }}
+                              >
+                                <span>{item.passed ? '✓' : '○'}</span>
+                                <span>{item.label}</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                <div style={{ marginBottom: '10px' }}>
+                  <label style={{ display: 'block', marginBottom: '3px', fontWeight: 600, color: '#444' }}>Visible Store Name *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. Nairobi Data Hub"
+                    value={storeName}
+                    onChange={(e) => setStoreName(e.target.value)}
+                    style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: '4px', boxSizing: 'border-box' }}
+                  />
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '10px' }}>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '3px', fontWeight: 600, color: '#444' }}>Store Contact Phone *</label>
+                    <input
+                      type="tel"
+                      required
+                      placeholder="e.g. 07******78"
+                      value={storePhone}
+                      onChange={(e) => setStorePhone(e.target.value)}
+                      style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: '4px', boxSizing: 'border-box' }}
+                    />
+                  </div>
+                  <div>
+                    <label style={{ display: 'block', marginBottom: '3px', fontWeight: 600, color: '#444' }}>Store Contact Email</label>
+                    <input
+                      type="email"
+                      placeholder="Optional"
+                      value={storeContactEmail}
+                      onChange={(e) => setStoreContactEmail(e.target.value)}
+                      style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: '4px', boxSizing: 'border-box' }}
+                    />
+                  </div>
+                </div>
+
+                {/* Manual Payment Option Selector */}
+                <div style={{ marginBottom: '15px' }}>
+                  <label style={{ display: 'block', marginBottom: '5px', fontWeight: 600, color: '#444' }}>
+                    Manual Payment Option Displayed on Store:
+                  </label>
+                  <div style={{ display: 'flex', gap: '8px', marginBottom: '8px' }}>
+                    {(['paybill', 'till', 'both'] as ManualPaymentType[]).map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setPaymentType(t)}
+                        style={{
+                          flex: 1,
+                          padding: '6px 8px',
+                          border: paymentType === t ? '2px solid #007bff' : '1px solid #ccc',
+                          background: paymentType === t ? '#e7f1ff' : '#f9f9f9',
+                          fontWeight: paymentType === t ? 'bold' : 'normal',
+                          borderRadius: '4px',
+                          cursor: 'pointer',
+                          fontSize: '12px',
+                          textTransform: 'capitalize',
+                        }}
+                      >
+                        {t === 'both' ? 'Both (Paybill & Till)' : t}
+                      </button>
+                    ))}
+                  </div>
+
+                  {(paymentType === 'paybill' || paymentType === 'both') && (
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '8px', marginBottom: '6px' }}>
+                      <input
+                        type="text"
+                        placeholder="Paybill No (e.g. 1446558)"
+                        value={paybillNumber}
+                        onChange={(e) => setPaybillNumber(e.target.value)}
+                        style={{ padding: '8px', border: '1px solid #ccc', borderRadius: '4px', fontSize: '12px' }}
+                      />
+                      <input
+                        type="text"
+                        placeholder="Account No / Name"
+                        value={accountNumber}
+                        onChange={(e) => setAccountNumber(e.target.value)}
+                        style={{ padding: '8px', border: '1px solid #ccc', borderRadius: '4px', fontSize: '12px' }}
+                      />
+                    </div>
+                  )}
+
+                  {(paymentType === 'till' || paymentType === 'both') && (
+                    <div>
+                      <input
+                        type="text"
+                        placeholder="Buy Goods / Till No (e.g. 9876543)"
+                        value={tillNumber}
+                        onChange={(e) => setTillNumber(e.target.value)}
+                        style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: '4px', fontSize: '12px', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                  )}
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={loading}
+                  style={{
+                    width: '100%',
+                    padding: '10px',
+                    backgroundColor: '#007bff',
+                    border: 'none',
+                    color: 'white',
+                    fontSize: '15px',
+                    fontWeight: 'bold',
+                    borderRadius: '4px',
+                    cursor: loading ? 'not-allowed' : 'pointer',
+                  }}
+                >
+                  {loading ? 'Signing in to your store...' : 'Continue to Plan Selection →'}
+                </button>
+              </form>
+            )}
+
+            {signupStep === 'subscription' && (
+              <div>
+                <p style={{ fontSize: '12px', color: '#666', marginBottom: '12px' }}>
+                  {isSelectedPlanFree
+                    ? 'Free plan selected — no payment is required. Click Create Store below to launch your store.'
+                    : 'Choose your monthly subscription plan to activate your store:'}
+                </p>
+
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '15px' }}>
+                  {activePlans.map((plan) => {
+                    const isSelected = selectedPlanObj?.id === plan.id;
+                    const planIsFree = Number(plan.price) <= 0;
+                    return (
+                      <div
+                        key={plan.id}
+                        onClick={() => {
+                          setSelectedPlan(plan.id);
+                          setError(null);
+                        }}
+                        style={{
+                          padding: '12px',
+                          borderRadius: '8px',
+                          border: isSelected ? '2px solid #0a9f35' : '1px solid #ddd',
+                          backgroundColor: isSelected ? '#f0fdf4' : '#fff',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          position: 'relative',
+                        }}
+                      >
+                        <div style={{ paddingRight: '10px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                            <span style={{ fontWeight: 'bold', fontSize: '14px', color: '#111' }}>{plan.name}</span>
+                            {plan.popular && (
+                              <span style={{ fontSize: '10px', fontWeight: 'bold', backgroundColor: '#fef3c7', color: '#92400e', padding: '1px 6px', borderRadius: '4px' }}>
+                                Popular
+                              </span>
+                            )}
+                          </div>
+                          <div style={{ fontSize: '11px', color: '#666', marginTop: '3px', lineHeight: 1.4 }}>
+                            {plan.features?.join(' • ')}
+                          </div>
+                        </div>
+                        <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          <div style={{ fontWeight: 900, fontSize: '15px', color: '#0a9f35' }}>
+                            {planIsFree ? 'FREE (KSh 0)' : `KSh ${plan.price.toLocaleString()}`}
+                          </div>
+                          <div style={{ fontSize: '10px', color: '#777' }}>
+                            {plan.period} ({plan.durationDays || 30} days)
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {isSelectedPlanFree ? (
+                  <div
+                    style={{
+                      padding: '10px 12px',
+                      backgroundColor: '#ecfdf5',
+                      border: '1px solid #a7f3d0',
+                      borderRadius: '8px',
+                      marginBottom: '15px',
+                      fontSize: '12px',
+                      color: '#065f46',
+                      fontWeight: 600,
+                    }}
+                  >
+                    No payment required — click <strong>Create Store</strong> below to create and open your store right away.
+                  </div>
+                ) : (
+                  <div style={{ marginBottom: '15px' }}>
+                    <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#444', marginBottom: '4px' }}>
+                      M-Pesa Number for Subscription Payment:
+                    </label>
+                    <input
+                      type="tel"
+                      value={subPhone}
+                      onChange={(e) => setSubPhone(e.target.value)}
+                      placeholder="e.g. 07******78"
+                      style={{ width: '100%', padding: '9px', border: '1px solid #ccc', borderRadius: '4px', boxSizing: 'border-box', fontSize: '14px' }}
+                    />
+                  </div>
+                )}
+
+                {subPaymentStatus === 'waiting' && (
+                  <div style={{ padding: '12px', background: '#ecfdf5', border: '1px solid #6ee7b7', borderRadius: '8px', textAlign: 'center', marginBottom: '12px', fontSize: '12px', color: '#065f46' }}>
+                    <div style={{ fontWeight: 'bold' }}>M-Pesa STK Push Sent to {maskPhoneNumber(subPhone)}</div>
+                    <div style={{ marginTop: '3px' }}>Till Number: <strong style={{ fontFamily: 'monospace' }}>4979027</strong> (No Account Number required)</div>
+                    <div style={{ marginTop: '3px' }}>Please enter your M-Pesa PIN on your phone to complete activation ({subTimer}s)</div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (subOrderId) {
+                          updateOrderStatus(subOrderId, 'cancelled', undefined, 'Subscription STK push cancelled by user').catch(() => {});
+                        }
+                        setSubPaymentStatus('idle');
+                        setSubOrderId(null);
+                      }}
+                      style={{ marginTop: '8px', padding: '5px 12px', borderRadius: '6px', background: '#fff', border: '1px solid #d1d5db', color: '#374151', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
+                    >
+                      Cancel Payment Request
+                    </button>
+                  </div>
+                )}
+
+                {needsPasswordRecovery && (
+                  <div style={{ padding: '12px', background: '#fffbeb', border: '1px solid #fcd34d', borderRadius: '8px', marginBottom: '12px', fontSize: '12px', color: '#78350f' }}>
+                    <div style={{ fontWeight: 800, marginBottom: '6px' }}>Verify Ownership for Previously Used Email</div>
+                    <p style={{ margin: '0 0 10px', lineHeight: 1.45 }}>
+                      This email has an existing login credential from an earlier session. Choose one of the quick options below to continue with <strong>{email}</strong>:
+                    </p>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                      <button
+                        type="button"
+                        onClick={handleSendInlineRecoveryReset}
+                        disabled={loading || recoveryResetSent}
+                        style={{
+                          padding: '8px 10px',
+                          backgroundColor: recoveryResetSent ? '#d1fae5' : '#0284c7',
+                          color: recoveryResetSent ? '#065f46' : '#ffffff',
+                          border: 'none',
+                          borderRadius: '6px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {recoveryResetSent ? '✓ Password Reset Email Sent — Check Inbox' : `Send Password Reset Link to ${email}`}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleContinueWithGoogleInSignup}
+                        disabled={loading}
+                        style={{
+                          padding: '8px 10px',
+                          backgroundColor: '#ffffff',
+                          color: '#1e293b',
+                          border: '1px solid #cbd5e1',
+                          borderRadius: '6px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Continue with Google Sign-In
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (subOrderId && subPaymentStatus === 'waiting') {
+                        updateOrderStatus(subOrderId, 'cancelled', undefined, 'Subscription payment cancelled').catch(() => {});
+                      }
+                      setSubPaymentStatus('idle');
+                      setSubOrderId(null);
+                      setNeedsPasswordRecovery(false);
+                      setError(null);
+                      setSignupStep('details');
+                    }}
+                    style={{
+                      flex: 1,
+                      padding: '10px',
+                      background: '#eee',
+                      border: 'none',
+                      borderRadius: '4px',
+                      cursor: 'pointer',
+                      fontSize: '13px',
+                      fontWeight: 600,
+                    }}
+                  >
+                    Back
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleInitiateSubscriptionPayment}
+                    disabled={loading || subPaymentStatus === 'initiating' || subPaymentStatus === 'waiting'}
+                    style={{
+                      flex: 2,
+                      padding: '10px',
+                      backgroundColor: '#0a9f35',
+                      border: 'none',
+                      color: 'white',
+                      fontSize: '14px',
+                      fontWeight: 'bold',
+                      borderRadius: '4px',
+                      cursor: loading || subPaymentStatus === 'initiating' || subPaymentStatus === 'waiting' ? 'not-allowed' : 'pointer',
+                    }}
+                  >
+                    {isSelectedPlanFree
+                      ? subPaymentStatus === 'initiating'
+                        ? 'Creating Store...'
+                        : 'Create Store'
+                      : subPaymentStatus === 'waiting'
+                        ? 'Verifying Payment...'
+                        : subPaymentStatus === 'initiating'
+                          ? 'Initiating Payment...'
+                          : `Pay KSh ${Number(selectedPlanObj?.price ?? 1000).toLocaleString()} & Activate Store`}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {signupStep === 'created' && (
+              <div style={{ textAlign: 'left', padding: '4px 0' }}>
+                {/* Header Badge */}
+                <div style={{ textAlign: 'center', marginBottom: '14px' }}>
+                  <div
+                    style={{
+                      width: '52px',
+                      height: '52px',
+                      borderRadius: '16px',
+                      backgroundColor: '#ecfdf5',
+                      border: '1px solid #a7f3d0',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      margin: '0 auto 10px',
+                      color: '#059669',
+                      boxShadow: '0 4px 12px rgba(16, 185, 129, 0.15)',
+                    }}
+                  >
+                    <CheckCircle2 style={{ width: '30px', height: '30px' }} />
+                  </div>
+                  <h3 style={{ fontSize: '19px', fontWeight: 800, color: '#0f172a', marginBottom: '4px', letterSpacing: '-0.02em' }}>
+                    Store Created & Activated!
+                  </h3>
+                  <p style={{ fontSize: '13px', color: '#059669', fontWeight: 700, margin: 0 }}>
+                    {paymentReceiptDoc && paymentReceiptDoc.amount <= 0
+                      ? 'Free plan activated • Your store is live and ready'
+                      : 'Subscription payment received • Your store is live and ready'}
+                  </p>
+                </div>
+
+                {/* Official Notification Email Preview Card */}
+                <div
+                  style={{
+                    backgroundColor: '#ffffff',
+                    border: '1px solid #cbd5e1',
+                    borderRadius: '14px',
+                    overflow: 'hidden',
+                    boxShadow: '0 4px 14px rgba(15, 23, 42, 0.05)',
+                    marginBottom: '14px',
+                  }}
+                >
+                  <div
+                    style={{
+                      backgroundColor: '#0f172a',
+                      color: '#ffffff',
+                      padding: '10px 14px',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      fontSize: '12px',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '7px', fontWeight: 700 }}>
+                      <Mail style={{ width: '15px', height: '15px', color: '#38bdf8' }} />
+                      <span>STORE ACTIVATION NOTIFICATION EMAIL</span>
+                    </div>
+                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>Sent to: {email.trim()}</span>
+                  </div>
+
+                  <div style={{ padding: '12px 14px' }}>
+                    <div
+                      style={{
+                        fontSize: '11px',
+                        textTransform: 'uppercase',
+                        fontWeight: 800,
+                        color: '#64748b',
+                        marginBottom: '8px',
+                        letterSpacing: '0.04em',
+                      }}
+                    >
+                      Store Credentials & Specifications
+                    </div>
+
+                    <div
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))',
+                        gap: '8px',
+                        fontSize: '12px',
+                      }}
+                    >
+                      <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                        <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600 }}>Store Number</span>
+                        <strong style={{ color: '#0a9f35', fontSize: '13px' }}>{generatedStoreNumber || 'STORE-849201'}</strong>
+                      </div>
+
+                      <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                        <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600 }}>Store Owner Name</span>
+                        <strong style={{ color: '#0f172a' }}>{name || storeName.trim()}</strong>
+                      </div>
+
+                      <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                        <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600 }}>Store Registered Email</span>
+                        <strong style={{ color: '#0f172a' }}>{email.trim()}</strong>
+                      </div>
+
+                      <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                        <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600 }}>Contact Phone & Email</span>
+                        <strong style={{ color: '#0f172a' }}>{maskPhoneNumber(storePhone.trim())} • {storeContactEmail.trim() || email.trim()}</strong>
+                      </div>
+
+                      <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                        <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600 }}>Date of Activation</span>
+                        <strong style={{ color: '#0f172a' }}>{activationDateDisplay || new Date().toLocaleDateString('en-KE')}</strong>
+                      </div>
+
+                      <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
+                        <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600 }}>Date of Expiry</span>
+                        <strong style={{ color: '#0f172a' }}>{expiryDateDisplay || 'In 30 Days'}</strong>
+                      </div>
+                    </div>
+
+                    {/* Store URL */}
+                    <div
+                      style={{
+                        marginTop: '10px',
+                        background: '#eff6ff',
+                        padding: '9px 11px',
+                        borderRadius: '8px',
+                        border: '1px solid #bfdbfe',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: '8px',
+                      }}
+                    >
+                      <div style={{ overflow: 'hidden' }}>
+                        <span style={{ color: '#1e40af', display: 'block', fontSize: '10px', fontWeight: 700, textTransform: 'uppercase' }}>
+                          Store Link / URL
+                        </span>
+                        <span style={{ fontSize: '12px', fontWeight: 700, color: '#1d4ed8', wordBreak: 'break-all' }}>
+                          {window.location.origin}/?store={createdStoreSlug}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const link = `${window.location.origin}/?store=${encodeURIComponent(createdStoreSlug)}`;
+                          navigator.clipboard.writeText(link);
+                          onShowToast('Store URL copied to clipboard!');
+                        }}
+                        style={{
+                          backgroundColor: '#ffffff',
+                          border: '1px solid #93c5fd',
+                          borderRadius: '6px',
+                          padding: '6px 10px',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          color: '#1e40af',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: '4px',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        <Copy style={{ width: '13px', height: '13px' }} />
+                        <span>Copy</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Email PDF Attachments Section */}
+                <div
+                  style={{
+                    backgroundColor: '#f8fafc',
+                    border: '1px dashed #94a3b8',
+                    borderRadius: '12px',
+                    padding: '12px 14px',
+                    marginBottom: '16px',
+                  }}
+                >
+                  <div
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      fontSize: '12px',
+                      fontWeight: 800,
+                      color: '#1e293b',
+                      marginBottom: '10px',
+                    }}
+                  >
+                    <FileText style={{ width: '15px', height: '15px', color: '#0a9f35' }} />
+                    <span>EMAIL ATTACHMENTS (DOWNLOAD OFFICIAL PDF DOCUMENTS)</span>
+                  </div>
+
+                  {/* Live Store QR Code Preview Banner */}
+                  {storeQrCodeUrl && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '12px', padding: '12px', backgroundColor: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: '12px', marginBottom: '12px' }}>
+                      <img src={storeQrCodeUrl} alt="Store QR Code" style={{ width: '64px', height: '64px', borderRadius: '8px', border: '1px solid #94a3b8', backgroundColor: '#ffffff', padding: '2px', flexShrink: 0 }} />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#0a9f35', fontWeight: 800, fontSize: '12px' }}>
+                          <QrCode style={{ width: '14px', height: '14px' }} />
+                          <span>OFFICIAL STORE QR CODE</span>
+                        </div>
+                        <p style={{ fontSize: '11px', color: '#475569', margin: '2px 0 0', lineHeight: 1.35 }}>
+                          Scan with your phone camera to visit your store directly. Also embedded on both PDF certificates below.
+                        </p>
+                      </div>
+                      <a
+                        href={storeQrCodeUrl}
+                        download={`${generatedStoreNumber || 'Store'}_QR_Code.png`}
+                        style={{
+                          padding: '7px 11px',
+                          backgroundColor: '#0a9f35',
+                          color: '#ffffff',
+                          borderRadius: '6px',
+                          fontSize: '11px',
+                          fontWeight: 700,
+                          textDecoration: 'none',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: '5px',
+                          flexShrink: 0,
+                          boxShadow: '0 2px 4px rgba(10, 159, 53, 0.2)',
+                        }}
+                      >
+                        <Download style={{ width: '13px', height: '13px' }} />
+                        <span>Save QR</span>
+                      </a>
+                    </div>
+                  )}
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
+                    {/* Attachment 1: Payment Receipt PDF (only shown for paid plans) */}
+                    {(!paymentReceiptDoc || paymentReceiptDoc.amount > 0) && (
+                      <div
+                        style={{
+                          backgroundColor: '#ffffff',
+                          border: '1px solid #e2e8f0',
+                          borderRadius: '10px',
+                          padding: '10px 12px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          boxShadow: '0 2px 4px rgba(0,0,0,0.03)',
+                        }}
+                      >
+                        <div style={{ marginBottom: '8px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#0a9f35', fontWeight: 800, fontSize: '12px', marginBottom: '3px' }}>
+                            <CheckCircle2 style={{ width: '14px', height: '14px' }} />
+                            <span>Payment Receipt</span>
+                          </div>
+                          <p style={{ fontSize: '11px', color: '#64748b', margin: 0, lineHeight: 1.3 }}>
+                            Official M-Pesa receipt with QR code & status
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (paymentReceiptDoc) {
+                              const pdf = generatePaymentReceiptPdf(paymentReceiptDoc);
+                              pdf.save(`${generatedStoreNumber || 'STORE'}_Payment_Receipt.pdf`);
+                              onShowToast('Payment receipt PDF downloaded!');
+                            }
+                          }}
+                          style={{
+                            backgroundColor: '#f0fdf4',
+                            border: '1px solid #86efac',
+                            color: '#166534',
+                            padding: '7px 10px',
+                            borderRadius: '6px',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '6px',
+                          }}
+                        >
+                          <Download style={{ width: '13px', height: '13px' }} />
+                          <span>Receipt (PDF)</span>
+                        </button>
+                      </div>
+                    )}
+
+                    {/* Attachment 2: Store Details PDF */}
+                    <div
+                      style={{
+                        backgroundColor: '#ffffff',
+                        border: '1px solid #e2e8f0',
+                        borderRadius: '10px',
+                        padding: '10px 12px',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'space-between',
+                        boxShadow: '0 2px 4px rgba(0,0,0,0.03)',
+                      }}
+                    >
+                      <div style={{ marginBottom: '8px' }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#2563eb', fontWeight: 800, fontSize: '12px', marginBottom: '3px' }}>
+                          <StoreIcon style={{ width: '14px', height: '14px' }} />
+                          <span>Store Details</span>
+                        </div>
+                        <p style={{ fontSize: '11px', color: '#64748b', margin: 0, lineHeight: 1.3 }}>
+                          Official activation certificate with QR code
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (storeDetailsDoc) {
+                            const pdf = generateStoreDetailsPdf(storeDetailsDoc);
+                            pdf.save(`${generatedStoreNumber || 'STORE'}_Store_Details.pdf`);
+                            onShowToast('Store details certificate PDF downloaded!');
+                          }
+                        }}
+                        style={{
+                          backgroundColor: '#eff6ff',
+                          border: '1px solid #93c5fd',
+                          color: '#1e40af',
+                          padding: '7px 10px',
+                          borderRadius: '6px',
+                          fontSize: '12px',
+                          fontWeight: 700,
+                          cursor: 'pointer',
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: '6px',
+                        }}
+                      >
+                        <Download style={{ width: '13px', height: '13px' }} />
+                        <span>Details (PDF)</span>
+                      </button>
+                    </div>
+
+                    {/* Attachment 3: Store QR Code PNG */}
+                    {storeQrCodeUrl && (
+                      <div
+                        style={{
+                          backgroundColor: '#ffffff',
+                          border: '1px solid #e2e8f0',
+                          borderRadius: '10px',
+                          padding: '10px 12px',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          boxShadow: '0 2px 4px rgba(0,0,0,0.03)',
+                        }}
+                      >
+                        <div style={{ marginBottom: '8px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '5px', color: '#4f46e5', fontWeight: 800, fontSize: '12px', marginBottom: '3px' }}>
+                            <QrCode style={{ width: '14px', height: '14px' }} />
+                            <span>Store QR Code</span>
+                          </div>
+                          <p style={{ fontSize: '11px', color: '#64748b', margin: 0, lineHeight: 1.3 }}>
+                            High-res PNG image for printing & sharing
+                          </p>
+                        </div>
+                        <a
+                          href={storeQrCodeUrl}
+                          download={`${generatedStoreNumber || 'STORE'}_QR_Code.png`}
+                          style={{
+                            backgroundColor: '#eef2ff',
+                            border: '1px solid #c7d2fe',
+                            color: '#3730a3',
+                            padding: '7px 10px',
+                            borderRadius: '6px',
+                            fontSize: '12px',
+                            fontWeight: 700,
+                            cursor: 'pointer',
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                            gap: '6px',
+                            textDecoration: 'none',
+                          }}
+                        >
+                          <Download style={{ width: '13px', height: '13px' }} />
+                          <span>QR Code (PNG)</span>
+                        </a>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* Primary Action Buttons */}
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      setActiveStoreSlug(createdStoreSlug);
+                      const url = new URL(window.location.href);
+                      url.searchParams.set('store', createdStoreSlug);
+                      window.history.pushState({}, '', url.toString());
+                      onShowToast(`Welcome to ${storeName}! Your store is active and ready.`);
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '12px',
+                      backgroundColor: '#0a9f35',
+                      border: 'none',
+                      color: 'white',
+                      borderRadius: '10px',
+                      fontSize: '14px',
+                      fontWeight: 800,
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '8px',
+                      boxShadow: '0 4px 14px rgba(10, 159, 53, 0.3)',
+                    }}
+                  >
+                    <StoreIcon style={{ width: '18px', height: '18px' }} />
+                    <span>Open & Manage My Store Now</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const link = `${window.location.origin}/?store=${encodeURIComponent(createdStoreSlug)}`;
+                      navigator.clipboard.writeText(link);
+                      onShowToast('Store link copied! You can share it directly on WhatsApp, Facebook, or SMS.');
+                    }}
+                    style={{
+                      width: '100%',
+                      padding: '10px',
+                      backgroundColor: '#f1f5f9',
+                      border: '1px solid #cbd5e1',
+                      borderRadius: '8px',
+                      fontSize: '12px',
+                      fontWeight: 700,
+                      color: '#334155',
+                      cursor: 'pointer',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '6px',
+                    }}
+                  >
+                    <Copy style={{ width: '14px', height: '14px' }} />
+                    <span>Copy Store Link to Share</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

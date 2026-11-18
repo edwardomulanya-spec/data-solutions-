@@ -1,0 +1,3069 @@
+import React, { useState, useEffect } from 'react';
+import { useData } from '../context/DataContext';
+import { useAuth } from '../context/AuthContext';
+import {
+  Store as StoreIcon,
+  Phone,
+  Mail,
+  CreditCard,
+  Copy,
+  Plus,
+  Package,
+  X,
+  TrendingUp,
+  Receipt,
+  Trash2,
+  AlertTriangle,
+  RotateCcw,
+  Sparkles,
+  ShoppingBag,
+  Settings,
+  CheckCircle2,
+  FileText,
+  FileDown,
+  MessageCircle,
+  Users,
+  Upload,
+  Download,
+  Palette,
+  FileCheck2,
+  ExternalLink,
+  Clock,
+  ShieldCheck,
+  UserCheck,
+  UserPlus,
+  Edit2,
+  Check,
+  QrCode,
+} from 'lucide-react';
+import {
+  Bundle,
+  BundleCategory,
+  NetworkKey,
+  OfferCategory,
+  OFFER_CATEGORIES,
+  ManualPaymentType,
+  StoreThemeId,
+  StoreStaffMember,
+  StoreStaffRole,
+  StoreStaffPermissions,
+  AvailabilityType,
+} from '../types';
+import { getStoreTheme, STORE_THEME_LIST } from '../lib/storeThemes';
+import {
+  generatePaymentReceiptPdf,
+  generateStoreDetailsPdf,
+  generatePaymentReceiptPdfWithQr,
+  generateStoreDetailsPdfWithQr,
+  generateStoreLicensePdfWithQr,
+  getStoreLicenseData,
+  generateQrCodeDataUrl,
+  PaymentReceiptData,
+  StoreDetailsData,
+} from '../lib/pdfGenerator';
+import { maskPhoneNumber } from '../lib/maskUtils';
+import { apiGetOrder, getBackendAuthHeaders } from '../lib/backendApi';
+
+interface StoreBannerProps {
+  onShowToast: (msg: string) => void;
+  onOpenLicenseCard?: (target: string) => void;
+  onOpenAccountSettings?: () => void;
+}
+
+const DEFAULT_STAFF_PERMISSIONS: Record<StoreStaffRole, StoreStaffPermissions> = {
+  store_admin: {
+    manage_bundles: true,
+    manage_orders: true,
+    view_transactions: true,
+    manage_catalog: true,
+    edit_store_settings: true,
+    manage_roles_permissions: true,
+  },
+  operation_manager: {
+    manage_bundles: true,
+    manage_orders: true,
+    view_transactions: true,
+    manage_catalog: true,
+    edit_store_settings: true,
+    manage_roles_permissions: false,
+  },
+  agent: {
+    manage_bundles: true,
+    manage_orders: true,
+    view_transactions: false,
+    manage_catalog: false,
+    edit_store_settings: false,
+    manage_roles_permissions: false,
+  },
+  support: {
+    manage_bundles: false,
+    manage_orders: true,
+    view_transactions: false,
+    manage_catalog: false,
+    edit_store_settings: false,
+    manage_roles_permissions: false,
+  },
+};
+
+export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLicenseCard, onOpenAccountSettings }) => {
+  const {
+    currentStore,
+    setActiveStoreSlug,
+    bundles,
+    saveBundle,
+    deleteBundle,
+    orders,
+    getStoreTodaySales,
+    getStoreTotalSales,
+    activateStoreSubscription,
+    updateStore,
+    subscriptionPlans,
+    createOrder,
+    updateOrderStatus,
+  } = useData();
+  const { user, userProfile, isAdmin } = useAuth();
+
+  const [addProductOpen, setAddProductOpen] = useState(false);
+  const [editingProduct, setEditingProduct] = useState<Partial<Bundle> | null>(null);
+  const [ordersModalOpen, setOrdersModalOpen] = useState(false);
+  const [manageStoreOpen, setManageStoreOpen] = useState(false);
+  const [storeSettingsOpen, setStoreSettingsOpen] = useState(false);
+  const [teamModalOpen, setTeamModalOpen] = useState(false);
+  const [addStaffModalOpen, setAddStaffModalOpen] = useState(false);
+
+  // Store Staff Editing State
+  const [editingStaff, setEditingStaff] = useState<StoreStaffMember | null>(null);
+  const [staffName, setStaffName] = useState('');
+  const [staffEmail, setStaffEmail] = useState('');
+  const [staffPhone, setStaffPhone] = useState('');
+  const [staffRole, setStaffRole] = useState<StoreStaffRole>('agent');
+  const [staffPermissions, setStaffPermissions] = useState<StoreStaffPermissions>(DEFAULT_STAFF_PERMISSIONS.agent);
+  const [savingStaff, setSavingStaff] = useState(false);
+
+  // Store Settings Editing State
+  const [editStoreName, setEditStoreName] = useState('');
+  const [editContactPhone, setEditContactPhone] = useState('');
+  const [editContactEmail, setEditContactEmail] = useState('');
+  const [editPaymentType, setEditPaymentType] = useState<ManualPaymentType>('paybill');
+  const [editPaybill, setEditPaybill] = useState('');
+  const [editAccount, setEditAccount] = useState('');
+  const [editTill, setEditTill] = useState('');
+  const [editCatalogUrl, setEditCatalogUrl] = useState<string | null>(null);
+  const [editCatalogFileName, setEditCatalogFileName] = useState<string | null>(null);
+  const [editCatalogFileType, setEditCatalogFileType] = useState<string | null>(null);
+  const [editWhatsappNumber, setEditWhatsappNumber] = useState('');
+  const [editWhatsappGroupLink, setEditWhatsappGroupLink] = useState('');
+  const [editTheme, setEditTheme] = useState<StoreThemeId>('emerald');
+  const [uploadingCatalog, setUploadingCatalog] = useState(false);
+  const [savingSettings, setSavingSettings] = useState(false);
+
+  const [saving, setSaving] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Renewal State (with real M-Pesa STK Push for paid plans)
+  const [renewing, setRenewing] = useState(false);
+  const [renewModalOpen, setRenewModalOpen] = useState(false);
+  const [renewPhone, setRenewPhone] = useState('');
+  const [renewStatus, setRenewStatus] = useState<'input' | 'waiting'>('input');
+  const [renewTimer, setRenewTimer] = useState(180);
+  const [renewOrderId, setRenewOrderId] = useState<string | null>(null);
+  const [renewCheckoutId, setRenewCheckoutId] = useState('');
+  const [renewLiveGateway, setRenewLiveGateway] = useState(false);
+  const [renewNotice, setRenewNotice] = useState<string | null>(null);
+
+  // Store QR Code Modal State
+  const [qrModalOpen, setQrModalOpen] = useState(false);
+  const [qrModalTab, setQrModalTab] = useState<'store' | 'license'>('store');
+  const [storeQrDataUrl, setStoreQrDataUrl] = useState<string | null>(null);
+  const [licenseQrDataUrl, setLicenseQrDataUrl] = useState<string | null>(null);
+  const [generatingStoreQr, setGeneratingStoreQr] = useState(false);
+  const [downloadingLicense, setDownloadingLicense] = useState(false);
+
+  useEffect(() => {
+    setStoreQrDataUrl(null);
+    setLicenseQrDataUrl(null);
+  }, [currentStore?.id]);
+
+  // Real-time STK polling for Store Subscription Renewal
+  useEffect(() => {
+    if (!renewModalOpen || renewStatus !== 'waiting' || !renewOrderId || !currentStore) return;
+
+    let isMounted = true;
+    let pollCount = 0;
+    let settled = false;
+
+    const matchedPlan = subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan) || subscriptionPlans[0];
+    const planFee = Number(matchedPlan?.price ?? currentStore.subscription?.monthlyFee ?? 1000);
+    const planDays = Number(matchedPlan?.durationDays ?? currentStore.subscription?.durationDays ?? 30);
+    const planName = matchedPlan?.name || currentStore.subscription?.planName || 'Store Plan';
+
+    const timerInterval = setInterval(() => {
+      setRenewTimer((prev) => {
+        if (prev <= 1) {
+          clearInterval(timerInterval);
+          if (!settled && isMounted) {
+            settled = true;
+            updateOrderStatus(renewOrderId, 'cancelled', undefined, 'Store renewal STK timed out after 3 minutes').catch(() => {});
+            onShowToast('Renewal STK push timed out after 3 minutes. Please retry.');
+            setRenewStatus('input');
+            setRenewOrderId(null);
+          }
+          return 0;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+
+    const finalizeRenewal = async (confirmedReceipt: string) => {
+      if (settled) return;
+      settled = true;
+      try {
+        await activateStoreSubscription(currentStore.id, {
+          plan: (matchedPlan?.id || currentStore.subscription?.plan || 'starter') as any,
+          planName,
+          status: 'active',
+          monthlyFee: planFee,
+          price: planFee,
+          durationDays: planDays,
+          paidAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + planDays * 24 * 60 * 60 * 1000).toISOString(),
+          mpesaReceipt: confirmedReceipt,
+        });
+        if (isMounted) {
+          onShowToast(`Subscription renewed (${confirmedReceipt})! ${currentStore.name} is now active.`);
+          setRenewModalOpen(false);
+          setRenewStatus('input');
+          setRenewOrderId(null);
+        }
+      } catch (err: any) {
+        if (isMounted) {
+          onShowToast('Renewal activation error: ' + err.message);
+          setRenewStatus('input');
+        }
+      }
+    };
+
+    const pollRenewalStatus = async () => {
+      if (settled) return;
+      pollCount += 1;
+      try {
+        const orderSnap = await apiGetOrder<{
+          status?: string;
+          mpesaRef?: string;
+          failureMessage?: string;
+          callbackConfirmed?: boolean;
+        }>(renewOrderId).catch(() => null);
+        if (orderSnap?.exists && orderSnap.order && isMounted && !settled) {
+          const st = orderSnap.order.status;
+          if (st === 'completed' && orderSnap.order.mpesaRef) {
+            await finalizeRenewal(orderSnap.order.mpesaRef);
+            return;
+          } else if (st === 'insufficient_funds') {
+            settled = true;
+            const insMsg = `‼️ Insufficient funds on ${maskPhoneNumber(renewPhone)} please top up to continue`;
+            setRenewNotice(insMsg);
+            onShowToast(insMsg);
+            setRenewStatus('input');
+            setRenewOrderId(null);
+            return;
+          } else if (st === 'cancelled' || st === 'failed') {
+            settled = true;
+            const cancelMsg = orderSnap.order.failureMessage || `❌ Renewal payment has been cancelled on ${maskPhoneNumber(renewPhone)}.`;
+            setRenewNotice(cancelMsg);
+            onShowToast(cancelMsg);
+            setRenewStatus('input');
+            setRenewOrderId(null);
+            return;
+          }
+        }
+
+        const authHdrs = await getBackendAuthHeaders();
+        const res = await fetch(`/api/v1/payments/status/${renewOrderId}`, { headers: authHdrs });
+        if (res.ok && isMounted && !settled) {
+          const data = await res.json().catch(() => ({}));
+          if (data.status === 'completed' && data.callbackConfirmed && data.mpesaRef) {
+            await finalizeRenewal(data.mpesaRef);
+            return;
+          } else if (data.status === 'insufficient_funds') {
+            settled = true;
+            const insMsg = `‼️ Insufficient funds on ${maskPhoneNumber(renewPhone)} please top up to continue`;
+            await updateOrderStatus(renewOrderId, 'insufficient_funds', undefined, insMsg).catch(() => {});
+            setRenewNotice(insMsg);
+            onShowToast(insMsg);
+            setRenewStatus('input');
+            setRenewOrderId(null);
+            return;
+          } else if (data.status === 'cancelled' || data.status === 'failed') {
+            settled = true;
+            const isCancel = data.status === 'cancelled';
+            const failMsg =
+              data.failureMessage ||
+              (isCancel ? `❌ Renewal payment has been cancelled on ${maskPhoneNumber(renewPhone)}.` : `Renewal payment could not be completed on ${maskPhoneNumber(renewPhone)}.`);
+            if (isCancel) {
+              await updateOrderStatus(renewOrderId, 'cancelled', undefined, failMsg).catch(() => {});
+            }
+            setRenewNotice(failMsg);
+            onShowToast(failMsg);
+            setRenewStatus('input');
+            setRenewOrderId(null);
+            return;
+          }
+        }
+
+        if (renewLiveGateway && renewCheckoutId && pollCount >= 12 && pollCount % 6 === 0) {
+          const qRes = await fetch(
+            `/api/v1/payments/query-stk/${encodeURIComponent(renewCheckoutId)}?mode=till&orderId=${encodeURIComponent(renewOrderId)}`,
+            { headers: authHdrs }
+          );
+          if (qRes.ok && isMounted && !settled) {
+            const qData = await qRes.json().catch(() => ({}));
+            if (qData.liveQuery) {
+              if (qData.normalizedStatus === 'completed' && qData.callbackConfirmed && qData.mpesaRef) {
+                await finalizeRenewal(qData.mpesaRef);
+              } else if (qData.normalizedStatus === 'insufficient_funds') {
+                settled = true;
+                const insMsg = `‼️ Insufficient funds on ${maskPhoneNumber(renewPhone)} please top up to continue`;
+                await updateOrderStatus(renewOrderId, 'insufficient_funds', undefined, qData.failureMessage).catch(() => {});
+                setRenewNotice(insMsg);
+                onShowToast(insMsg);
+                setRenewStatus('input');
+                setRenewOrderId(null);
+              } else if (qData.normalizedStatus === 'cancelled') {
+                settled = true;
+                const failMsg = qData.failureMessage || `❌ Renewal payment has been cancelled on ${maskPhoneNumber(renewPhone)}.`;
+                await updateOrderStatus(renewOrderId, 'cancelled', undefined, failMsg).catch(() => {});
+                setRenewNotice(failMsg);
+                onShowToast(failMsg);
+                setRenewStatus('input');
+                setRenewOrderId(null);
+              }
+            }
+          }
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    };
+
+    pollRenewalStatus();
+    const pollInterval = setInterval(pollRenewalStatus, 2000);
+
+    return () => {
+      isMounted = false;
+      clearInterval(timerInterval);
+      clearInterval(pollInterval);
+    };
+  }, [renewModalOpen, renewStatus, renewOrderId, renewLiveGateway, renewCheckoutId, currentStore?.id]);
+
+  if (!currentStore) return null;
+
+  const storeTheme = getStoreTheme(currentStore.theme);
+
+  const handleOpenStoreQrModal = async (tab: 'store' | 'license' = 'store') => {
+    setQrModalTab(tab);
+    setQrModalOpen(true);
+    if ((!storeQrDataUrl || !licenseQrDataUrl) && currentStore) {
+      setGeneratingStoreQr(true);
+      try {
+        const directUrl = `${window.location.origin}/?store=${currentStore.slug}`;
+        const licenseVerifyUrl = `${window.location.origin}/?license=${encodeURIComponent(currentStore.slug)}`;
+        const [storeUrlQr, licUrlQr] = await Promise.all([
+          storeQrDataUrl ? Promise.resolve(storeQrDataUrl) : generateQrCodeDataUrl(directUrl),
+          licenseQrDataUrl ? Promise.resolve(licenseQrDataUrl) : generateQrCodeDataUrl(licenseVerifyUrl),
+        ]);
+        setStoreQrDataUrl(storeUrlQr);
+        setLicenseQrDataUrl(licUrlQr);
+      } catch (e) {
+        console.error('Failed to generate store QR:', e);
+      } finally {
+        setGeneratingStoreQr(false);
+      }
+    }
+  };
+
+  const handleDownloadPaymentReceipt = async () => {
+    if (!currentStore) return;
+    const storeNum = currentStore.storeNumber || ('STORE-' + currentStore.id.slice(0, 6).toUpperCase());
+    const paidDate = currentStore.subscription?.paidAt || new Date().toLocaleDateString('en-KE');
+    const expDate = currentStore.subscription?.expiresAt
+      ? new Date(currentStore.subscription.expiresAt).toLocaleDateString('en-KE')
+      : 'Active (30 Days)';
+
+    const matchedPlan = subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan) || subscriptionPlans[0];
+    const planFee = Number(matchedPlan?.price ?? currentStore.subscription?.monthlyFee ?? currentStore.subscription?.price ?? 1000);
+
+    const storeUrl = typeof window !== 'undefined' ? `${window.location.origin}/?store=${currentStore.slug}` : `/?store=${currentStore.slug}`;
+    let qrUrl = storeQrDataUrl;
+    if (!qrUrl) {
+      try {
+        qrUrl = await generateQrCodeDataUrl(storeUrl);
+        setStoreQrDataUrl(qrUrl);
+      } catch (_) {}
+    }
+
+    const receiptData: PaymentReceiptData = {
+      receiptNo: currentStore.subscription?.mpesaReceipt || currentStore.subscription?.mpesaRef || `SUB-${currentStore.id.slice(0, 7).toUpperCase()}`,
+      storeName: currentStore.name,
+      storeNumber: storeNum,
+      ownerName: currentStore.ownerEmail?.split('@')[0] || currentStore.name,
+      ownerEmail: currentStore.ownerEmail || currentStore.contactEmail,
+      payerPhone: currentStore.contactPhone || '0700000000',
+      planName: matchedPlan?.name || currentStore.subscription?.planName || currentStore.subscription?.plan || 'Starter Store',
+      amount: planFee,
+      paidAt: paidDate,
+      expiresAt: expDate,
+      storeUrl,
+      qrCodeDataUrl: qrUrl || undefined,
+    };
+
+    const pdf = await generatePaymentReceiptPdfWithQr(receiptData);
+    pdf.save(`${storeNum}_Payment_Receipt.pdf`);
+    onShowToast('Payment receipt PDF downloaded!');
+  };
+
+  const handleDownloadStoreDetails = async () => {
+    if (!currentStore) return;
+    const storeNum = currentStore.storeNumber || ('STORE-' + currentStore.id.slice(0, 6).toUpperCase());
+    const paidDate = currentStore.subscription?.paidAt || new Date().toLocaleDateString('en-KE');
+    const expDate = currentStore.subscription?.expiresAt
+      ? new Date(currentStore.subscription.expiresAt).toLocaleDateString('en-KE')
+      : 'Active (30 Days)';
+
+    const storeUrl = typeof window !== 'undefined' ? `${window.location.origin}/?store=${currentStore.slug}` : `/?store=${currentStore.slug}`;
+    let qrUrl = storeQrDataUrl;
+    if (!qrUrl) {
+      try {
+        qrUrl = await generateQrCodeDataUrl(storeUrl);
+        setStoreQrDataUrl(qrUrl);
+      } catch (_) {}
+    }
+
+    const certData: StoreDetailsData = {
+      storeNumber: storeNum,
+      storeName: currentStore.name,
+      ownerName: currentStore.ownerEmail?.split('@')[0] || currentStore.name,
+      storeUrl,
+      storeEmail: currentStore.ownerEmail || currentStore.contactEmail,
+      contactPhone: currentStore.contactPhone || '',
+      contactEmail: currentStore.contactEmail || currentStore.ownerEmail,
+      activationDate: paidDate,
+      expiryDate: expDate,
+      planName: currentStore.subscription?.planName || currentStore.subscription?.plan || 'Starter Store',
+      qrCodeDataUrl: qrUrl || undefined,
+    };
+
+    const pdf = await generateStoreDetailsPdfWithQr(certData);
+    pdf.save(`${storeNum}_Store_Details.pdf`);
+    onShowToast('Store details certificate PDF downloaded!');
+  };
+
+  const handleDownloadStoreLicense = async () => {
+    if (!currentStore) return;
+    setDownloadingLicense(true);
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://vidziko.co.ke';
+      const licenseVerifyUrl = `${origin}/?license=${encodeURIComponent(currentStore.slug)}`;
+      let licQr = licenseQrDataUrl;
+      if (!licQr) {
+        try {
+          licQr = await generateQrCodeDataUrl(licenseVerifyUrl);
+          setLicenseQrDataUrl(licQr);
+        } catch (_) {}
+      }
+
+      const licenseData = getStoreLicenseData(currentStore, origin, licQr || undefined);
+      const pdf = await generateStoreLicensePdfWithQr(licenseData);
+      pdf.save(`${licenseData.licenseNumber}_Store_License.pdf`);
+      onShowToast('Official Store License PDF downloaded!');
+    } catch (err: any) {
+      onShowToast('Failed to download store license: ' + (err?.message || 'Error'));
+    } finally {
+      setDownloadingLicense(false);
+    }
+  };
+
+  const effectiveUserEmail = (userProfile?.email || user?.email)?.trim().toLowerCase();
+
+  const isOwner = !!(
+    user &&
+    (user.uid === currentStore.ownerUid ||
+      (effectiveUserEmail && effectiveUserEmail === currentStore.ownerEmail?.toLowerCase()) ||
+      (effectiveUserEmail && effectiveUserEmail === currentStore.contactEmail?.toLowerCase()))
+  );
+
+  const storeStaff: StoreStaffMember[] = currentStore.staff || [];
+  const currentStaffMember = user
+    ? storeStaff.find(
+        (s) =>
+          (effectiveUserEmail && s.email?.toLowerCase() === effectiveUserEmail) ||
+          s.id === user.uid
+      )
+    : null;
+  const isStoreStaff = !!currentStaffMember;
+
+  // Granular store-scoped permissions (Store owner is Store Administrator by default with all permissions)
+  const isStoreAdmin = isOwner || isAdmin || (isStoreStaff && currentStaffMember?.role === 'store_admin');
+  const canManageBundles = isOwner || isAdmin || (isStoreStaff && currentStaffMember?.permissions.manage_bundles);
+  const canManageOrders = isOwner || isAdmin || (isStoreStaff && currentStaffMember?.permissions.manage_orders);
+  const canViewTransactions = isOwner || isAdmin || (isStoreStaff && currentStaffMember?.permissions.view_transactions);
+  const canManageCatalog = isOwner || isAdmin || (isStoreStaff && currentStaffMember?.permissions.manage_catalog);
+  const canEditStoreSettings = isOwner || isAdmin || (isStoreStaff && currentStaffMember?.permissions.edit_store_settings);
+  const canManageStaff = isOwner || isAdmin || (isStoreStaff && currentStaffMember?.permissions.manage_roles_permissions);
+  const canManageAny = isOwner || isAdmin || isStoreStaff;
+
+  // Check store subscription status
+  const isExpired =
+    currentStore.subscription?.status === 'expired' ||
+    currentStore.subscription?.status === 'suspended' ||
+    currentStore.active === false ||
+    (currentStore.subscription?.expiresAt && new Date(currentStore.subscription.expiresAt).getTime() < Date.now());
+
+  const storeUrl = typeof window !== 'undefined'
+    ? `${window.location.origin}/?store=${currentStore.slug}`
+    : `/?store=${currentStore.slug}`;
+
+  const todaySales = getStoreTodaySales(currentStore.id);
+  const totalSales = getStoreTotalSales(currentStore.id);
+
+  // Filter orders for this specific store
+  const storeOrders = orders.filter((o) => o.storeId === currentStore.id);
+
+  // Filter bundles for this specific store
+  const storeBundles = bundles.filter((b) => b.storeId === currentStore.id);
+
+  // --- PRODUCT PACKAGE FORM HANDLERS (Identical to Main Store) ---
+  const handleOpenAddProduct = () => {
+    setEditingProduct({
+      name: '',
+      network: 'saf',
+      networkName: 'Safaricom',
+      category: 'data',
+      offerCategory: 'bingwa',
+      price: '' as any,
+      validity: '30 days',
+      tag: 'Bingwa offers',
+      availabilityType: 'always',
+      active: true,
+    });
+    setAddProductOpen(true);
+  };
+
+  const handleOpenEditProduct = (b: Bundle) => {
+    setEditingProduct({ ...b });
+    setAddProductOpen(true);
+  };
+
+  const handleSaveProductSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingProduct?.name?.trim() || !editingProduct?.price || Number(editingProduct.price) <= 0) {
+      onShowToast('Please provide a valid package name and price in KSh.');
+      return;
+    }
+
+    const selectedCatId = (editingProduct.offerCategory || 'bingwa') as OfferCategory;
+    const matchedCat = OFFER_CATEGORIES.find((c) => c.id === selectedCatId) || OFFER_CATEGORIES[0];
+    const selectedNetwork = (editingProduct.network || 'saf') as NetworkKey;
+    const netName = selectedNetwork === 'saf' ? 'Safaricom' : selectedNetwork === 'air' ? 'Airtel' : 'Telkom';
+
+    setSaving(true);
+    try {
+      await saveBundle({
+        ...editingProduct,
+        id: editingProduct.id,
+        name: editingProduct.name.trim(),
+        price: Number(editingProduct.price),
+        network: selectedNetwork,
+        networkName: netName,
+        category: (editingProduct.category || 'data') as BundleCategory,
+        offerCategory: selectedCatId,
+        validity: editingProduct.validity?.trim() || '30 days',
+        tag: editingProduct.tag || matchedCat.label,
+        // Product availability schedule
+        availabilityType: editingProduct.availabilityType || 'always',
+        availableFrom: editingProduct.availabilityType === 'custom' ? (editingProduct.availableFrom || null) : null,
+        availableUntil: editingProduct.availabilityType === 'custom' ? (editingProduct.availableUntil || null) : null,
+        dailySchedule: editingProduct.availabilityType === 'daily_window',
+        dailyUnavailableStart: editingProduct.availabilityType === 'daily_window' ? (editingProduct.dailyUnavailableStart || '11:00') : null,
+        dailyUnavailableEnd: editingProduct.availabilityType === 'daily_window' ? (editingProduct.dailyUnavailableEnd || '15:00') : null,
+        active: editingProduct.active ?? true,
+        storeId: currentStore.id,
+        storeOwnerUid: currentStore.ownerUid,
+      });
+
+      onShowToast(`Package "${editingProduct.name}" saved to ${currentStore.name}!`);
+      setAddProductOpen(false);
+      setEditingProduct(null);
+    } catch (err: any) {
+      console.error(err);
+      onShowToast('Failed to save product: ' + err.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // --- STORE STAFF & DELEGATED PERMISSIONS HANDLERS ---
+  const handleOpenAddStaff = () => {
+    setEditingStaff(null);
+    setStaffName('');
+    setStaffEmail('');
+    setStaffPhone('');
+    setStaffRole('agent');
+    setStaffPermissions(DEFAULT_STAFF_PERMISSIONS.agent);
+    setAddStaffModalOpen(true);
+  };
+
+  const handleOpenEditStaff = (staff: StoreStaffMember) => {
+    setEditingStaff(staff);
+    setStaffName(staff.name || '');
+    setStaffEmail(staff.email || '');
+    setStaffPhone(staff.phone || '');
+    setStaffRole(staff.role || 'agent');
+    setStaffPermissions(staff.permissions || DEFAULT_STAFF_PERMISSIONS.agent);
+    setAddStaffModalOpen(true);
+  };
+
+  const handleSaveStaffMember = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!staffName.trim() || !staffEmail.trim()) {
+      onShowToast('Please provide staff name and valid email address.');
+      return;
+    }
+
+    setSavingStaff(true);
+    try {
+      const currentStaffList = currentStore.staff || [];
+      let updatedList: StoreStaffMember[];
+
+      if (editingStaff) {
+        updatedList = currentStaffList.map((s) =>
+          s.id === editingStaff.id
+            ? {
+                ...s,
+                name: staffName.trim(),
+                email: staffEmail.trim().toLowerCase(),
+                phone: staffPhone.trim(),
+                role: staffRole,
+                roleTitle:
+                  staffRole === 'store_admin'
+                    ? 'Store Administrator'
+                    : staffRole === 'operation_manager'
+                    ? 'Store Operation Manager'
+                    : staffRole === 'agent'
+                    ? 'Store Agent'
+                    : 'Customer Support',
+                permissions: staffPermissions,
+              }
+            : s
+        );
+      } else {
+        const newMember: StoreStaffMember = {
+          id: 'staff_' + Date.now() + '_' + Math.random().toString(36).substring(2, 6),
+          name: staffName.trim(),
+          email: staffEmail.trim().toLowerCase(),
+          phone: staffPhone.trim(),
+          role: staffRole,
+          roleTitle:
+            staffRole === 'store_admin'
+              ? 'Store Administrator'
+              : staffRole === 'operation_manager'
+              ? 'Store Operation Manager'
+              : staffRole === 'agent'
+              ? 'Store Agent'
+              : 'Customer Support',
+          permissions: staffPermissions,
+          addedAt: new Date().toISOString(),
+        };
+        updatedList = [...currentStaffList, newMember];
+      }
+
+      await updateStore(currentStore.id, { staff: updatedList });
+      onShowToast(`Team member "${staffName}" saved for ${currentStore.name}!`);
+      setAddStaffModalOpen(false);
+      setEditingStaff(null);
+    } catch (err: any) {
+      console.error(err);
+      onShowToast('Failed to save staff member: ' + err.message);
+    } finally {
+      setSavingStaff(false);
+    }
+  };
+
+  const handleDeleteStaffMember = async (staffId: string, memberName: string) => {
+    if (confirm(`Remove "${memberName}" from ${currentStore.name}'s team? Their store access will be revoked immediately.`)) {
+      try {
+        const updatedList = (currentStore.staff || []).filter((s) => s.id !== staffId);
+        await updateStore(currentStore.id, { staff: updatedList });
+        onShowToast(`Removed "${memberName}" from store team.`);
+      } catch (err: any) {
+        onShowToast('Error removing staff member: ' + err.message);
+      }
+    }
+  };
+
+  const handleCopyText = (text: string, key: string, label: string) => {
+    navigator.clipboard.writeText(text);
+    setCopiedKey(key);
+    onShowToast(`${label} copied: ${text}`);
+    setTimeout(() => setCopiedKey(null), 2500);
+  };
+
+  const handleRenewSubscription = async () => {
+    const matchedPlan = subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan) || subscriptionPlans[0];
+    const planFee = Number(matchedPlan?.price ?? currentStore.subscription?.monthlyFee ?? 1000);
+    const planDays = Number(matchedPlan?.durationDays ?? currentStore.subscription?.durationDays ?? 30);
+    const planName = matchedPlan?.name || currentStore.subscription?.planName || 'Store Plan';
+
+    if (planFee <= 0) {
+      setRenewing(true);
+      try {
+        await activateStoreSubscription(currentStore.id, {
+          plan: (matchedPlan?.id || currentStore.subscription?.plan || 'starter') as any,
+          planName,
+          status: 'active',
+          monthlyFee: 0,
+          price: 0,
+          durationDays: planDays,
+          paidAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + planDays * 24 * 60 * 60 * 1000).toISOString(),
+          mpesaReceipt: `FREE-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+        });
+        onShowToast(`Free subscription renewed! ${currentStore.name} is now active.`);
+      } catch (err: any) {
+        onShowToast('Renewal failed: ' + err.message);
+      } finally {
+        setRenewing(false);
+      }
+      return;
+    }
+
+    setRenewPhone(currentStore.contactPhone || '');
+    setRenewStatus('input');
+    setRenewOrderId(null);
+    setRenewModalOpen(true);
+  };
+
+  const handleDispatchRenewalStk = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const matchedPlan = subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan) || subscriptionPlans[0];
+    const planFee = Number(matchedPlan?.price ?? currentStore.subscription?.monthlyFee ?? 1000);
+    const planName = matchedPlan?.name || currentStore.subscription?.planName || 'Store Plan';
+
+    const cleanPhone = renewPhone.replace(/\s+/g, '').replace(/-/g, '').replace(/\+/g, '').replace(/^254/, '0');
+    if (!/^(07|01)[0-9]{8}$/.test(cleanPhone)) {
+      onShowToast('Please enter a valid Kenyan M-Pesa phone number (e.g. 07******78 or 01******45).');
+      return;
+    }
+
+    setRenewNotice(null);
+    setRenewing(true);
+    try {
+      const orderId = await createOrder({
+        customerType: user ? 'registered' : 'guest',
+        userId: user?.uid || null,
+        userEmail: user?.email || currentStore.ownerEmail || null,
+        purchaseType: 'self',
+        recipientPhone: cleanPhone,
+        payerPhone: cleanPhone,
+        paymentMethodType: 'till',
+        accountReference: null,
+        bundleId: `renew-${currentStore.id}`,
+        bundleName: `${planName} Renewal (${currentStore.name})`,
+        network: 'M-Pesa',
+        category: 'subscription',
+        amount: planFee,
+        referralCode: null,
+        discountAmount: 0,
+        storeId: currentStore.id,
+        storeName: currentStore.name,
+      });
+
+      const stkHeaders = await getBackendAuthHeaders();
+      const stkRes = await fetch('/api/v1/payments/stk-push', {
+        method: 'POST',
+        headers: stkHeaders,
+        body: JSON.stringify({
+          orderId,
+          amount: planFee,
+          payerPhone: cleanPhone,
+          recipientPhone: cleanPhone,
+          bundleName: `${planName} Renewal`,
+          network: 'M-Pesa',
+          purchaseType: 'self',
+          paymentMethodType: 'till',
+          accountReference: null,
+        }),
+      });
+      const stkData = await stkRes.json().catch(() => ({}));
+      if (!stkRes.ok || stkData.success === false) {
+        const errMsg = stkData.message || 'Unable to request real M-Pesa STK push for store renewal.';
+        await updateOrderStatus(orderId, 'failed', undefined, errMsg).catch(() => {});
+        setRenewNotice(errMsg);
+        onShowToast(errMsg);
+        return;
+      }
+
+      setRenewOrderId(orderId);
+      setRenewCheckoutId(stkData.checkoutRequestId || '');
+      setRenewLiveGateway(Boolean(stkData.liveGateway));
+      setRenewTimer(180);
+      setRenewStatus('waiting');
+      onShowToast(stkData.customerMessage || `STK Push sent to ${maskPhoneNumber(cleanPhone)}.`);
+    } catch (err: any) {
+      setRenewNotice(err.message);
+      onShowToast('Renewal STK push failed: ' + err.message);
+    } finally {
+      setRenewing(false);
+    }
+  };
+
+  const handleOpenStoreSettings = () => {
+    setEditStoreName(currentStore.name || '');
+    setEditContactPhone(currentStore.contactPhone || '');
+    setEditContactEmail(currentStore.contactEmail || '');
+    setEditPaymentType(currentStore.paymentConfig?.type || 'paybill');
+    setEditPaybill(currentStore.paymentConfig?.paybillNumber || '');
+    setEditAccount(currentStore.paymentConfig?.accountNumber || '');
+    setEditTill(currentStore.paymentConfig?.tillNumber || '');
+    setEditCatalogUrl(currentStore.catalogUrl || null);
+    setEditCatalogFileName(currentStore.catalogFileName || null);
+    setEditCatalogFileType(currentStore.catalogFileType || null);
+    setEditWhatsappNumber(currentStore.whatsappNumber || '');
+    setEditWhatsappGroupLink(currentStore.whatsappGroupLink || '');
+    setEditTheme(currentStore.theme || 'emerald');
+    setStoreSettingsOpen(true);
+  };
+
+  const handleCatalogUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 10 * 1024 * 1024) {
+      onShowToast('Catalog file size must be under 10MB.');
+      return;
+    }
+
+    const ext = file.name.split('.').pop()?.toLowerCase();
+    if (!['pdf', 'jpg', 'jpeg', 'png'].includes(ext || '')) {
+      onShowToast('Only PDF, JPEG, JPG, and PNG files are supported for catalog.');
+      return;
+    }
+
+    setUploadingCatalog(true);
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result as string;
+      setEditCatalogUrl(result);
+      setEditCatalogFileName(file.name);
+      setEditCatalogFileType(ext || 'pdf');
+      setUploadingCatalog(false);
+      onShowToast(`Catalog "${file.name}" loaded! Click "Save Store Details" to apply.`);
+    };
+    reader.onerror = () => {
+      setUploadingCatalog(false);
+      onShowToast('Failed to read catalog file.');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRemoveCatalog = () => {
+    setEditCatalogUrl(null);
+    setEditCatalogFileName(null);
+    setEditCatalogFileType(null);
+    onShowToast('Catalog removed. Click "Save Store Details" to apply.');
+  };
+
+  const handleSaveStoreSettings = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editStoreName.trim() || !editContactPhone.trim()) {
+      onShowToast('Please provide your Store Name and Contact Phone Number.');
+      return;
+    }
+    setSavingSettings(true);
+    try {
+      await updateStore(currentStore.id, {
+        name: editStoreName.trim(),
+        contactPhone: editContactPhone.trim(),
+        contactEmail: editContactEmail.trim() || undefined,
+        paymentConfig: {
+          type: editPaymentType,
+          paybillNumber: editPaymentType === 'paybill' || editPaymentType === 'both' ? editPaybill.trim() : undefined,
+          accountNumber: editPaymentType === 'paybill' || editPaymentType === 'both' ? editAccount.trim() : undefined,
+          tillNumber: editPaymentType === 'till' || editPaymentType === 'both' ? editTill.trim() : undefined,
+        },
+        catalogUrl: editCatalogUrl || null,
+        catalogFileName: editCatalogFileName || null,
+        catalogFileType: editCatalogFileType || null,
+        whatsappNumber: editWhatsappNumber.trim() || null,
+        whatsappGroupLink: editWhatsappGroupLink.trim() || null,
+        theme: editTheme,
+      });
+      onShowToast(`Store details & ${getStoreTheme(editTheme).name} theme saved! Theme is now visible to customers.`);
+      setStoreSettingsOpen(false);
+    } catch (err: any) {
+      onShowToast('Update failed: ' + err.message);
+    } finally {
+      setSavingSettings(false);
+    }
+  };
+
+  return (
+    <div className={`${storeTheme.bannerGradient} text-white border-b ${storeTheme.bannerBorder} shadow-lg transition-colors duration-300`}>
+      {/* Expired / Unavailable Alert Banner */}
+      {isExpired && (
+        <div className="bg-red-600/95 text-white px-4 py-2.5 text-center text-xs font-bold flex items-center justify-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-white" />
+          <span>
+            This store is currently unavailable. The subscription plan has expired or is pending renewal.
+          </span>
+          {(isStoreAdmin || isOwner) && (
+            <button
+              onClick={handleRenewSubscription}
+              disabled={renewing}
+              className="ml-2 px-2.5 py-1 rounded bg-black/40 hover:bg-black text-white text-[11px] font-black cursor-pointer uppercase transition-colors"
+            >
+              {renewing ? 'Renewing...' : 'Renew Subscription Now'}
+            </button>
+          )}
+        </div>
+      )}
+
+      <div className="max-w-7xl mx-auto px-4 py-4 sm:py-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          {/* Store Info & Branding */}
+          <div className="flex items-start sm:items-center gap-3">
+            <div className={`w-12 h-12 rounded-2xl ${storeTheme.iconBoxBg} border ${storeTheme.iconBoxBorder} flex items-center justify-center ${storeTheme.iconBoxColor} flex-shrink-0`}>
+              <StoreIcon className="w-6 h-6" />
+            </div>
+
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                {currentStore.verified ? (
+                  <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-500/30 text-emerald-300 border border-emerald-400/40 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shadow-2xs">
+                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                    Verified Store
+                  </span>
+                ) : (
+                  <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-400/20 px-2.5 py-0.5 rounded-full">
+                    Pending Verification
+                  </span>
+                )}
+                <span className="text-xs text-gray-300 bg-black/20 border border-white/10 px-2 py-0.5 rounded-full">
+                  Offers: <strong className="text-white">{storeBundles.length} listed</strong>
+                </span>
+                {isExpired && (
+                  <span className="text-[10px] font-black uppercase bg-red-500 text-white px-2 py-0.5 rounded-full">
+                    Subscription Inactive
+                  </span>
+                )}
+              </div>
+
+              {/* Visible Store Name */}
+              <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight mt-0.5">
+                {currentStore.name}
+              </h2>
+
+              {/* Store Contact Phone & Email */}
+              <div className="flex flex-wrap items-center gap-3 text-xs text-gray-300 mt-1">
+                <a
+                  href={`tel:${currentStore.contactPhone}`}
+                  className="flex items-center gap-1 hover:text-white transition-colors"
+                >
+                  <Phone className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>{maskPhoneNumber(currentStore.contactPhone)}</span>
+                </a>
+                {currentStore.contactEmail && (
+                  <a
+                    href={`mailto:${currentStore.contactEmail}`}
+                    className="flex items-center gap-1 hover:text-white transition-colors"
+                  >
+                    <Mail className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>{currentStore.contactEmail}</span>
+                  </a>
+                )}
+                {currentStore.catalogUrl && (
+                  <a
+                    href={currentStore.catalogUrl}
+                    download={currentStore.catalogFileName || `${currentStore.name.replace(/[^a-zA-Z0-9]/g, '_')}_catalog`}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 hover:text-white bg-emerald-900/40 border border-emerald-500/30 px-2 py-0.5 rounded-md transition-colors"
+                    title="Download Store Catalog"
+                  >
+                    <FileDown className="w-3 h-3 text-emerald-400" />
+                    <span>Catalog</span>
+                  </a>
+                )}
+                {currentStore.whatsappNumber && (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 bg-emerald-900/40 border border-emerald-500/30 px-2 py-0.5 rounded-md">
+                    <MessageCircle className="w-3 h-3 text-[#25D366]" />
+                    <span>WhatsApp Ready</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Store Actions */}
+          <div className="flex flex-wrap items-center gap-2.5">
+
+            {/* Copy Store URL Link Button */}
+            <button
+              onClick={() => {
+                navigator.clipboard.writeText(storeUrl);
+                onShowToast(`Store URL link copied: ${storeUrl}`);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold text-white transition-all cursor-pointer shadow-2xs"
+              title="Copy Store Link"
+            >
+              <Copy className="w-3.5 h-3.5 text-emerald-400" />
+              <span>Copy Link</span>
+            </button>
+
+            {/* Store Action: Add Product */}
+            {canManageBundles && (
+              <button
+                onClick={handleOpenAddProduct}
+                style={{ backgroundColor: storeTheme.buttonHex }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-white transition-all shadow-md cursor-pointer hover:brightness-110"
+              >
+                <Plus className="w-4 h-4" />
+                <span>Add Product</span>
+              </button>
+            )}
+
+            {/* Store Action: View Orders */}
+            {canManageOrders && (
+              <button
+                onClick={() => setOrdersModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-extrabold text-white transition-all shadow-md cursor-pointer"
+              >
+                <Receipt className="w-4 h-4" />
+                <span>Store Orders ({storeOrders.length})</span>
+              </button>
+            )}
+
+            {/* Store Action: Manage Inventory */}
+            {canManageBundles && (
+              <button
+                onClick={() => setManageStoreOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-xs font-bold text-white border border-gray-700 transition-all cursor-pointer"
+              >
+                <ShoppingBag className="w-3.5 h-3.5" />
+                <span>Inventory ({storeBundles.length})</span>
+              </button>
+            )}
+
+            {/* Store Action: Team & Permissions (Scoped strictly to this store) */}
+            {(isStoreAdmin || canManageStaff) && (
+              <button
+                onClick={() => setTeamModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-xs font-extrabold text-white transition-all shadow-md cursor-pointer"
+                title="Manage Store Team (Agents, Operation Manager, Support Staff)"
+              >
+                <Users className="w-4 h-4" />
+                <span>Store Team ({storeStaff.length})</span>
+              </button>
+            )}
+
+            {/* Store Action: Edit Store Settings, Documents & Theme */}
+            {canEditStoreSettings && (
+              <button
+                onClick={handleOpenStoreSettings}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white border border-white/20 transition-all cursor-pointer shadow-xs"
+                title="View Store Details, Redownload Payment Receipt & Certificate, and Set Customer Theme"
+              >
+                <Settings className="w-3.5 h-3.5 text-emerald-300" />
+                <span>Store Details & Theme</span>
+              </button>
+            )}
+
+            {/* Public Customer & Owner Action: View & Download Store QR Code */}
+            <button
+              type="button"
+              onClick={() => handleOpenStoreQrModal('store')}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white border border-white/20 transition-all cursor-pointer shadow-xs"
+              title="View and Download Store & License QR Codes"
+            >
+              <QrCode className="w-3.5 h-3.5 text-sky-300" />
+              <span>Store &amp; License QR</span>
+            </button>
+
+            {/* Public Customer Action: View Store & License Verification Card */}
+            {onOpenLicenseCard && (
+              <button
+                type="button"
+                onClick={() => onOpenLicenseCard(currentStore.slug)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white border border-white/20 transition-all cursor-pointer shadow-xs"
+                title="Inspect Store & License Card with Protected Details"
+              >
+                <ExternalLink className="w-3.5 h-3.5 text-amber-300" />
+                <span>License Card</span>
+              </button>
+            )}
+
+            {/* Public Customer & Owner Action: Download Official Store License */}
+            <button
+              type="button"
+              onClick={handleDownloadStoreLicense}
+              disabled={downloadingLicense}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/25 hover:bg-emerald-500/40 text-xs font-bold text-emerald-100 border border-emerald-400/40 transition-all cursor-pointer shadow-xs disabled:opacity-60"
+              title="Download Official Store Operating License (PDF)"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
+              <span>{downloadingLicense ? 'Preparing License...' : 'Store License (PDF)'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* ================= PROMINENT CUSTOMER PAYMENT DETAILS SECTION ================= */}
+        {/* Clearly visible to all visiting customers with high-contrast font, bold badges, and 1-click copy */}
+        <div className="mt-4 bg-black/40 backdrop-blur-md rounded-2xl p-4 sm:p-5 border border-white/20 shadow-xl">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/15 pb-3 mb-3">
+            <div className="flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
+              <h3 className="text-sm sm:text-base font-black text-white tracking-wide uppercase">
+                Official Store Payment Instructions & Checkout Numbers
+              </h3>
+            </div>
+            <span className="text-[11px] text-emerald-300 font-bold bg-emerald-950/60 border border-emerald-400/30 px-3 py-1 rounded-full self-start sm:self-auto">
+              Lipa na M-Pesa Authorized
+            </span>
+          </div>
+
+          <div
+            className={`grid gap-3.5 ${
+              currentStore.paymentConfig?.type === 'both' ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'
+            }`}
+          >
+            {/* OPTION 1: BUY GOODS TILL NUMBER */}
+            {(currentStore.paymentConfig?.type === 'till' || currentStore.paymentConfig?.type === 'both') && (
+              <div className="bg-emerald-950/70 border-2 border-emerald-400/50 rounded-xl p-3.5 sm:p-4 flex flex-col justify-between shadow-md">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                      <CreditCard className="w-4 h-4 text-emerald-400" />
+                      <span>Option: Lipa na M-Pesa Buy Goods Till</span>
+                    </span>
+                    <span className="text-[10px] font-extrabold uppercase bg-emerald-400/20 text-emerald-300 px-2 py-0.5 rounded">
+                      Zero Customer Fee
+                    </span>
+                  </div>
+
+                  <div className="text-xs text-gray-300 mb-2">
+                    Pay directly to this store's till number using your M-Pesa SIM tool or Safaricom App:
+                  </div>
+
+                  <div className="flex items-center justify-between bg-black/50 border border-emerald-400/40 rounded-xl px-4 py-2.5">
+                    <div>
+                      <span className="text-[10px] uppercase font-bold text-gray-400 block">Buy Goods Till No:</span>
+                      <span className="font-mono text-2xl sm:text-3xl font-black text-emerald-300 tracking-wider">
+                        {currentStore.paymentConfig?.tillNumber || 'NOT SET'}
+                      </span>
+                    </div>
+
+                    {currentStore.paymentConfig?.tillNumber && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText(
+                            currentStore.paymentConfig?.tillNumber || '',
+                            'till',
+                            'Till Number'
+                          )
+                        }
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition-colors cursor-pointer shadow-sm"
+                      >
+                        {copiedKey === 'till' ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-white" />
+                            <span>Copied!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5 text-white" />
+                            <span>Copy Till</span>
+                          </>
+                        )}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-gray-300 mt-2.5 font-medium">
+                  <strong>How to pay:</strong> 1. M-Pesa &gt; 2. Lipa na M-Pesa &gt; 3. Buy Goods and Services &gt; 4. Enter Till: <strong className="text-emerald-300 font-mono">{currentStore.paymentConfig?.tillNumber || 'N/A'}</strong>
+                </div>
+              </div>
+            )}
+
+            {/* OPTION 2: M-PESA PAYBILL NUMBER */}
+            {(currentStore.paymentConfig?.type === 'paybill' || currentStore.paymentConfig?.type === 'both') && (
+              <div className="bg-sky-950/70 border-2 border-sky-400/50 rounded-xl p-3.5 sm:p-4 flex flex-col justify-between shadow-md">
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-1.5">
+                    <span className="text-[11px] font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                      <CreditCard className="w-4 h-4 text-sky-400" />
+                      <span>Option: Lipa na M-Pesa Paybill</span>
+                    </span>
+                    <span className="text-[10px] font-extrabold uppercase bg-sky-400/20 text-sky-300 px-2 py-0.5 rounded">
+                      Paybill Service
+                    </span>
+                  </div>
+
+                  <div className="text-xs text-gray-300 mb-2">
+                    Pay via Business Number & Account Number on your M-Pesa SIM menu or M-Pesa App:
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="flex items-center justify-between bg-black/50 border border-sky-400/40 rounded-xl px-3 py-2">
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-gray-400 block">Business No (Paybill):</span>
+                        <span className="font-mono text-xl sm:text-2xl font-black text-sky-300 tracking-wider">
+                          {currentStore.paymentConfig?.paybillNumber || 'NOT SET'}
+                        </span>
+                      </div>
+                      {currentStore.paymentConfig?.paybillNumber && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyText(
+                              currentStore.paymentConfig?.paybillNumber || '',
+                              'paybill',
+                              'Paybill'
+                            )
+                          }
+                          className="p-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer"
+                          title="Copy Paybill"
+                        >
+                          {copiedKey === 'paybill' ? <Check className="w-3.5 h-3.5 text-white" /> : <Copy className="w-3.5 h-3.5 text-white" />}
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between bg-black/50 border border-sky-400/40 rounded-xl px-3 py-2">
+                      <div>
+                        <span className="text-[10px] uppercase font-bold text-gray-400 block">Account Number:</span>
+                        <span className="font-mono text-xl sm:text-2xl font-black text-white tracking-wider">
+                          {currentStore.paymentConfig?.accountNumber || 'NOT SET'}
+                        </span>
+                      </div>
+                      {currentStore.paymentConfig?.accountNumber && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyText(
+                              currentStore.paymentConfig?.accountNumber || '',
+                              'account',
+                              'Account'
+                            )
+                          }
+                          className="p-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer"
+                          title="Copy Account Number"
+                        >
+                          {copiedKey === 'account' ? <Check className="w-3.5 h-3.5 text-white" /> : <Copy className="w-3.5 h-3.5 text-white" />}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-[11px] text-gray-300 mt-2.5 font-medium">
+                  <strong>How to pay:</strong> 1. M-Pesa &gt; 2. Lipa na M-Pesa &gt; 3. Paybill &gt; 4. Business No: <strong className="text-sky-300 font-mono">{currentStore.paymentConfig?.paybillNumber || 'N/A'}</strong> &gt; 5. Account No: <strong className="text-white font-mono">{currentStore.paymentConfig?.accountNumber || 'N/A'}</strong>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Store Owner Quick Sales Stats */}
+        {(canViewTransactions || isStoreAdmin) && (
+          <div className="mt-3 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-4 text-emerald-200">
+              <span className="flex items-center gap-1 font-bold">
+                <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Store Administrator Dashboard:</span>
+              </span>
+              <span>
+                Today's Sales: <strong className="text-white">KSh {todaySales.toLocaleString()}</strong>
+              </span>
+              <span>
+                Total Sales: <strong className="text-white">KSh {totalSales.toLocaleString()}</strong>
+              </span>
+              <span>
+                Orders: <strong className="text-white">{storeOrders.length}</strong>
+              </span>
+            </div>
+
+            <div className="text-[11px] text-gray-400">
+              Customer payments route to M-Pesa STK and record directly on your store ledger.
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Notice when Store starts completely blank */}
+      {storeBundles.length === 0 && !isExpired && (
+        <div className="bg-emerald-950/90 border-t border-emerald-900/60 py-2.5 px-4 text-center text-xs text-emerald-200 flex items-center justify-center gap-2">
+          <Package className="w-4 h-4 text-emerald-400" />
+          <span>
+            {currentStore.name} is currently blank with zero active offers.
+            {canManageBundles ? ' Click "Add Product" above to add your own packages and set your own prices!' : ' Please check back soon as the store owner adds offers!'}
+          </span>
+        </div>
+      )}
+
+      {/* ================= MODAL 1: ADD / EDIT PRODUCT (IDENTICAL TO MAIN STORE) ================= */}
+      {addProductOpen && editingProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-2xs text-gray-900 animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl border border-gray-100 space-y-4 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div>
+                <h4 className="text-lg font-black text-gray-900">
+                  {editingProduct.id ? 'Edit Offer — ' + editingProduct.name : 'Add New Offer to ' + currentStore.name}
+                </h4>
+                <p className="text-xs text-gray-500">
+                  Configure package details, telecom network, availability schedule, and price.
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setAddProductOpen(false);
+                  setEditingProduct(null);
+                }}
+                className="p-1 text-gray-400 hover:text-black cursor-pointer rounded-lg hover:bg-gray-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveProductSubmit} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Package Name *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. 10GB 30-Day Turbo or 500 SMS"
+                  value={editingProduct.name || ''}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-bold focus:outline-none focus:border-[#0a9f35]"
+                />
+              </div>
+
+              {/* Network Selection with Logos/Pills */}
+              <div>
+                <label className="block font-bold text-gray-700 mb-1.5">Telecom Network *</label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[
+                    { id: 'saf' as NetworkKey, name: 'Safaricom', color: 'bg-emerald-600', activeBorder: 'border-emerald-600 bg-emerald-50 text-emerald-950 ring-2 ring-emerald-500' },
+                    { id: 'air' as NetworkKey, name: 'Airtel', color: 'bg-red-600', activeBorder: 'border-red-600 bg-red-50 text-red-950 ring-2 ring-red-500' },
+                    { id: 'tel' as NetworkKey, name: 'Telkom', color: 'bg-sky-600', activeBorder: 'border-sky-600 bg-sky-50 text-sky-950 ring-2 ring-sky-500' },
+                  ].map((net) => {
+                    const isSelected = (editingProduct.network || 'saf') === net.id;
+                    return (
+                      <button
+                        key={net.id}
+                        type="button"
+                        onClick={() =>
+                          setEditingProduct({
+                            ...editingProduct,
+                            network: net.id,
+                            networkName: net.name,
+                          })
+                        }
+                        className={`p-2.5 rounded-xl border font-bold flex items-center justify-center gap-2 transition-all cursor-pointer ${
+                          isSelected ? net.activeBorder : 'border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100'
+                        }`}
+                      >
+                        <span className={`w-3 h-3 rounded-full ${net.color}`} />
+                        <span>{net.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Offer Category</label>
+                  <select
+                    value={editingProduct.offerCategory || 'bingwa'}
+                    onChange={(e) => {
+                      const catId = e.target.value as OfferCategory;
+                      const oc = OFFER_CATEGORIES.find((c) => c.id === catId);
+                      setEditingProduct({
+                        ...editingProduct,
+                        offerCategory: catId,
+                        tag: oc ? oc.label : editingProduct.tag,
+                      });
+                    }}
+                    className="w-full px-3 py-2 rounded-xl border border-gray-300 font-bold bg-white focus:outline-none"
+                  >
+                    {OFFER_CATEGORIES.map((oc) => (
+                      <option key={oc.id} value={oc.id}>
+                        {oc.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Package Type</label>
+                  <select
+                    value={editingProduct.category || 'data'}
+                    onChange={(e) =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        category: e.target.value as BundleCategory,
+                      })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-gray-300 font-bold bg-white focus:outline-none"
+                  >
+                    <option value="data">Data Bundle</option>
+                    <option value="sms">SMS Package</option>
+                    <option value="minutes">Voice Minutes</option>
+                    <option value="airtime">Airtime</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Price (KSh) *</label>
+                  <div className="relative">
+                    <span className="absolute left-3 top-2 font-bold text-gray-500">KSh</span>
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      placeholder="e.g. 250"
+                      value={editingProduct.price ?? ''}
+                      onChange={(e) =>
+                        setEditingProduct({
+                          ...editingProduct,
+                          price: e.target.value === '' ? ('' as any) : Number(e.target.value),
+                        })
+                      }
+                      className="w-full pl-12 pr-3 py-2 rounded-xl border border-gray-300 font-black text-sm focus:outline-none focus:border-[#0a9f35]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Validity Period *</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. 24 hours, 7 days, 30 days"
+                    value={editingProduct.validity || ''}
+                    onChange={(e) =>
+                      setEditingProduct({ ...editingProduct, validity: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-gray-300 font-bold focus:outline-none focus:border-[#0a9f35]"
+                  />
+                  {/* Validity quick presets */}
+                  <div className="flex flex-wrap gap-1 mt-1.5">
+                    {['24 Hours', '3 Days', '7 Days', '30 Days'].map((vp) => (
+                      <button
+                        key={vp}
+                        type="button"
+                        onClick={() => setEditingProduct({ ...editingProduct, validity: vp })}
+                        className="text-[10px] font-bold px-2 py-0.5 rounded bg-gray-100 hover:bg-gray-200 text-gray-700 cursor-pointer"
+                      >
+                        {vp}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* Offer Category Preset Badges */}
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="block font-bold text-gray-700">Select Offer Category Badge</label>
+                  <span className="text-[10px] text-gray-500">Auto-sets deal badge</span>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {OFFER_CATEGORIES.map((cat) => {
+                    const isActive = (editingProduct.offerCategory || 'bingwa') === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() =>
+                          setEditingProduct({
+                            ...editingProduct,
+                            offerCategory: cat.id,
+                            tag: cat.label,
+                          })
+                        }
+                        className={`text-[11px] font-black px-2.5 py-1 rounded-xl border transition-all cursor-pointer ${
+                          isActive
+                            ? `bg-linear-to-r ${cat.colorGrad} text-white shadow-xs ring-2 ring-black scale-105`
+                            : `${cat.badgeBg} ${cat.badgeText} border ${cat.badgeBorder} hover:opacity-90`
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* PRODUCT AVAILABILITY TIME SECTION (Identical to Main Store) */}
+              <div className="bg-gray-50 border border-gray-200 rounded-2xl p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="block font-bold text-gray-800 flex items-center gap-1.5">
+                    <Clock className="w-4 h-4 text-[#0a9f35]" />
+                    <span>Product Availability Schedule</span>
+                  </label>
+                  <span className="text-[10px] text-gray-500 font-semibold">
+                    Always, daily window or custom range
+                  </span>
+                </div>
+
+                {/* 3 Availability Modes */}
+                <div className="grid grid-cols-3 gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        availabilityType: 'always',
+                      })
+                    }
+                    className={`py-2 px-2 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-all ${
+                      !editingProduct.availabilityType || editingProduct.availabilityType === 'always'
+                        ? 'bg-[#0a9f35] text-white border-[#0a9f35] shadow-xs'
+                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
+                    }`}
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    <span>Always Available</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setEditingProduct({
+                        ...editingProduct,
+                        availabilityType: 'daily_window',
+                        dailyUnavailableStart: editingProduct.dailyUnavailableStart || '11:00',
+                        dailyUnavailableEnd: editingProduct.dailyUnavailableEnd || '15:00',
+                      })
+                    }
+                    className={`py-2 px-2 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-all ${
+                      editingProduct.availabilityType === 'daily_window'
+                        ? 'bg-amber-600 text-white border-amber-600 shadow-xs'
+                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Daily Unavailable</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const now = new Date();
+                      const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000);
+                      const formatDT = (d: Date) => d.toISOString().slice(0, 16);
+                      setEditingProduct({
+                        ...editingProduct,
+                        availabilityType: 'custom',
+                        availableFrom: editingProduct.availableFrom || formatDT(now),
+                        availableUntil: editingProduct.availableUntil || formatDT(tomorrow),
+                      });
+                    }}
+                    className={`py-2 px-2 rounded-xl border text-[11px] font-bold flex flex-col items-center justify-center gap-1 cursor-pointer transition-all ${
+                      editingProduct.availabilityType === 'custom'
+                        ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
+                        : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
+                    }`}
+                  >
+                    <Clock className="w-3.5 h-3.5" />
+                    <span>Custom Dates</span>
+                  </button>
+                </div>
+
+                {/* Mode 1: Daily Unavailable Window (e.g. 11.00am to 3.00pm) */}
+                {editingProduct.availabilityType === 'daily_window' && (
+                  <div className="space-y-2 pt-2 border-t border-gray-200 animate-in fade-in">
+                    <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[11px] text-amber-900 leading-snug">
+                      <strong>Daily Repeating Schedule:</strong> Package becomes unavailable each day at the start time, displays a live countdown, and automatically becomes available again when the end time arrives.
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                          Unavailable From (Start Time)
+                        </label>
+                        <input
+                          type="time"
+                          required
+                          value={editingProduct.dailyUnavailableStart || '11:00'}
+                          onChange={(e) =>
+                            setEditingProduct({
+                              ...editingProduct,
+                              dailyUnavailableStart: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white font-mono text-xs font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                          Unavailable To (End Time)
+                        </label>
+                        <input
+                          type="time"
+                          required
+                          value={editingProduct.dailyUnavailableEnd || '15:00'}
+                          onChange={(e) =>
+                            setEditingProduct({
+                              ...editingProduct,
+                              dailyUnavailableEnd: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white font-mono text-xs font-bold"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Quick window presets */}
+                    <div>
+                      <span className="text-[10px] text-gray-500 font-semibold block mb-1">
+                        Quick Presets:
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {[
+                          { label: '11:00 AM - 3:00 PM', start: '11:00', end: '15:00' },
+                          { label: '12:00 PM - 2:00 PM', start: '12:00', end: '14:00' },
+                          { label: '1:00 PM - 4:00 PM', start: '13:00', end: '16:00' },
+                          { label: '10:00 PM - 6:00 AM (Overnight)', start: '22:00', end: '06:00' },
+                        ].map((pre) => (
+                          <button
+                            key={pre.label}
+                            type="button"
+                            onClick={() =>
+                              setEditingProduct({
+                                ...editingProduct,
+                                dailyUnavailableStart: pre.start,
+                                dailyUnavailableEnd: pre.end,
+                              })
+                            }
+                            className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-white border border-gray-300 hover:bg-amber-50 hover:border-amber-300 cursor-pointer"
+                          >
+                            {pre.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* Mode 2: Custom Time Window Inputs */}
+                {editingProduct.availabilityType === 'custom' && (
+                  <div className="space-y-2.5 pt-2 border-t border-gray-200 animate-in fade-in">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div>
+                        <label className="block text-[11px] font-bold text-gray-600 mb-1">
+                          Available From (Start Date & Time)
+                        </label>
+                        <input
+                          type="datetime-local"
+                          value={editingProduct.availableFrom || ''}
+                          onChange={(e) =>
+                            setEditingProduct({
+                              ...editingProduct,
+                              availableFrom: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white font-mono text-[11px] font-bold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-gray-600 mb-1">
+                          Available Until (Expiry Date & Time) *
+                        </label>
+                        <input
+                          type="datetime-local"
+                          required
+                          value={editingProduct.availableUntil || ''}
+                          onChange={(e) =>
+                            setEditingProduct({
+                              ...editingProduct,
+                              availableUntil: e.target.value,
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white font-mono text-[11px] font-bold"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Quick duration presets */}
+                    <div>
+                      <span className="text-[10px] text-gray-500 font-semibold block mb-1">
+                        Quick Expiry Presets (from now):
+                      </span>
+                      <div className="flex flex-wrap gap-1">
+                        {[
+                          { label: '+1 Hour', ms: 1 * 60 * 60 * 1000 },
+                          { label: '+6 Hours', ms: 6 * 60 * 60 * 1000 },
+                          { label: '+24 Hours', ms: 24 * 60 * 60 * 1000 },
+                          { label: '+3 Days', ms: 3 * 24 * 60 * 60 * 1000 },
+                          { label: '+7 Days', ms: 7 * 24 * 60 * 60 * 1000 },
+                        ].map((p) => (
+                          <button
+                            key={p.label}
+                            type="button"
+                            onClick={() => {
+                              const now = new Date();
+                              const target = new Date(Date.now() + p.ms);
+                              const formatDT = (d: Date) => d.toISOString().slice(0, 16);
+                              setEditingProduct({
+                                ...editingProduct,
+                                availableFrom: formatDT(now),
+                                availableUntil: formatDT(target),
+                              });
+                            }}
+                            className="text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100 cursor-pointer"
+                          >
+                            {p.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <p className="text-[10px] text-red-600 font-medium">
+                      ⚠️ When this available time is over, the package will automatically be expired and cannot be purchased.
+                    </p>
+                  </div>
+                )}
+              </div>
+
+              <label className="flex items-center gap-2 cursor-pointer pt-1 font-bold text-gray-700">
+                <input
+                  type="checkbox"
+                  checked={editingProduct.active ?? true}
+                  onChange={(e) =>
+                    setEditingProduct({ ...editingProduct, active: e.target.checked })
+                  }
+                  className="rounded text-[#0a9f35] w-4 h-4"
+                />
+                <span>Active & Visible in Store</span>
+              </label>
+
+              <div className="pt-3 flex justify-end gap-2 border-t border-gray-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddProductOpen(false);
+                    setEditingProduct(null);
+                  }}
+                  className="px-4 py-2 border border-gray-200 rounded-xl text-gray-700 font-bold hover:bg-gray-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving}
+                  className="px-5 py-2 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-black cursor-pointer shadow-sm"
+                >
+                  {saving ? 'Saving...' : editingProduct.id ? 'Save Changes' : 'Add to Store'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL 2: STORE ORDERS & CUSTOMER PHONE LOGS ================= */}
+      {ordersModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs text-gray-900">
+          <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-2xl border border-gray-200 max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-gray-200 pb-3">
+              <div>
+                <h4 className="text-lg font-black text-gray-900">Store Orders — {currentStore.name}</h4>
+                <p className="text-xs text-gray-500">
+                  Customer phone numbers used to buy, products purchased, and payment status.
+                </p>
+              </div>
+              <button
+                onClick={() => setOrdersModalOpen(false)}
+                className="p-1 text-gray-400 hover:text-black cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto flex-1 my-3">
+              {storeOrders.length === 0 ? (
+                <div className="text-center py-12 text-gray-400 text-xs">
+                  No orders placed in this store yet. When customers buy packages from this store, transactions will appear here in real-time.
+                </div>
+              ) : (
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-gray-50 border-b border-gray-200 text-gray-500 uppercase tracking-wider font-extrabold sticky top-0">
+                    <tr>
+                      <th className="py-2.5 px-3">Date</th>
+                      <th className="py-2.5 px-3">Product Bought</th>
+                      <th className="py-2.5 px-3">Recipient Phone</th>
+                      <th className="py-2.5 px-3">Payer Phone</th>
+                      <th className="py-2.5 px-3">Amount</th>
+                      <th className="py-2.5 px-3">Payment Status</th>
+                      <th className="py-2.5 px-3">M-Pesa Ref</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100 font-medium">
+                    {storeOrders.map((ord) => {
+                      const isComplete = ord.status === 'completed';
+                      return (
+                        <tr key={ord.id} className="hover:bg-gray-50/80">
+                          <td className="py-2.5 px-3 whitespace-nowrap text-gray-500">
+                            {ord.createdAt?.seconds
+                              ? new Date(ord.createdAt.seconds * 1000).toLocaleDateString()
+                              : 'Recent'}
+                          </td>
+                          <td className="py-2.5 px-3 font-bold text-gray-900">{ord.bundleName}</td>
+                          <td className="py-2.5 px-3 font-mono text-emerald-800 font-bold">{maskPhoneNumber(ord.recipientPhone)}</td>
+                          <td className="py-2.5 px-3 font-mono text-gray-700">{maskPhoneNumber(ord.payerPhone)}</td>
+                          <td className="py-2.5 px-3 font-black text-gray-900">KSh {ord.amount}</td>
+                          <td className="py-2.5 px-3">
+                            <span
+                              className={`px-2 py-0.5 rounded-full font-bold text-[10px] uppercase ${
+                                isComplete
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : ord.status === 'pending'
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : 'bg-red-100 text-red-800'
+                              }`}
+                            >
+                              {ord.status}
+                            </span>
+                          </td>
+                          <td className="py-2.5 px-3 font-mono text-gray-500">{ord.mpesaRef || 'Pending'}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
+
+            <div className="border-t border-gray-100 pt-3 flex justify-end">
+              <button
+                onClick={() => setOrdersModalOpen(false)}
+                className="px-4 py-1.5 bg-gray-900 text-white rounded-lg text-xs font-bold hover:bg-black cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL 3: STORE INVENTORY & DELETE PRODUCTS ================= */}
+      {manageStoreOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs text-gray-900">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-gray-200 max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between border-b border-gray-200 pb-3">
+              <div>
+                <h4 className="text-lg font-black text-gray-900">Store Inventory — {currentStore.name}</h4>
+                <p className="text-xs text-gray-500">Manage and delete products listed exclusively on this store.</p>
+              </div>
+              <button
+                onClick={() => setManageStoreOpen(false)}
+                className="p-1 text-gray-400 hover:text-black cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="overflow-y-auto flex-1 my-3">
+              {storeBundles.length === 0 ? (
+                <div className="text-center py-12 text-gray-400 text-xs">
+                  Zero products in this store. Click "Add Product" to create your first package.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {storeBundles.map((b) => (
+                    <div
+                      key={b.id}
+                      className="flex items-center justify-between p-3 rounded-xl border border-gray-200 bg-gray-50/70"
+                    >
+                      <div>
+                        <div className="font-extrabold text-sm text-gray-900">{b.name}</div>
+                        <div className="flex items-center gap-2 text-xs text-gray-500 mt-0.5">
+                          <span>{b.networkName}</span>
+                          <span>•</span>
+                          <span>{b.validity}</span>
+                          <span>•</span>
+                          <span className="font-bold text-gray-800">KSh {b.price}</span>
+                          {b.tag && (
+                            <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-1.5 py-0.2 rounded">
+                              {b.tag}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setManageStoreOpen(false);
+                            handleOpenEditProduct(b);
+                          }}
+                          className="p-2 text-gray-700 hover:text-emerald-700 hover:bg-emerald-50 rounded-lg cursor-pointer transition-colors"
+                          title="Edit product package details"
+                        >
+                          <Edit2 className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={async () => {
+                            if (confirm(`Delete "${b.name}" from ${currentStore.name}?`)) {
+                              try {
+                                await deleteBundle(b.id);
+                                onShowToast(`Deleted "${b.name}" from store.`);
+                              } catch (err: any) {
+                                onShowToast('Delete error: ' + err.message);
+                              }
+                            }
+                          }}
+                          className="p-2 text-red-600 hover:bg-red-50 rounded-lg cursor-pointer transition-colors"
+                          title="Delete product from store"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="border-t border-gray-100 pt-3 flex justify-between items-center">
+              <button
+                onClick={() => {
+                  setManageStoreOpen(false);
+                  handleOpenAddProduct();
+                }}
+                className="px-3 py-1.5 bg-[#0a9f35] text-white rounded-lg text-xs font-bold hover:bg-[#087e2a] cursor-pointer"
+              >
+                + Add Another Product
+              </button>
+              <button
+                onClick={() => setManageStoreOpen(false)}
+                className="px-4 py-1.5 bg-gray-900 text-white rounded-lg text-xs font-bold hover:bg-black cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL 4: STORE SETTINGS, DOCUMENTS & THEME ================= */}
+      {storeSettingsOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs text-gray-900 animate-in fade-in">
+          <div className="bg-white rounded-2xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl border border-gray-200 space-y-4 max-h-[90vh] overflow-y-auto">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div>
+                <h4 className="text-lg font-black text-gray-900 flex items-center gap-2">
+                  <Settings className="w-5 h-5 text-[#0a9f35]" />
+                  <span>Store Details, Documents & Theme</span>
+                </h4>
+                <p className="text-xs text-gray-500">
+                  Redownload your official store payment receipt & registration documents, choose your customer theme, and update store settings.
+                </p>
+              </div>
+              <button
+                onClick={() => setStoreSettingsOpen(false)}
+                className="p-1.5 text-gray-400 hover:text-black rounded-lg hover:bg-gray-100 transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* SECTION 1: OFFICIAL STORE DOCUMENTS & INVOICES (REDOWNLOAD) */}
+            <div className="bg-gradient-to-r from-emerald-50 via-teal-50 to-indigo-50 border border-emerald-200/90 rounded-2xl p-4 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-emerald-200/60 pb-2.5">
+                <div>
+                  <div className="font-black text-gray-900 text-sm flex items-center gap-2">
+                    <FileCheck2 className="w-4 h-4 text-emerald-700" />
+                    <span>Official Store Documents & Invoices</span>
+                  </div>
+                  <div className="text-[11px] text-gray-600 mt-0.5 flex flex-wrap items-center gap-2">
+                    <span>Store No: <strong className="font-mono text-emerald-950 font-black">{currentStore.storeNumber || ('STORE-' + currentStore.id.slice(0, 6).toUpperCase())}</strong></span>
+                    <span>•</span>
+                    <span>Plan: <strong className="text-gray-800">{currentStore.subscription?.planName || currentStore.subscription?.plan || 'Starter Store'}</strong></span>
+                    <span>•</span>
+                    <span>Link: <strong className="font-mono text-emerald-800 font-bold">?store={currentStore.slug}</strong></span>
+                  </div>
+                </div>
+                <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-600 text-white px-2.5 py-0.5 rounded-full self-start sm:self-auto shadow-2xs">
+                  {currentStore.subscription?.status === 'active' || currentStore.active ? 'Active & Verified' : 'Registered'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-0.5">
+                {/* 1. Redownload Payment Receipt PDF */}
+                <button
+                  type="button"
+                  onClick={handleDownloadPaymentReceipt}
+                  className="p-3 bg-white border border-emerald-300 hover:border-emerald-500 rounded-xl text-left hover:bg-emerald-50/70 transition-all cursor-pointer shadow-2xs group flex items-start justify-between gap-2"
+                >
+                  <div className="space-y-0.5">
+                    <div className="font-extrabold text-xs text-emerald-950 flex items-center gap-1.5">
+                      <Receipt className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>1. Payment Receipt</span>
+                    </div>
+                    <p className="text-[10px] text-gray-500 leading-tight">
+                      Official M-Pesa receipt with QR code & status
+                    </p>
+                  </div>
+                  <Download className="w-4 h-4 text-emerald-600 group-hover:scale-110 transition-transform shrink-0 mt-0.5" />
+                </button>
+
+                {/* 2. Redownload Store Details PDF */}
+                <button
+                  type="button"
+                  onClick={handleDownloadStoreDetails}
+                  className="p-3 bg-white border border-indigo-300 hover:border-indigo-500 rounded-xl text-left hover:bg-indigo-50/70 transition-all cursor-pointer shadow-2xs group flex items-start justify-between gap-2"
+                >
+                  <div className="space-y-0.5">
+                    <div className="font-extrabold text-xs text-indigo-950 flex items-center gap-1.5">
+                      <FileText className="w-3.5 h-3.5 text-indigo-600" />
+                      <span>2. Store Certificate</span>
+                    </div>
+                    <p className="text-[10px] text-gray-500 leading-tight">
+                      Official registration certificate with QR code
+                    </p>
+                  </div>
+                  <Download className="w-4 h-4 text-indigo-600 group-hover:scale-110 transition-transform shrink-0 mt-0.5" />
+                </button>
+
+                {/* 3. View & Download Store QR Code */}
+                <button
+                  type="button"
+                  onClick={() => handleOpenStoreQrModal('store')}
+                  className="p-3 bg-white border border-sky-300 hover:border-sky-500 rounded-xl text-left hover:bg-sky-50/70 transition-all cursor-pointer shadow-2xs group flex items-start justify-between gap-2"
+                >
+                  <div className="space-y-0.5">
+                    <div className="font-extrabold text-xs text-sky-950 flex items-center gap-1.5">
+                      <QrCode className="w-3.5 h-3.5 text-sky-600" />
+                      <span>3. Store QR Code</span>
+                    </div>
+                    <p className="text-[10px] text-gray-500 leading-tight">
+                      High-res PNG image & scan preview
+                    </p>
+                  </div>
+                  <Download className="w-4 h-4 text-sky-600 group-hover:scale-110 transition-transform shrink-0 mt-0.5" />
+                </button>
+              </div>
+            </div>
+
+            {/* SECTION 2: STORE THEME PICKER (VISIBLE TO ALL CUSTOMERS) */}
+            <div className="bg-gray-50 border border-gray-200 rounded-2xl p-4 space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="font-black text-gray-900 text-sm flex items-center gap-2">
+                  <Palette className="w-4 h-4 text-purple-600" />
+                  <span>Storefront Theme (Visible to All Customers)</span>
+                </div>
+                <span className="text-[10px] font-bold text-gray-500">
+                  Select your store's style
+                </span>
+              </div>
+              <p className="text-[11px] text-gray-600">
+                Choose the color palette for your store. The theme you select here will be immediately active and visible to all customers visiting your store.
+              </p>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2 pt-1">
+                {STORE_THEME_LIST.map((th) => {
+                  const isSelected = editTheme === th.id;
+                  return (
+                    <button
+                      key={th.id}
+                      type="button"
+                      onClick={() => setEditTheme(th.id)}
+                      className={`p-2.5 rounded-xl text-left border transition-all cursor-pointer flex flex-col justify-between ${
+                        isSelected
+                          ? 'bg-white border-2 shadow-sm ring-2 ring-emerald-500/25'
+                          : 'bg-white/80 border-gray-200 hover:border-gray-300 hover:bg-white'
+                      }`}
+                      style={{ borderColor: isSelected ? th.primaryColor : undefined }}
+                    >
+                      <div
+                        className="w-full h-3 rounded-md mb-2 shadow-2xs"
+                        style={{ background: th.gradientPreview }}
+                      />
+                      <div>
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="font-extrabold text-[11px] text-gray-900 truncate">{th.name}</span>
+                          {isSelected && (
+                            <span
+                              className="w-3.5 h-3.5 rounded-full flex items-center justify-center text-white text-[9px] font-black shrink-0"
+                              style={{ backgroundColor: th.primaryColor }}
+                            >
+                              ✓
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[9px] text-gray-400 font-semibold truncate">{th.badge}</div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Theme Preview Bar */}
+              <div className="pt-2 border-t border-gray-200/70 flex items-center justify-between text-xs">
+                <div className="flex items-center gap-2">
+                  <span className="text-gray-500 font-bold text-[11px]">Active Customer Theme:</span>
+                  <span
+                    className="px-2 py-0.5 rounded-md font-black text-white text-[10px]"
+                    style={{ backgroundColor: getStoreTheme(editTheme).primaryColor }}
+                  >
+                    {getStoreTheme(editTheme).name}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  style={{ backgroundColor: getStoreTheme(editTheme).primaryColor }}
+                  className="px-2.5 py-1 rounded-lg text-white font-black text-[10px] shadow-2xs"
+                >
+                  Sample Buy Button
+                </button>
+              </div>
+            </div>
+
+            <form onSubmit={handleSaveStoreSettings} className="space-y-4 text-xs">
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Store Visible Name *</label>
+                <input
+                  type="text"
+                  required
+                  value={editStoreName}
+                  onChange={(e) => setEditStoreName(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-xl font-bold focus:outline-none focus:border-[#0a9f35]"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Store Contact Phone *</label>
+                  <input
+                    type="text"
+                    required
+                    value={editContactPhone}
+                    onChange={(e) => setEditContactPhone(e.target.value)}
+                    placeholder="e.g. 07******78"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-xl font-bold focus:outline-none focus:border-[#0a9f35]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Store Contact Email</label>
+                  <input
+                    type="email"
+                    value={editContactEmail}
+                    onChange={(e) => setEditContactEmail(e.target.value)}
+                    placeholder="e.g. store@example.com"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-xl font-bold focus:outline-none focus:border-[#0a9f35]"
+                  />
+                </div>
+              </div>
+
+              {isOwner && onOpenAccountSettings && (
+                <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                  <div>
+                    <div className="font-extrabold text-slate-900 text-xs">
+                      Account Login Email & Phone Number
+                    </div>
+                    <div className="text-[11px] text-slate-600 mt-0.5 font-mono">
+                      Login: <strong>{userProfile?.email || currentStore.ownerEmail}</strong>
+                      {userProfile?.phone ? ` • Phone: ${maskPhoneNumber(userProfile.phone)}` : ''}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStoreSettingsOpen(false);
+                      onOpenAccountSettings();
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-black text-white font-bold text-[11px] shrink-0 cursor-pointer transition-colors"
+                  >
+                    Change Login Email / Phone
+                  </button>
+                </div>
+              )}
+
+              {/* Payment Methods Section */}
+              <div className="border border-emerald-100 bg-emerald-50/50 rounded-xl p-3.5 space-y-3">
+                <div className="font-extrabold text-emerald-950 flex items-center gap-1.5">
+                  <CreditCard className="w-4 h-4 text-[#0a9f35]" />
+                  <span>Manual Payment Options</span>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Payment Method Type</label>
+                  <select
+                    value={editPaymentType}
+                    onChange={(e) => setEditPaymentType(e.target.value as ManualPaymentType)}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-xl bg-white font-bold"
+                  >
+                    <option value="paybill">Paybill Only (Business Number & Account)</option>
+                    <option value="till">Buy Goods Till Number Only</option>
+                    <option value="both">Both Paybill and Till Number</option>
+                  </select>
+                </div>
+
+                {(editPaymentType === 'paybill' || editPaymentType === 'both') && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Paybill Business Number *</label>
+                      <input
+                        type="text"
+                        required={editPaymentType === 'paybill' || editPaymentType === 'both'}
+                        value={editPaybill}
+                        onChange={(e) => setEditPaybill(e.target.value)}
+                        placeholder="e.g. 1446558"
+                        className="w-full px-3 py-2 border border-gray-300 rounded-xl bg-white font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Account Number *</label>
+                      <input
+                        type="text"
+                        required={editPaymentType === 'paybill' || editPaymentType === 'both'}
+                        value={editAccount}
+                        onChange={(e) => setEditAccount(e.target.value)}
+                        placeholder="e.g. 12345678"
+                        className="w-full px-3 py-2 border border-gray-300 rounded-xl bg-white font-bold"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {(editPaymentType === 'till' || editPaymentType === 'both') && (
+                  <div className="pt-1">
+                    <label className="block font-bold text-gray-700 mb-1">Till Number (Buy Goods) *</label>
+                    <input
+                      type="text"
+                      required={editPaymentType === 'till' || editPaymentType === 'both'}
+                      value={editTill}
+                      onChange={(e) => setEditTill(e.target.value)}
+                      placeholder="e.g. 987654"
+                      className="w-full px-3 py-2 border border-gray-300 rounded-xl bg-white font-bold"
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* SECTION: Catalog & WhatsApp Community Buttons */}
+              <div className="border border-blue-100 bg-blue-50/40 rounded-xl p-3.5 space-y-3">
+                <div className="font-extrabold text-gray-900 flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <FileText className="w-4 h-4 text-emerald-600" />
+                    <span>Store Catalog & WhatsApp (Footer Buttons)</span>
+                  </div>
+                  <span className="text-[10px] text-gray-500 font-normal">Optional</span>
+                </div>
+                <p className="text-[11px] text-gray-600 leading-relaxed">
+                  Upload a store catalog and add WhatsApp support links. These buttons will appear at the footer of your store for customers to download and contact you.
+                </p>
+
+                {/* 1. Catalog Upload */}
+                <div className="bg-white p-3 rounded-xl border border-gray-200 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <label className="font-bold text-gray-800 flex items-center gap-1.5">
+                      <FileDown className="w-3.5 h-3.5 text-[#0a9f35]" />
+                      <span>Upload Store Catalog (PDF, JPEG, PNG)</span>
+                    </label>
+                    {editCatalogUrl && (
+                      <span className="text-[10px] font-black uppercase text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                        Catalog Active
+                      </span>
+                    )}
+                  </div>
+
+                  {editCatalogUrl ? (
+                    <div className="flex items-center justify-between p-2 rounded-lg bg-gray-50 border border-gray-200">
+                      <div className="flex items-center gap-2 overflow-hidden">
+                        <FileText className="w-4 h-4 text-[#0a9f35] flex-shrink-0" />
+                        <span className="font-bold text-gray-900 truncate max-w-[200px]" title={editCatalogFileName || 'catalog'}>
+                          {editCatalogFileName || 'Store Catalog'}
+                        </span>
+                        <span className="text-[10px] uppercase font-bold text-gray-400">
+                          {editCatalogFileType || 'FILE'}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                        <a
+                          href={editCatalogUrl}
+                          download={editCatalogFileName || `${editStoreName || 'store'}-catalog`}
+                          className="px-2 py-1 rounded bg-[#0a9f35] text-white font-bold text-[11px] hover:bg-[#087e2a] transition-colors"
+                        >
+                          Preview
+                        </a>
+                        <button
+                          type="button"
+                          onClick={handleRemoveCatalog}
+                          className="p-1 text-red-600 hover:bg-red-50 rounded cursor-pointer"
+                          title="Remove catalog"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div>
+                      <label className="flex flex-col items-center justify-center p-4 border-2 border-dashed border-gray-300 rounded-xl hover:border-[#0a9f35] hover:bg-emerald-50/30 transition-all cursor-pointer">
+                        <Upload className="w-6 h-6 text-gray-400 mb-1" />
+                        <span className="font-bold text-gray-700 text-xs">
+                          {uploadingCatalog ? 'Reading catalog file...' : 'Choose PDF, JPEG, or PNG catalog file'}
+                        </span>
+                        <span className="text-[10px] text-gray-400 mt-0.5">Maximum size: 10MB</span>
+                        <input
+                          type="file"
+                          accept=".pdf,.png,.jpg,.jpeg"
+                          onChange={handleCatalogUpload}
+                          disabled={uploadingCatalog}
+                          className="hidden"
+                        />
+                      </label>
+                    </div>
+                  )}
+                  <p className="text-[10px] text-gray-500">
+                    Customers visiting your store will see a <strong>"Catalog"</strong> download button at the footer.
+                  </p>
+                </div>
+
+                {/* 2. WhatsApp Support Number */}
+                <div className="bg-white p-3 rounded-xl border border-gray-200 space-y-1.5">
+                  <label className="font-bold text-gray-800 flex items-center gap-1.5">
+                    <MessageCircle className="w-3.5 h-3.5 text-[#25D366]" />
+                    <span>WhatsApp Support Number</span>
+                  </label>
+                  <input
+                    type="tel"
+                    value={editWhatsappNumber}
+                    onChange={(e) => setEditWhatsappNumber(e.target.value)}
+                    placeholder="e.g. 07******78 or 25471*****78"
+                    className="w-full px-3 py-2 border border-gray-300 rounded-xl font-bold focus:outline-none focus:border-[#25D366]"
+                  />
+                  <p className="text-[10px] text-gray-500">
+                    Enables a <strong>"Chat on WhatsApp"</strong> direct chat button at the footer of your store.
+                  </p>
+                </div>
+
+                {/* 3. WhatsApp Channel or Group Link */}
+                <div className="bg-white p-3 rounded-xl border border-gray-200 space-y-1.5">
+                  <label className="font-bold text-gray-800 flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5 text-emerald-700" />
+                    <span>WhatsApp Channel or Group Invite Link</span>
+                  </label>
+                  <input
+                    type="url"
+                    value={editWhatsappGroupLink}
+                    onChange={(e) => setEditWhatsappGroupLink(e.target.value)}
+                    placeholder="e.g. https://chat.whatsapp.com/... or https://whatsapp.com/channel/..."
+                    className="w-full px-3 py-2 border border-gray-300 rounded-xl font-bold focus:outline-none focus:border-[#0a9f35]"
+                  />
+                  <p className="text-[10px] text-gray-500">
+                    Enables a <strong>"Join our chanel or group and stay updated"</strong> button at the footer of your store.
+                  </p>
+                </div>
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2 border-t border-gray-100">
+                <button
+                  type="button"
+                  onClick={() => setStoreSettingsOpen(false)}
+                  className="px-4 py-2 border border-gray-200 rounded-xl text-gray-700 font-bold hover:bg-gray-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingSettings}
+                  className="px-5 py-2 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-black cursor-pointer shadow-xs disabled:opacity-50"
+                >
+                  {savingSettings ? 'Saving Settings...' : 'Save Store Details'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL 5: STORE TEAM & DELEGATED PERMISSIONS ================= */}
+      {teamModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-2xs text-gray-900 animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-3xl w-full p-5 sm:p-6 shadow-2xl border border-gray-100 space-y-4 max-h-[90vh] flex flex-col">
+            <div className="flex items-start justify-between border-b border-gray-100 pb-3">
+              <div>
+                <h4 className="text-xl font-black text-gray-900 flex items-center gap-2">
+                  <ShieldCheck className="w-6 h-6 text-indigo-600" />
+                  <span>Store Team & Delegated Permissions</span>
+                </h4>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Store Owner is the <strong>Store Administrator</strong> by default. Add and manage store-scoped team members (Agents, Operation Managers, and Support Staff).
+                </p>
+              </div>
+              <button
+                onClick={() => setTeamModalOpen(false)}
+                className="p-1.5 text-gray-400 hover:text-black rounded-lg hover:bg-gray-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-indigo-50/70 border border-indigo-200/80 rounded-2xl p-3.5">
+              <div>
+                <span className="text-xs font-black text-indigo-950 block">Store Access Scope: {currentStore.name}</span>
+                <span className="text-[11px] text-indigo-700">
+                  All team members added here are strictly limited to managing this store alone with zero access to platform super admin settings.
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenAddStaff}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-xs shadow-sm cursor-pointer shrink-0"
+              >
+                <UserPlus className="w-4 h-4" />
+                <span>+ Add Team Member</span>
+              </button>
+            </div>
+
+            <div className="overflow-y-auto flex-1 space-y-3 pr-1">
+              {/* PRIMARY STORE OWNER (STORE ADMINISTRATOR BY DEFAULT) */}
+              <div className="p-4 rounded-2xl border-2 border-emerald-500/40 bg-emerald-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <span className="font-black text-sm text-gray-900">
+                      {currentStore.ownerEmail.split('@')[0] || currentStore.name}
+                    </span>
+                    <span className="text-[9px] font-black uppercase tracking-wider bg-emerald-600 text-white px-2 py-0.5 rounded-full shadow-2xs">
+                      Store Administrator (Owner)
+                    </span>
+                    <span className="text-[9px] font-extrabold uppercase bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full border border-emerald-300">
+                      Default Primary Admin
+                    </span>
+                  </div>
+                  <div className="text-xs text-gray-600 font-mono mt-1">
+                    {currentStore.ownerEmail} • Phone: {maskPhoneNumber(currentStore.contactPhone)}
+                  </div>
+                  <div className="text-[10px] text-emerald-800 font-semibold mt-1.5 flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                    <span>Full Store Administration Access: Products, Orders, Ledger, and Staff Delegation.</span>
+                  </div>
+                </div>
+
+                <div className="text-[11px] font-mono font-bold text-emerald-700 bg-white px-3 py-1.5 rounded-xl border border-emerald-200 self-start sm:self-auto">
+                  Owner Account
+                </div>
+              </div>
+
+              {/* DELEGATED STORE STAFF LIST */}
+              {storeStaff.length === 0 ? (
+                <div className="text-center py-10 bg-gray-50 border border-dashed border-gray-200 rounded-2xl text-xs text-gray-500 space-y-2">
+                  <Users className="w-8 h-8 text-gray-400 mx-auto" />
+                  <div className="font-bold text-gray-700">No delegated team members yet.</div>
+                  <p className="max-w-md mx-auto text-[11px] text-gray-400">
+                    You can add your store agents, operation managers, or customer support staff to help manage this store.
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  <span className="text-[11px] font-black uppercase text-gray-400 tracking-wider block">
+                    Delegated Store Staff ({storeStaff.length}):
+                  </span>
+
+                  {storeStaff.map((staff) => (
+                    <div
+                      key={staff.id}
+                      className="p-3.5 rounded-2xl border border-gray-200 bg-white hover:border-gray-300 transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-black text-sm text-gray-900">{staff.name}</span>
+                          <span className="text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md bg-indigo-100 text-indigo-800 border border-indigo-200">
+                            {staff.roleTitle || staff.role}
+                          </span>
+                        </div>
+                        <div className="text-xs text-gray-500 font-mono">
+                          {staff.email} {staff.phone ? `• ${maskPhoneNumber(staff.phone)}` : ''}
+                        </div>
+
+                        {/* Granular Active Permissions Badges */}
+                        <div className="flex flex-wrap gap-1 pt-1">
+                          {staff.permissions.manage_bundles && (
+                            <span className="text-[9px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200 px-1.5 py-0.2 rounded">
+                              ✓ Bundles
+                            </span>
+                          )}
+                          {staff.permissions.manage_orders && (
+                            <span className="text-[9px] font-bold bg-blue-50 text-blue-800 border border-blue-200 px-1.5 py-0.2 rounded">
+                              ✓ Orders
+                            </span>
+                          )}
+                          {staff.permissions.view_transactions && (
+                            <span className="text-[9px] font-bold bg-purple-50 text-purple-800 border border-purple-200 px-1.5 py-0.2 rounded">
+                              ✓ Ledger
+                            </span>
+                          )}
+                          {staff.permissions.manage_catalog && (
+                            <span className="text-[9px] font-bold bg-sky-50 text-sky-800 border border-sky-200 px-1.5 py-0.2 rounded">
+                              ✓ Catalog
+                            </span>
+                          )}
+                          {staff.permissions.edit_store_settings && (
+                            <span className="text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.2 rounded">
+                              ✓ Settings
+                            </span>
+                          )}
+                          {staff.permissions.manage_roles_permissions && (
+                            <span className="text-[9px] font-bold bg-rose-50 text-rose-800 border border-rose-200 px-1.5 py-0.2 rounded">
+                              ✓ Staff Delegation
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 self-end sm:self-auto">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditStaff(staff)}
+                          className="px-2.5 py-1.5 rounded-lg border border-gray-200 hover:bg-gray-100 text-gray-700 font-bold text-xs flex items-center gap-1 cursor-pointer"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                          <span>Edit</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteStaffMember(staff.id, staff.name)}
+                          className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 cursor-pointer"
+                          title="Remove team member"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="border-t border-gray-100 pt-3 flex justify-between items-center text-xs">
+              <span className="text-gray-400">
+                Staff members added can log in with their email and manage {currentStore.name}.
+              </span>
+              <button
+                type="button"
+                onClick={() => setTeamModalOpen(false)}
+                className="px-4 py-2 rounded-xl bg-gray-900 hover:bg-black text-white font-bold cursor-pointer"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL 6: ADD / EDIT STORE STAFF MEMBER ================= */}
+      {addStaffModalOpen && (
+        <div className="fixed inset-0 z-60 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-2xs text-gray-900 animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-gray-100 space-y-4 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div>
+                <h4 className="text-lg font-black text-gray-900">
+                  {editingStaff ? `Edit Team Member — ${editingStaff.name}` : `Add Team Member to ${currentStore.name}`}
+                </h4>
+                <p className="text-xs text-gray-500">
+                  Assign a store role and customize granular store-scoped permissions.
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  setAddStaffModalOpen(false);
+                  setEditingStaff(null);
+                }}
+                className="p-1 text-gray-400 hover:text-black cursor-pointer rounded-lg hover:bg-gray-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveStaffMember} className="space-y-3.5 text-xs">
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Full Name *</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. John Kamau"
+                  value={staffName}
+                  onChange={(e) => setStaffName(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-xl font-bold focus:outline-none focus:border-indigo-600"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Email Address *</label>
+                  <input
+                    type="email"
+                    required
+                    placeholder="e.g. agent@example.com"
+                    value={staffEmail}
+                    onChange={(e) => setStaffEmail(e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-xl font-mono focus:outline-none focus:border-indigo-600"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">Phone Number</label>
+                  <input
+                    type="tel"
+                    placeholder="e.g. 07******78"
+                    value={staffPhone}
+                    onChange={(e) => setStaffPhone(e.target.value)}
+                    className="w-full px-3 py-2 border border-gray-300 rounded-xl font-mono focus:outline-none focus:border-indigo-600"
+                  />
+                </div>
+              </div>
+
+              {/* Role Selection */}
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Store Role Preset</label>
+                <div className="grid grid-cols-2 gap-2">
+                  {[
+                    { id: 'operation_manager' as StoreStaffRole, label: 'Operation Manager', desc: 'Manages products, orders, sales stats & catalog' },
+                    { id: 'agent' as StoreStaffRole, label: 'Store Agent', desc: 'Fulfills orders & manages store packages' },
+                    { id: 'support' as StoreStaffRole, label: 'Customer Support', desc: 'Fulfills customer orders & views phone logs' },
+                    { id: 'store_admin' as StoreStaffRole, label: 'Co-Administrator', desc: 'Full co-admin rights for this store' },
+                  ].map((r) => {
+                    const isSelected = staffRole === r.id;
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => {
+                          setStaffRole(r.id);
+                          setStaffPermissions(DEFAULT_STAFF_PERMISSIONS[r.id]);
+                        }}
+                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
+                          isSelected
+                            ? 'border-indigo-600 bg-indigo-50 text-indigo-950 ring-2 ring-indigo-500'
+                            : 'border-gray-200 bg-gray-50 text-gray-700 hover:bg-gray-100'
+                        }`}
+                      >
+                        <div className="font-bold text-xs">{r.label}</div>
+                        <div className="text-[10px] text-gray-500 mt-0.5 leading-tight">{r.desc}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Granular Permissions Checkboxes */}
+              <div className="bg-gray-50 border border-gray-200 rounded-2xl p-3.5 space-y-2">
+                <span className="text-[11px] font-black uppercase text-gray-600 block">
+                  Granular Permissions (Scoped Exclusively to {currentStore.name}):
+                </span>
+
+                <div className="space-y-1.5">
+                  {[
+                    { key: 'manage_bundles', label: 'Manage Bundles', desc: 'Create, edit pricing, schedule availability & delete packages' },
+                    { key: 'manage_orders', label: 'Manage Orders', desc: 'View customer phone numbers, verify payments & fulfill orders' },
+                    { key: 'view_transactions', label: 'View Ledger & Sales Stats', desc: 'Access today sales, total revenue, and transaction volume' },
+                    { key: 'manage_catalog', label: 'Manage Store Catalog & WhatsApp', desc: 'Upload catalog flyer/PDF and manage WhatsApp links' },
+                    { key: 'edit_store_settings', label: 'Edit Store Payment Info & Theme', desc: 'Update Till/Paybill numbers and customer theme' },
+                    { key: 'manage_roles_permissions', label: 'Manage Store Staff & Team', desc: 'Add, edit, or remove other team members for this store' },
+                  ].map((perm) => {
+                    const pKey = perm.key as keyof StoreStaffPermissions;
+                    return (
+                      <label
+                        key={perm.key}
+                        className="flex items-center justify-between p-2 rounded-xl bg-white border border-gray-200/80 cursor-pointer hover:bg-indigo-50/40"
+                      >
+                        <div className="pr-2">
+                          <div className="font-bold text-gray-900 text-xs">{perm.label}</div>
+                          <div className="text-[10px] text-gray-500">{perm.desc}</div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={staffPermissions[pKey]}
+                          onChange={(e) =>
+                            setStaffPermissions({
+                              ...staffPermissions,
+                              [pKey]: e.target.checked,
+                            })
+                          }
+                          className="w-4 h-4 rounded text-indigo-600 cursor-pointer"
+                        />
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[10px] text-amber-900 leading-tight">
+                <strong>Strict Isolation Notice:</strong> Permissions are strictly scoped to {currentStore.name}. Team members will never have access to platform super admin settings or other independent storefronts.
+              </div>
+
+              <div className="pt-2 flex justify-end gap-2 border-t border-gray-100">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAddStaffModalOpen(false);
+                    setEditingStaff(null);
+                  }}
+                  className="px-4 py-2 border border-gray-200 rounded-xl text-gray-700 font-bold hover:bg-gray-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingStaff}
+                  className="px-5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-black cursor-pointer shadow-sm"
+                >
+                  {savingStaff ? 'Saving...' : editingStaff ? 'Save Changes' : 'Add Team Member'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL: STORE QR CODE & OFFICIAL STORE LICENSE MODAL */}
+      {qrModalOpen && (
+        <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl border border-gray-100 space-y-4 max-h-[92vh] overflow-y-auto text-gray-900">
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-center text-sky-600">
+                  <QrCode className="w-5 h-5" />
+                </div>
+                <div>
+                  <h4 className="text-xl font-black text-gray-900 tracking-tight">
+                    {qrModalTab === 'license' ? 'License Verification QR' : 'Storefront QR Code'}
+                  </h4>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    {qrModalTab === 'license'
+                      ? `Scan to open ${currentStore.name} License Card`
+                      : `Scan with any camera to open ${currentStore.name}`}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setQrModalOpen(false)}
+                className="p-1.5 text-gray-400 hover:text-black hover:bg-gray-100 rounded-full cursor-pointer transition-colors"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Segmented QR Type Switcher */}
+            <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-xl">
+              <button
+                type="button"
+                onClick={() => setQrModalTab('store')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                  qrModalTab === 'store'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                Storefront QR
+              </button>
+              <button
+                type="button"
+                onClick={() => setQrModalTab('license')}
+                className={`py-2 px-3 rounded-lg text-xs font-bold transition-colors cursor-pointer whitespace-nowrap ${
+                  qrModalTab === 'license'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                License Verification QR
+              </button>
+            </div>
+
+            {/* QR Card */}
+            <div className="bg-gradient-to-b from-sky-50/50 to-white rounded-2xl p-5 border border-sky-100 flex flex-col items-center text-center space-y-3">
+              <div className="p-3 bg-white rounded-2xl shadow-md border border-gray-200 inline-block">
+                {generatingStoreQr ? (
+                  <div className="w-44 h-44 flex items-center justify-center text-gray-400 text-xs font-bold animate-pulse">
+                    Generating QR Code...
+                  </div>
+                ) : (qrModalTab === 'license' ? licenseQrDataUrl : storeQrDataUrl) ? (
+                  <img
+                    src={(qrModalTab === 'license' ? licenseQrDataUrl : storeQrDataUrl) || ''}
+                    alt={`QR Code for ${currentStore.name}`}
+                    className="w-44 h-44 rounded-xl object-contain"
+                  />
+                ) : (
+                  <div className="w-44 h-44 flex items-center justify-center text-red-500 text-xs">
+                    Failed to generate QR
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <div className="text-[11px] font-bold text-emerald-800">
+                  {currentStore.storeNumber || ('STORE-' + currentStore.id.slice(0, 6).toUpperCase())} · LIC-{currentStore.storeNumber || ('STORE-' + currentStore.id.slice(0, 6).toUpperCase())}
+                </div>
+                <h5 className="font-black text-base text-gray-900">{currentStore.name}</h5>
+                <p className="text-xs text-gray-500 font-mono break-all max-w-sm">
+                  {qrModalTab === 'license'
+                    ? `${window.location.origin}/?license=${encodeURIComponent(currentStore.slug)}`
+                    : `${window.location.origin}/?store=${currentStore.slug}`}
+                </p>
+              </div>
+
+              <div className="text-[11px] text-gray-600 bg-white/80 border border-gray-200 rounded-xl px-3 py-2 max-w-sm">
+                {qrModalTab === 'license'
+                  ? `Scanning this License QR opens the Store & License Card showing ${currentStore.name}'s license details and masked sensitive credentials.`
+                  : `Customers scanning this QR code are taken directly to ${currentStore.name} to browse and shop.`}
+              </div>
+            </div>
+
+            {/* Public Customer Downloads: QR Code (PNG) & Official Store License (PDF) */}
+            <div className="space-y-2">
+              <span className="text-[11px] font-black uppercase text-gray-500 tracking-wider block">
+                Download QR Code &amp; Official License
+              </span>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {/* Download QR Image PNG */}
+                {(qrModalTab === 'license' ? licenseQrDataUrl : storeQrDataUrl) && (
+                  <a
+                    href={(qrModalTab === 'license' ? licenseQrDataUrl : storeQrDataUrl) || ''}
+                    download={
+                      qrModalTab === 'license'
+                        ? `LIC-${currentStore.storeNumber || currentStore.slug}_QR_Code.png`
+                        : `${currentStore.storeNumber || currentStore.slug}_QR_Code.png`
+                    }
+                    className="p-3 bg-sky-50 border border-sky-200 hover:border-sky-300 rounded-xl text-left hover:bg-sky-100/70 transition-colors cursor-pointer group flex flex-col justify-between"
+                  >
+                    <div className="flex items-center justify-between mb-1">
+                      <span className="text-xs font-bold text-sky-900">
+                        {qrModalTab === 'license' ? 'License QR (PNG)' : 'Store QR (PNG)'}
+                      </span>
+                      <Download className="w-4 h-4 text-sky-600 group-hover:scale-110 transition-transform" />
+                    </div>
+                    <span className="text-[10px] text-gray-500 block">High-res scannable QR</span>
+                  </a>
+                )}
+
+                {/* Download Official Store License PDF */}
+                <button
+                  type="button"
+                  onClick={handleDownloadStoreLicense}
+                  disabled={downloadingLicense}
+                  className="p-3 bg-emerald-50 border border-emerald-200 hover:border-emerald-300 rounded-xl text-left hover:bg-emerald-100/70 transition-colors cursor-pointer group flex flex-col justify-between disabled:opacity-60"
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <span className="text-xs font-bold text-emerald-900">Store License (PDF)</span>
+                    <ShieldCheck className="w-4 h-4 text-emerald-600 group-hover:scale-110 transition-transform" />
+                  </div>
+                  <span className="text-[10px] text-gray-500 block">
+                    {downloadingLicense ? 'Preparing PDF...' : 'Includes License QR'}
+                  </span>
+                </button>
+              </div>
+
+              {onOpenLicenseCard && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setQrModalOpen(false);
+                    onOpenLicenseCard(currentStore.slug);
+                  }}
+                  className="w-full py-2.5 px-4 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                >
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  <span>Open Store &amp; License Verification Card</span>
+                </button>
+              )}
+
+              {/* Owner / Staff / Admin Only Private Store Documents */}
+              {(canEditStoreSettings || isAdmin) && (
+                <div className="pt-2 border-t border-gray-100 space-y-1.5">
+                  <span className="text-[10px] font-black uppercase text-gray-400 tracking-wider block">
+                    Owner / Admin Only Documents
+                  </span>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={handleDownloadStoreDetails}
+                      className="p-2.5 bg-indigo-50 border border-indigo-200 hover:border-indigo-300 rounded-xl text-left hover:bg-indigo-100/70 transition-colors cursor-pointer group flex flex-col justify-between"
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[11px] font-bold text-indigo-900">Store Details (PDF)</span>
+                        <Download className="w-3.5 h-3.5 text-indigo-600 group-hover:scale-110 transition-transform" />
+                      </div>
+                      <span className="text-[10px] text-gray-500 block">Owner registration record</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleDownloadPaymentReceipt}
+                      className="p-2.5 bg-slate-50 border border-slate-200 hover:border-slate-300 rounded-xl text-left hover:bg-slate-100/70 transition-colors cursor-pointer group flex flex-col justify-between"
+                    >
+                      <div className="flex items-center justify-between mb-1">
+                        <span className="text-[11px] font-bold text-slate-900">Payment Receipt</span>
+                        <Download className="w-3.5 h-3.5 text-slate-600 group-hover:scale-110 transition-transform" />
+                      </div>
+                      <span className="text-[10px] text-gray-500 block">Subscription receipt</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Quick Actions Footer */}
+            <div className="flex items-center justify-between gap-2 pt-3 border-t border-gray-100">
+              <button
+                type="button"
+                onClick={() => {
+                  const targetCopyUrl =
+                    qrModalTab === 'license'
+                      ? `${window.location.origin}/?license=${encodeURIComponent(currentStore.slug)}`
+                      : `${window.location.origin}/?store=${currentStore.slug}`;
+                  navigator.clipboard.writeText(targetCopyUrl);
+                  onShowToast(
+                    qrModalTab === 'license'
+                      ? 'License verification link copied!'
+                      : 'Store link copied to clipboard!'
+                  );
+                }}
+                className="px-3.5 py-2 rounded-xl border border-gray-200 text-xs font-bold text-gray-700 hover:bg-gray-50 cursor-pointer flex items-center gap-1.5"
+              >
+                <Copy className="w-3.5 h-3.5 text-gray-500" />
+                <span>{qrModalTab === 'license' ? 'Copy License Link' : 'Copy Store Link'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setQrModalOpen(false)}
+                className="px-5 py-2 rounded-xl bg-gray-900 hover:bg-black text-white text-xs font-bold cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================= MODAL: RENEW SUBSCRIPTION VIA M-PESA STK PUSH ================= */}
+      {renewModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs text-gray-900 animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-gray-100 space-y-4">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+              <div>
+                <h4 className="text-base font-black text-gray-900">Renew Store Subscription</h4>
+                <p className="text-xs text-gray-500">{currentStore.name} • M-Pesa Till STK Push</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (renewStatus === 'waiting' && renewOrderId) {
+                    updateOrderStatus(renewOrderId, 'cancelled', undefined, 'Renewal cancelled by store owner').catch(() => {});
+                  }
+                  setRenewModalOpen(false);
+                  setRenewStatus('input');
+                  setRenewOrderId(null);
+                }}
+                className="p-1 text-gray-400 hover:text-black cursor-pointer rounded-lg hover:bg-gray-100"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {renewStatus === 'input' ? (
+              <form onSubmit={handleDispatchRenewalStk} className="space-y-3 text-xs">
+                {renewNotice && (
+                  <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-2.5 font-bold">
+                    {renewNotice}
+                  </div>
+                )}
+                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between">
+                  <span className="font-bold text-emerald-900">Renewal Fee (Till 4979027):</span>
+                  <span className="font-black text-base text-emerald-700">
+                    KSh {Number(
+                      (subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan) || subscriptionPlans[0])?.price ??
+                      currentStore.subscription?.monthlyFee ??
+                      1000
+                    ).toLocaleString()}
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">
+                    M-Pesa Phone Number (Receives Till STK Push • No Account Number)
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={renewPhone}
+                    onChange={(e) => setRenewPhone(e.target.value)}
+                    placeholder="e.g. 07******78 or 01******45"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-semibold text-sm focus:outline-none focus:border-[#0a9f35]"
+                  />
+                </div>
+
+                <div className="flex gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setRenewModalOpen(false)}
+                    className="flex-1 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={renewing}
+                    className="flex-2 py-2.5 px-4 rounded-xl bg-[#0a9f35] hover:bg-emerald-700 text-white font-black cursor-pointer disabled:opacity-60"
+                  >
+                    {renewing ? 'Sending STK Push...' : 'Request STK Push & Renew'}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="text-center py-3 space-y-3">
+                <div className="mx-auto w-12 h-12 rounded-full border-4 border-emerald-200 border-t-[#0a9f35] animate-spin" />
+                <div className="space-y-1">
+                  <div className="text-sm font-black text-gray-900">
+                    STK Push Sent to {maskPhoneNumber(renewPhone)}
+                  </div>
+                  <div className="text-xs text-gray-600">
+                    Till Number: <strong className="font-mono">4979027</strong> (Waiting for M-Pesa callback confirmation)
+                  </div>
+                  <p className="text-xs text-emerald-700 font-bold">
+                    Enter your M-Pesa PIN on your phone ({renewTimer}s remaining)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (renewOrderId) {
+                      updateOrderStatus(renewOrderId, 'cancelled', undefined, 'Renewal STK cancelled by user').catch(() => {});
+                    }
+                    setRenewNotice('❌ Renewal payment has been cancelled by user.');
+                    setRenewStatus('input');
+                    setRenewOrderId(null);
+                  }}
+                  className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-bold text-gray-700 cursor-pointer"
+                >
+                  Cancel &amp; Change Number
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

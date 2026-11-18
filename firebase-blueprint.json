@@ -1,0 +1,620 @@
+{
+  "entities": {
+    "Bundle": {
+      "title": "Bundle",
+      "description": "Telecom bundle offering such as Data, SMS, Minutes or Airtime.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "description": "Package name like 10GB or 500 Minutes",
+          "maxLength": 100
+        },
+        "category": {
+          "type": "string",
+          "description": "Bundle category",
+          "enum": ["data", "sms", "minutes", "airtime"]
+        },
+        "network": {
+          "type": "string",
+          "description": "Network carrier key",
+          "enum": ["saf", "air", "tel"]
+        },
+        "networkName": {
+          "type": "string",
+          "description": "Carrier display name",
+          "maxLength": 50
+        },
+        "validity": {
+          "type": "string",
+          "description": "Validity period like 24 hours, 7 days, 30 days",
+          "maxLength": 50
+        },
+        "price": {
+          "type": "number",
+          "description": "Price in KSh"
+        },
+        "tag": {
+          "type": "string",
+          "description": "Highlight badge tag like Daily, Weekly, Popular",
+          "maxLength": 50
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether the bundle is visible for purchase"
+        },
+        "order": {
+          "type": "number",
+          "description": "Display order index"
+        },
+        "storeId": {
+          "type": "string",
+          "description": "Optional vendor store ID (null or 'main' for main marketplace)",
+          "maxLength": 128
+        },
+        "storeOwnerUid": {
+          "type": "string",
+          "description": "UID of owning admin or store owner",
+          "maxLength": 128
+        }
+      },
+      "required": ["name", "category", "network", "networkName", "validity", "price", "active"]
+    },
+    "Order": {
+      "title": "Order",
+      "description": "Purchase transaction for mobile bundle or airtime.",
+      "type": "object",
+      "properties": {
+        "customerType": {
+          "type": "string",
+          "description": "Guest or registered user",
+          "enum": ["guest", "registered"]
+        },
+        "userId": {
+          "type": "string",
+          "description": "User ID if logged in or empty for guest",
+          "maxLength": 128
+        },
+        "purchaseType": {
+          "type": "string",
+          "description": "Self or other number",
+          "enum": ["self", "other"]
+        },
+        "recipientPhone": {
+          "type": "string",
+          "description": "Kenyan mobile number receiving bundle",
+          "maxLength": 20
+        },
+        "payerPhone": {
+          "type": "string",
+          "description": "Kenyan mobile number making payment",
+          "maxLength": 20
+        },
+        "bundleId": {
+          "type": "string",
+          "description": "Purchased bundle ID",
+          "maxLength": 128
+        },
+        "bundleName": {
+          "type": "string",
+          "description": "Purchased bundle name",
+          "maxLength": 100
+        },
+        "network": {
+          "type": "string",
+          "description": "Carrier network",
+          "maxLength": 50
+        },
+        "category": {
+          "type": "string",
+          "description": "Category name",
+          "maxLength": 50
+        },
+        "amount": {
+          "type": "number",
+          "description": "Order amount in KSh"
+        },
+        "referralCode": {
+          "type": "string",
+          "description": "Referral code applied",
+          "maxLength": 50
+        },
+        "status": {
+          "type": "string",
+          "description": "Order lifecycle status",
+          "enum": ["pending", "processing", "completed", "failed", "insufficient_funds", "cancelled"]
+        },
+        "mpesaRef": {
+          "type": "string",
+          "description": "M-Pesa transaction reference code",
+          "maxLength": 64
+        },
+        "paymentMethodType": {
+          "type": "string",
+          "description": "M-Pesa channel used: till for Buy Now, paybill for Gift a Friend",
+          "enum": ["till", "paybill"]
+        },
+        "shortcodeUsed": {
+          "type": "string",
+          "description": "Till or Paybill number used for STK push",
+          "maxLength": 32
+        },
+        "accountReference": {
+          "type": "string",
+          "description": "Account reference sent to Daraja (recipient phone for Gift a Friend)",
+          "maxLength": 32
+        },
+        "checkoutRequestId": {
+          "type": "string",
+          "description": "Safaricom Daraja CheckoutRequestID",
+          "maxLength": 128
+        },
+        "callbackConfirmed": {
+          "type": "boolean",
+          "description": "Whether payment outcome was confirmed by Daraja callback"
+        },
+        "resultCode": {
+          "type": "number",
+          "description": "Daraja STK callback ResultCode"
+        },
+        "resultDesc": {
+          "type": "string",
+          "description": "Daraja STK callback ResultDesc",
+          "maxLength": 256
+        },
+        "failureMessage": {
+          "type": "string",
+          "description": "Cancellation or failure message from Daraja callback",
+          "maxLength": 256
+        }
+      },
+      "required": ["customerType", "purchaseType", "recipientPhone", "payerPhone", "amount", "status"]
+    },
+    "User": {
+      "title": "User",
+      "description": "Registered user account requiring admin approval and referral code assignment.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID",
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "description": "User login email address",
+          "maxLength": 128
+        },
+        "authEmail": {
+          "type": "string",
+          "description": "Underlying Firebase Auth credential email",
+          "maxLength": 128
+        },
+        "phone": {
+          "type": "string",
+          "description": "User phone number",
+          "maxLength": 30
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User full name",
+          "maxLength": 100
+        },
+        "photoURL": {
+          "type": "string",
+          "description": "Avatar photo URL",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "description": "Approval state",
+          "enum": ["pending", "approved", "rejected", "suspended", "pending_activation"]
+        },
+        "role": {
+          "type": "string",
+          "description": "Role identifier",
+          "maxLength": 50
+        },
+        "referralCode": {
+          "type": "string",
+          "description": "Admin generated referral code",
+          "maxLength": 50
+        },
+        "customPermissions": {
+          "type": "string",
+          "description": "JSON string of custom permission overrides",
+          "maxLength": 2000
+        }
+      },
+      "required": ["uid", "email", "status", "role"]
+    },
+    "ReferralCode": {
+      "title": "ReferralCode",
+      "description": "Admin generated referral code for agents and users.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "description": "Unique uppercase alphanumeric referral code",
+          "maxLength": 50
+        },
+        "assignedUserId": {
+          "type": "string",
+          "description": "Target user UID",
+          "maxLength": 128
+        },
+        "assignedUserName": {
+          "type": "string",
+          "description": "Target user name",
+          "maxLength": 100
+        },
+        "discountAmount": {
+          "type": "number",
+          "description": "Fixed cash discount amount in KSh (not percentage)"
+        },
+        "applicableScope": {
+          "type": "string",
+          "description": "Whether discount applies to all products or selected offers",
+          "enum": ["all", "selected"]
+        },
+        "discountType": {
+          "type": "string",
+          "description": "Discount type indicator",
+          "enum": ["fixed"]
+        },
+        "discountPercent": {
+          "type": "number",
+          "description": "Legacy discount percentage on bundles"
+        },
+        "commissionPercent": {
+          "type": "number",
+          "description": "Commission earned per purchase"
+        },
+        "usageCount": {
+          "type": "number",
+          "description": "Number of times applied"
+        },
+        "totalEarnings": {
+          "type": "number",
+          "description": "Total commission earned in KSh"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Whether code is active"
+        }
+      },
+      "required": ["code", "active", "usageCount"]
+    },
+    "SiteSetting": {
+      "title": "SiteSetting",
+      "description": "Dynamic frontend configuration and content managed by admin.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Hero title or setting name",
+          "maxLength": 200
+        },
+        "subtitle": {
+          "type": "string",
+          "description": "Hero subtitle description",
+          "maxLength": 500
+        },
+        "badge": {
+          "type": "string",
+          "description": "Hero top badge",
+          "maxLength": 100
+        },
+        "supportPhone": {
+          "type": "string",
+          "description": "Customer support phone",
+          "maxLength": 50
+        },
+        "supportWhatsApp": {
+          "type": "string",
+          "description": "Customer support WhatsApp",
+          "maxLength": 50
+        },
+        "supportEmail": {
+          "type": "string",
+          "description": "Customer support email",
+          "maxLength": 100
+        },
+        "paybillNumber": {
+          "type": "string",
+          "description": "M-Pesa Paybill / Till number",
+          "maxLength": 50
+        },
+        "accountName": {
+          "type": "string",
+          "description": "M-Pesa Account Name",
+          "maxLength": 100
+        },
+        "announcement": {
+          "type": "string",
+          "description": "Notice bar message",
+          "maxLength": 300
+        },
+        "showAnnouncement": {
+          "type": "boolean",
+          "description": "Show notice banner"
+        }
+      },
+      "required": ["title"]
+    },
+    "RoleDefinition": {
+      "title": "RoleDefinition",
+      "description": "Custom role definition with granular permission switches.",
+      "type": "object",
+      "properties": {
+        "roleId": {
+          "type": "string",
+          "description": "Unique role key",
+          "maxLength": 50
+        },
+        "name": {
+          "type": "string",
+          "description": "Role display title",
+          "maxLength": 100
+        },
+        "description": {
+          "type": "string",
+          "description": "Role description",
+          "maxLength": 300
+        },
+        "permissions": {
+          "type": "string",
+          "description": "Comma separated or JSON string of enabled permissions",
+          "maxLength": 1000
+        },
+        "isSystem": {
+          "type": "boolean",
+          "description": "System built-in role like Super Admin"
+        }
+      },
+      "required": ["roleId", "name", "permissions"]
+    },
+    "ApiKey": {
+      "title": "ApiKey",
+      "description": "Cryptographically secure API key for programmatic integration with external applications.",
+      "type": "object",
+      "properties": {
+        "keyId": {
+          "type": "string",
+          "description": "Unique key identifier",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "description": "Integration purpose or partner name",
+          "maxLength": 100
+        },
+        "keyPrefix": {
+          "type": "string",
+          "description": "Key prefix like vzk_live_ or vzk_test_",
+          "maxLength": 20
+        },
+        "maskedKey": {
+          "type": "string",
+          "description": "Masked representation for display",
+          "maxLength": 64
+        },
+        "keyHash": {
+          "type": "string",
+          "description": "SHA-256 hash of the full token",
+          "maxLength": 128
+        },
+        "status": {
+          "type": "string",
+          "description": "Active or revoked",
+          "enum": ["active", "revoked"]
+        },
+        "scopes": {
+          "type": "string",
+          "description": "Comma separated allowed scopes",
+          "maxLength": 256
+        },
+        "rateLimit": {
+          "type": "number",
+          "description": "Requests per minute"
+        },
+        "usageCount": {
+          "type": "number",
+          "description": "Total API requests processed"
+        }
+      },
+      "required": ["keyId", "name", "status"]
+    },
+    "Review": {
+      "title": "Review",
+      "description": "Customer ratings and comments on bundle offers with admin moderation capabilities.",
+      "type": "object",
+      "properties": {
+        "bundleId": {
+          "type": "string",
+          "description": "ID of the bundle offer being reviewed",
+          "maxLength": 128
+        },
+        "bundleName": {
+          "type": "string",
+          "description": "Title/name of the bundle offer",
+          "maxLength": 100
+        },
+        "network": {
+          "type": "string",
+          "description": "Network carrier",
+          "maxLength": 20
+        },
+        "userId": {
+          "type": "string",
+          "description": "User ID of reviewer or guest",
+          "maxLength": 128
+        },
+        "userName": {
+          "type": "string",
+          "description": "Name of reviewer displayed on reviews",
+          "maxLength": 100
+        },
+        "userEmail": {
+          "type": "string",
+          "description": "Email of reviewer if provided",
+          "maxLength": 128
+        },
+        "rating": {
+          "type": "number",
+          "description": "Star rating from 1 to 5"
+        },
+        "comment": {
+          "type": "string",
+          "description": "Review comment and customer feedback",
+          "maxLength": 1000
+        },
+        "hidden": {
+          "type": "boolean",
+          "description": "Whether this review is hidden by admin moderation"
+        }
+      },
+      "required": ["bundleId", "rating", "comment", "userName", "hidden"]
+    },
+    "Store": {
+      "title": "Store",
+      "description": "Independent telecom storefront with personalized URL, catalog, WhatsApp support, and customizable theme.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "slug": { "type": "string", "maxLength": 100 },
+        "storeNumber": { "type": "string", "maxLength": 50 },
+        "contactEmail": { "type": "string", "maxLength": 128 },
+        "contactPhone": { "type": "string", "maxLength": 30 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 128 },
+        "theme": { "type": "string", "enum": ["emerald", "sapphire", "crimson", "obsidian", "amber", "amethyst", "slate"] },
+        "active": { "type": "boolean" },
+        "verified": { "type": "boolean" }
+      },
+      "required": ["name", "slug", "ownerUid", "ownerEmail"]
+    },
+    "AccountLookup": {
+      "title": "AccountLookup",
+      "description": "Hashed uniqueness and login email resolution index preventing enumeration.",
+      "type": "object",
+      "properties": {
+        "type": { "type": "string", "enum": ["email", "phone"] },
+        "uid": { "type": "string", "maxLength": 128 },
+        "authEmail": { "type": "string", "maxLength": 128 },
+        "active": { "type": "boolean" }
+      },
+      "required": ["type", "uid", "active"]
+    },
+    "AccountChangeRequest": {
+      "title": "AccountChangeRequest",
+      "description": "User-submitted request to change login email and/or phone number awaiting admin approval.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "requesterName": { "type": "string", "maxLength": 100 },
+        "currentEmail": { "type": "string", "maxLength": 128 },
+        "currentPhone": { "type": "string", "maxLength": 30 },
+        "newEmail": { "type": "string", "maxLength": 128 },
+        "newPhone": { "type": "string", "maxLength": 30 },
+        "normalizedNewEmail": { "type": "string", "maxLength": 128 },
+        "normalizedNewPhone": { "type": "string", "maxLength": 30 },
+        "reason": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "reviewedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "currentEmail", "status"]
+    },
+    "PaymentCallback": {
+      "title": "PaymentCallback",
+      "description": "Safaricom Daraja STK Push tracking and authoritative webhook callback record keyed by CheckoutRequestID.",
+      "type": "object",
+      "properties": {
+        "checkoutRequestId": { "type": "string", "maxLength": 128 },
+        "merchantRequestId": { "type": "string", "maxLength": 128 },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "processing", "completed", "failed", "insufficient_funds", "cancelled"]
+        },
+        "callbackConfirmed": { "type": "boolean" },
+        "paymentMethodType": { "type": "string", "enum": ["till", "paybill"] },
+        "shortcodeUsed": { "type": "string", "maxLength": 32 },
+        "accountReference": { "type": "string", "maxLength": 32 },
+        "payerPhone": { "type": "string", "maxLength": 25 },
+        "recipientPhone": { "type": "string", "maxLength": 25 },
+        "amount": { "type": "number" },
+        "resultCode": { "type": "number" },
+        "resultDesc": { "type": "string", "maxLength": 256 },
+        "mpesaRef": { "type": "string", "maxLength": 64 },
+        "failureMessage": { "type": "string", "maxLength": 256 },
+        "transactionDate": { "type": "string", "maxLength": 64 },
+        "paidAmount": { "type": "number" },
+        "callbackPhone": { "type": "string", "maxLength": 32 }
+      },
+      "required": ["checkoutRequestId", "status", "callbackConfirmed"]
+    }
+  },
+  "firestore": {
+    "/bundles/{bundleId}": {
+      "schema": { "$ref": "#/entities/Bundle" },
+      "description": "Live dynamic bundle packages for Safaricom, Airtel, Telkom"
+    },
+    "/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/Order" },
+      "description": "Guest and member purchase orders with real-time status"
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User profiles requiring admin approval and referral code assignment"
+    },
+    "/referral_codes/{codeId}": {
+      "schema": { "$ref": "#/entities/ReferralCode" },
+      "description": "Admin generated referral codes"
+    },
+    "/site_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/SiteSetting" },
+      "description": "Centralized frontend site configuration and dynamic texts"
+    },
+    "/roles/{roleId}": {
+      "schema": { "$ref": "#/entities/RoleDefinition" },
+      "description": "Granular roles and permission configurations"
+    },
+    "/api_keys/{keyId}": {
+      "schema": { "$ref": "#/entities/ApiKey" },
+      "description": "Secure API keys for cross-application data synchronization and integration"
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "type": "object",
+        "description": "Administrative authority mapping",
+        "properties": {
+          "email": { "type": "string" },
+          "role": { "type": "string" }
+        }
+      },
+      "description": "Administrative role mapping for security rule fast validation"
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/Review" },
+      "description": "Customer offer reviews and ratings with moderation flags"
+    },
+    "/stores/{storeId}": {
+      "schema": { "$ref": "#/entities/Store" },
+      "description": "Independent storefront vendors with custom themes, catalog, and WhatsApp links"
+    },
+    "/account_lookups/{lookupId}": {
+      "schema": { "$ref": "#/entities/AccountLookup" },
+      "description": "Hashed identity uniqueness and login resolution index"
+    },
+    "/account_change_requests/{requestId}": {
+      "schema": { "$ref": "#/entities/AccountChangeRequest" },
+      "description": "User email and phone change requests awaiting administrator approval"
+    },
+    "/payment_callbacks/{checkoutId}": {
+      "schema": { "$ref": "#/entities/PaymentCallback" },
+      "description": "Safaricom Daraja STK callback persistence keyed by CheckoutRequestID for stateless serverless sync"
+    }
+  }
+}

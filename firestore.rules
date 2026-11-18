@@ -1,0 +1,386 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Default Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Security Helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSuperAdminEmail() {
+      return isSignedIn() && (
+        request.auth.token.email == 'omulanyaedward@gmail.com' ||
+        request.auth.token.email == 'edwardomulanya@gmail.com'
+      );
+    }
+
+    function isSuperAdminUid() {
+      return isSignedIn() && request.auth.uid == 'fgCRw7s42WVIbOQ7p2GnJTbrVHe2';
+    }
+
+    function hasUserAdminPerm(data) {
+      return data.status == 'approved' && (
+        data.role in ['admin', 'super_admin', 'manager'] ||
+        ('customPermissions' in data && data.customPermissions is map && (
+          data.customPermissions.get('approve_users', false) == true ||
+          data.customPermissions.get('manage_bundles', false) == true ||
+          data.customPermissions.get('manage_orders', false) == true
+        ))
+      );
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isSuperAdminEmail() ||
+        isSuperAdminUid() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          hasUserAdminPerm(get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
+        )
+      );
+    }
+
+    // Entity Validation Functions
+    function isValidBundle(data) {
+      return data.keys().hasAll(['name', 'validity', 'price', 'active'])
+        && data.name is string && data.name.size() <= 100
+        && data.validity is string && data.validity.size() <= 50
+        && data.price is number && data.price >= 0
+        && data.active is bool
+        && (!('category' in data) || (data.category is string && data.category.size() <= 50))
+        && (!('network' in data) || (data.network is string && data.network.size() <= 50))
+        && (!('networkName' in data) || (data.networkName is string && data.networkName.size() <= 50))
+        && (!('offerCategory' in data) || (data.offerCategory is string && data.offerCategory.size() <= 50))
+        && (!('tag' in data) || (data.tag is string && data.tag.size() <= 100))
+        && (!('storeId' in data) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
+        && (!('storeOwnerUid' in data) || data.storeOwnerUid == null || (data.storeOwnerUid is string && data.storeOwnerUid.size() <= 128));
+    }
+
+    function isValidOrder(data) {
+      return data.keys().hasAll(['customerType', 'purchaseType', 'recipientPhone', 'payerPhone', 'amount', 'status'])
+        && data.customerType in ['guest', 'registered']
+        && data.purchaseType in ['self', 'other']
+        && data.recipientPhone is string && data.recipientPhone.size() <= 25
+        && data.payerPhone is string && data.payerPhone.size() <= 25
+        && data.amount is number && data.amount > 0
+        && data.status in ['pending', 'processing', 'completed', 'failed', 'insufficient_funds', 'cancelled']
+        && (!('userId' in data) || data.userId == null || (data.userId is string && data.userId.size() <= 128))
+        && (!('userEmail' in data) || data.userEmail == null || (data.userEmail is string && data.userEmail.size() <= 128))
+        && (!('bundleId' in data) || data.bundleId == null || (data.bundleId is string && data.bundleId.size() <= 128))
+        && (!('bundleName' in data) || (data.bundleName is string && data.bundleName.size() <= 100))
+        && (!('network' in data) || (data.network is string && data.network.size() <= 50))
+        && (!('category' in data) || (data.category is string && data.category.size() <= 50))
+        && (!('referralCode' in data) || data.referralCode == null || (data.referralCode is string && data.referralCode.size() <= 50))
+        && (!('discountAmount' in data) || data.discountAmount == null || (data.discountAmount is number && data.discountAmount >= 0))
+        && (!('mpesaRef' in data) || data.mpesaRef == null || (data.mpesaRef is string && data.mpesaRef.size() <= 64))
+        && (!('paymentMethodType' in data) || data.paymentMethodType == null || data.paymentMethodType in ['till', 'paybill'])
+        && (!('shortcodeUsed' in data) || data.shortcodeUsed == null || (data.shortcodeUsed is string && data.shortcodeUsed.size() <= 32))
+        && (!('accountReference' in data) || data.accountReference == null || (data.accountReference is string && data.accountReference.size() <= 32))
+        && (!('checkoutRequestId' in data) || data.checkoutRequestId == null || (data.checkoutRequestId is string && data.checkoutRequestId.size() <= 128))
+        && (!('callbackConfirmed' in data) || data.callbackConfirmed == null || data.callbackConfirmed is bool)
+        && (!('resultCode' in data) || data.resultCode == null || data.resultCode is number)
+        && (!('resultDesc' in data) || data.resultDesc == null || (data.resultDesc is string && data.resultDesc.size() <= 256))
+        && (!('failureMessage' in data) || data.failureMessage == null || (data.failureMessage is string && data.failureMessage.size() <= 256))
+        && (!('storeId' in data) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
+        && (!('storeName' in data) || data.storeName == null || (data.storeName is string && data.storeName.size() <= 128));
+    }
+
+    function isValidUserCreate(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'status', 'role'])
+        && data.uid == uid
+        && data.email is string && data.email.size() <= 128
+        && (!('authEmail' in data) || data.authEmail == null || (data.authEmail is string && data.authEmail.size() <= 128))
+        && (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30))
+        && (!('accountIntent' in data) || data.accountIntent in ['store_owner', 'agent', 'customer'])
+        && (!('storeId' in data) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
+        && (!('storeSlug' in data) || data.storeSlug == null || (data.storeSlug is string && data.storeSlug.size() <= 128))
+        && (!('storeNumber' in data) || data.storeNumber == null || (data.storeNumber is string && data.storeNumber.size() <= 64))
+        && (isAdmin() || (data.status in ['pending', 'approved', 'pending_activation'] && data.role in ['user', 'store_owner', 'agent']));
+    }
+
+    function isValidAccountLookup(data) {
+      return data.keys().hasAll(['type', 'uid', 'active'])
+        && data.keys().hasOnly(['type', 'uid', 'authEmail', 'active', 'updatedAt'])
+        && data.type in ['email', 'phone']
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.active is bool
+        && (!('authEmail' in data) || data.authEmail == null || (data.authEmail is string && data.authEmail.size() <= 128));
+    }
+
+    function isValidAccountChangeRequest(data) {
+      return data.keys().hasAll(['uid', 'currentEmail', 'status'])
+        && data.keys().hasOnly(['id', 'uid', 'requesterName', 'currentEmail', 'currentPhone', 'newEmail', 'newPhone', 'normalizedNewEmail', 'normalizedNewPhone', 'reason', 'status', 'rejectionReason', 'reviewedBy', 'reviewedAt', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.currentEmail is string && data.currentEmail.size() > 0 && data.currentEmail.size() <= 128
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('id' in data) || (data.id is string && data.id.size() <= 128))
+        && (!('requesterName' in data) || data.requesterName == null || (data.requesterName is string && data.requesterName.size() <= 100))
+        && (!('currentPhone' in data) || data.currentPhone == null || (data.currentPhone is string && data.currentPhone.size() <= 30))
+        && (!('newEmail' in data) || data.newEmail == null || (data.newEmail is string && data.newEmail.size() <= 128))
+        && (!('newPhone' in data) || data.newPhone == null || (data.newPhone is string && data.newPhone.size() <= 30))
+        && (!('normalizedNewEmail' in data) || data.normalizedNewEmail == null || (data.normalizedNewEmail is string && data.normalizedNewEmail.size() <= 128))
+        && (!('normalizedNewPhone' in data) || data.normalizedNewPhone == null || (data.normalizedNewPhone is string && data.normalizedNewPhone.size() <= 30))
+        && (!('reason' in data) || data.reason == null || (data.reason is string && data.reason.size() <= 300))
+        && (!('rejectionReason' in data) || data.rejectionReason == null || (data.rejectionReason is string && data.rejectionReason.size() <= 300))
+        && (!('reviewedBy' in data) || data.reviewedBy == null || (data.reviewedBy is string && data.reviewedBy.size() <= 128))
+        && ((('newEmail' in data) && data.newEmail is string && data.newEmail.size() > 0) || (('newPhone' in data) && data.newPhone is string && data.newPhone.size() > 0));
+    }
+
+    function isValidReferralCode(data) {
+      return data.keys().hasAll(['code', 'active', 'usageCount'])
+        && data.code is string && data.code.size() <= 50
+        && data.active is bool
+        && data.usageCount is number
+        && (!('discountAmount' in data) || (data.discountAmount is number && data.discountAmount >= 0))
+        && (!('applicableScope' in data) || data.applicableScope in ['all', 'selected'])
+        && (!('discountType' in data) || data.discountType in ['fixed', 'percent'])
+        && (!('eligibleBundleIds' in data) || data.eligibleBundleIds is list)
+        && (!('bundleDiscounts' in data) || data.bundleDiscounts is map)
+        && (!('discountPercent' in data) || data.discountPercent is number)
+        && (!('commissionPercent' in data) || data.commissionPercent is number)
+        && (!('totalEarnings' in data) || data.totalEarnings is number)
+        && (!('expiresAt' in data) || data.expiresAt == null || (data.expiresAt is string && data.expiresAt.size() <= 64))
+        && (!('assignedUserId' in data) || data.assignedUserId == null || (data.assignedUserId is string && data.assignedUserId.size() <= 128))
+        && (!('assignedUserName' in data) || data.assignedUserName == null || (data.assignedUserName is string && data.assignedUserName.size() <= 100));
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['bundleId', 'rating', 'comment', 'userName', 'hidden'])
+        && data.bundleId is string && data.bundleId.size() <= 128
+        && data.rating is number && data.rating >= 1 && data.rating <= 5
+        && data.comment is string && data.comment.size() > 0 && data.comment.size() <= 1000
+        && data.userName is string && data.userName.size() > 0 && data.userName.size() <= 100
+        && data.hidden is bool
+        && (!('bundleName' in data) || (data.bundleName is string && data.bundleName.size() <= 100))
+        && (!('network' in data) || (data.network is string && data.network.size() <= 20))
+        && (!('userId' in data) || data.userId == null || (data.userId is string && data.userId.size() <= 128))
+        && (!('userEmail' in data) || data.userEmail == null || (data.userEmail is string && data.userEmail.size() <= 128));
+    }
+
+    function isValidPaymentCallback(data) {
+      return data.keys().hasAll(['checkoutRequestId', 'status', 'callbackConfirmed'])
+        && data.keys().hasOnly([
+          'checkoutRequestId', 'merchantRequestId', 'orderId', 'status',
+          'callbackConfirmed', 'paymentMethodType', 'shortcodeUsed', 'accountReference',
+          'payerPhone', 'recipientPhone', 'amount', 'resultCode', 'resultDesc',
+          'mpesaRef', 'failureMessage', 'transactionDate', 'paidAmount',
+          'callbackPhone', 'createdAt', 'updatedAt'
+        ])
+        && data.checkoutRequestId is string && data.checkoutRequestId.size() > 0 && data.checkoutRequestId.size() <= 128
+        && data.status in ['pending', 'processing', 'completed', 'failed', 'insufficient_funds', 'cancelled']
+        && data.callbackConfirmed is bool
+        && (!('merchantRequestId' in data) || data.merchantRequestId == null || (data.merchantRequestId is string && data.merchantRequestId.size() <= 128))
+        && (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 128))
+        && (!('paymentMethodType' in data) || data.paymentMethodType == null || data.paymentMethodType in ['till', 'paybill'])
+        && (!('shortcodeUsed' in data) || data.shortcodeUsed == null || (data.shortcodeUsed is string && data.shortcodeUsed.size() <= 32))
+        && (!('accountReference' in data) || data.accountReference == null || (data.accountReference is string && data.accountReference.size() <= 32))
+        && (!('payerPhone' in data) || data.payerPhone == null || (data.payerPhone is string && data.payerPhone.size() <= 25))
+        && (!('recipientPhone' in data) || data.recipientPhone == null || (data.recipientPhone is string && data.recipientPhone.size() <= 25))
+        && (!('amount' in data) || data.amount == null || (data.amount is number && data.amount >= 0))
+        && (!('resultCode' in data) || data.resultCode == null || data.resultCode is number)
+        && (!('resultDesc' in data) || data.resultDesc == null || (data.resultDesc is string && data.resultDesc.size() <= 256))
+        && (!('mpesaRef' in data) || data.mpesaRef == null || (data.mpesaRef is string && data.mpesaRef.size() <= 64))
+        && (!('failureMessage' in data) || data.failureMessage == null || (data.failureMessage is string && data.failureMessage.size() <= 256))
+        && (!('transactionDate' in data) || data.transactionDate == null || (data.transactionDate is string && data.transactionDate.size() <= 64))
+        && (!('paidAmount' in data) || data.paidAmount == null || data.paidAmount is number)
+        && (!('callbackPhone' in data) || data.callbackPhone == null || (data.callbackPhone is string && data.callbackPhone.size() <= 32));
+    }
+
+    // Bundles: Public read, Admin or Store Owner write (add, remove, edit)
+    match /bundles/{bundleId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(bundleId) && isValidBundle(incoming()) && (
+        isAdmin() ||
+        (isSignedIn() && incoming().storeOwnerUid == request.auth.uid)
+      );
+      allow delete: if isValidId(bundleId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.storeOwnerUid == request.auth.uid)
+      );
+    }
+
+    // Stores: Public read (for storefront links), store owner and admin write, admin can delete
+    match /stores/{storeId} {
+      allow get, list: if true;
+      allow create: if isSignedIn() && isValidId(storeId);
+      allow update: if isValidId(storeId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.ownerUid == request.auth.uid) ||
+        incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'verifiedAt', 'active', 'subscription', 'catalogUrl', 'catalogFileName', 'catalogFileType', 'whatsappNumber', 'whatsappGroupLink', 'lastNotificationEmailResentAt', 'theme', 'name', 'contactEmail', 'contactPhone', 'paymentConfig', 'updatedAt'])
+      );
+      allow delete: if isAdmin() && isValidId(storeId);
+    }
+
+    // Orders: Guest or user can create, anyone can read single order by ID to track checkout, Admin and store owners can list & manage
+    match /orders/{orderId} {
+      allow get: if isValidId(orderId);
+      allow list: if isSignedIn();
+      allow create: if isValidId(orderId) && isValidOrder(incoming());
+      allow update: if isValidId(orderId) && isValidOrder(incoming()) && (
+        isAdmin() ||
+        incoming().status in ['pending', 'processing', 'completed', 'failed', 'insufficient_funds', 'cancelled']
+      );
+      allow delete: if isAdmin() && isValidId(orderId);
+    }
+
+    // Users: Owner can read own profile; Admin can read and list all.
+    // Create allowed upon registration.
+    // Update: User can edit basic profile; Admin can update status, role, referral code and permissions.
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isAdmin() || (isSignedIn() && request.auth.uid == userId));
+      allow list: if isAdmin();
+      allow create: if isValidId(userId) && isSignedIn() && (request.auth.uid == userId || isAdmin()) && isValidUserCreate(incoming(), userId);
+      allow update: if isValidId(userId) && (
+        isAdmin() ||
+        (
+          isSignedIn() && request.auth.uid == userId &&
+          existing().status in ['pending', 'approved', 'pending_activation'] &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'photoURL', 'status', 'emailVerified', 'role',
+            'accountIntent', 'storeId', 'storeSlug', 'storeNumber', 'phone',
+            'email', 'authEmail', 'approvedAt', 'activationEmailSent', 'updatedAt'
+          ]) &&
+          (!('role' in incoming()) || incoming().role in ['user', 'store_owner', 'agent']) &&
+          (!('status' in incoming()) || incoming().status in ['pending', 'approved', 'pending_activation']) &&
+          (!('email' in incoming()) || (incoming().email is string && incoming().email.size() > 0 && incoming().email.size() <= 128)) &&
+          (!('authEmail' in incoming()) || incoming().authEmail == null || (incoming().authEmail is string && incoming().authEmail.size() <= 128)) &&
+          (!('phone' in incoming()) || incoming().phone == null || (incoming().phone is string && incoming().phone.size() <= 30)) &&
+          (!('storeNumber' in incoming()) || incoming().storeNumber == null || (incoming().storeNumber is string && incoming().storeNumber.size() <= 64)) &&
+          (!('storeSlug' in incoming()) || incoming().storeSlug == null || (incoming().storeSlug is string && incoming().storeSlug.size() <= 128)) &&
+          (!('storeId' in incoming()) || incoming().storeId == null || (incoming().storeId is string && incoming().storeId.size() <= 128))
+        )
+      );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Referral Codes: Public read so visitors can validate codes; Admin full management (generate, edit, remove)
+    match /referral_codes/{codeId} {
+      allow get, list: if true;
+      allow create, update: if isAdmin() && isValidId(codeId) && isValidReferralCode(incoming());
+      allow delete: if isAdmin() && isValidId(codeId);
+    }
+
+    // Dynamic Site Settings: Public read, Admin write
+    match /site_settings/{settingId} {
+      allow get, list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(settingId);
+    }
+
+    // Custom Roles Definition: Public or Auth read, Admin write
+    match /roles/{roleId} {
+      allow get, list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(roleId);
+    }
+
+    // API Keys: Protected, accessible strictly by authorized administrators
+    match /api_keys/{keyId} {
+      allow get: if isAdmin() && isValidId(keyId);
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(keyId);
+    }
+
+    // Reviews & Ratings: Public can read non-hidden reviews; Admin can read all (including hidden).
+    // Anyone can create a review (default hidden: false). Admin can toggle hide or delete. User can delete own review.
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId) && (isAdmin() || resource.data.hidden == false);
+      allow list: if isAdmin() || resource.data.hidden == false;
+      allow create: if isValidId(reviewId) && isValidReview(incoming()) && incoming().hidden == false;
+      allow update: if isValidId(reviewId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.userId == request.auth.uid && isValidReview(incoming()) && incoming().hidden == resource.data.hidden)
+      );
+      allow delete: if isValidId(reviewId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.userId == request.auth.uid)
+      );
+    }
+
+    // Admin Access Mapping
+    match /admins/{adminId} {
+      allow get: if isSignedIn();
+      allow list: if isAdmin();
+      allow write: if (isSuperAdminEmail() || isSuperAdminUid()) && isValidId(adminId);
+    }
+
+    // Deleted Accounts Registry
+    match /deleted_accounts/{deletedId} {
+      allow get: if isValidId(deletedId);
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(deletedId);
+      allow delete: if isValidId(deletedId) && (isAdmin() || (isSignedIn() && request.auth.uid == deletedId));
+    }
+
+    // Store Owner Subscription Plans: Public can read active plans to subscribe; Admin can manage
+    match /subscription_plans/{planId} {
+      allow get, list: if true;
+      allow write: if isAdmin() && isValidId(planId);
+    }
+
+    // Account Lookups (Hashed email/phone uniqueness index & updated login resolution)
+    // list is globally denied to prevent enumeration; get is allowed by exact deterministic SHA-256 doc ID.
+    match /account_lookups/{lookupId} {
+      allow get: if isValidId(lookupId);
+      allow list: if false;
+      allow create: if isValidId(lookupId) && isValidAccountLookup(incoming()) && (
+        isAdmin() ||
+        (isSignedIn() && incoming().uid == request.auth.uid)
+      );
+      allow update: if isValidId(lookupId) && isValidAccountLookup(incoming()) && (
+        isAdmin() ||
+        (isSignedIn() && incoming().uid == request.auth.uid && (resource.data.uid == request.auth.uid || resource.data.active == false))
+      );
+      allow delete: if isValidId(lookupId) && (
+        isAdmin() ||
+        (isSignedIn() && (resource.data.uid == request.auth.uid || resource.data.active == false))
+      );
+    }
+
+    // Account Change Requests: Signed-in users can submit, self-verify/apply, and read their own requests; Admin reviews and syncs changes
+    match /account_change_requests/{requestId} {
+      allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(requestId) && isSignedIn() && isValidAccountChangeRequest(incoming()) && incoming().uid == request.auth.uid && (
+        incoming().status == 'pending' ||
+        (incoming().status == 'approved' && incoming().reviewedBy == 'self-verified')
+      );
+      allow update: if isValidId(requestId) && isValidAccountChangeRequest(incoming()) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.uid == request.auth.uid && incoming().uid == request.auth.uid && existing().status == 'pending' && incoming().status == 'approved' && incoming().reviewedBy == 'self-verified')
+      );
+      allow delete: if isValidId(requestId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.uid == request.auth.uid && resource.data.status == 'pending')
+      );
+    }
+
+    // Payment Callbacks: Keyed by Daraja CheckoutRequestID for stateless callback persistence
+    match /payment_callbacks/{checkoutId} {
+      allow get: if isValidId(checkoutId);
+      allow list: if isAdmin();
+      allow create: if isValidId(checkoutId) && isValidPaymentCallback(incoming()) && incoming().checkoutRequestId == checkoutId;
+      allow update: if isValidId(checkoutId) && isValidPaymentCallback(incoming()) && incoming().checkoutRequestId == checkoutId && (
+        isAdmin() ||
+        existing().callbackConfirmed == false
+      );
+      allow delete: if isAdmin() && isValidId(checkoutId);
+    }
+  }
+}
