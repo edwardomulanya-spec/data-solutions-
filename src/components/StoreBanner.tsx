@@ -120,6 +120,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     subscriptionPlans,
     createOrder,
     updateOrderStatus,
+    promoteOrderId,
   } = useData();
   const { user, userProfile, isAdmin } = useAuth();
 
@@ -170,6 +171,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
   const [renewCheckoutId, setRenewCheckoutId] = useState('');
   const [renewLiveGateway, setRenewLiveGateway] = useState(false);
   const [renewNotice, setRenewNotice] = useState<string | null>(null);
+  const [paybillDisplayNumber, setPaybillDisplayNumber] = useState('1446558');
 
   // Store QR Code Modal State
   const [qrModalOpen, setQrModalOpen] = useState(false);
@@ -183,6 +185,20 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     setStoreQrDataUrl(null);
     setLicenseQrDataUrl(null);
   }, [currentStore?.id]);
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/v1/mpesa/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.config?.paybillNumber) return;
+        setPaybillDisplayNumber(String(data.config.paybillNumber));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   // Real-time STK polling for Store Subscription Renewal
   useEffect(() => {
@@ -214,9 +230,16 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
       });
     }, 1000);
 
-    const finalizeRenewal = async (confirmedReceipt: string) => {
+    const finalizeRenewal = async (confirmedReceipt: string, resolvedOrderId?: string) => {
       if (settled) return;
       settled = true;
+      if (renewOrderId && (resolvedOrderId || confirmedReceipt)) {
+        promoteOrderId(renewOrderId, resolvedOrderId || confirmedReceipt, {
+          mpesaRef: confirmedReceipt,
+          status: 'completed',
+          callbackConfirmed: true,
+        });
+      }
       try {
         await activateStoreSubscription(currentStore.id, {
           plan: (matchedPlan?.id || currentStore.subscription?.plan || 'starter') as any,
@@ -252,11 +275,11 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
           mpesaRef?: string;
           failureMessage?: string;
           callbackConfirmed?: boolean;
-        }>(renewOrderId).catch(() => null);
+        }>(renewOrderId, renewCheckoutId || undefined).catch(() => null);
         if (orderSnap?.exists && orderSnap.order && isMounted && !settled) {
           const st = orderSnap.order.status;
           if (st === 'completed' && orderSnap.order.mpesaRef) {
-            await finalizeRenewal(orderSnap.order.mpesaRef);
+            await finalizeRenewal(orderSnap.order.mpesaRef, orderSnap.order.id);
             return;
           } else if (st === 'insufficient_funds') {
             settled = true;
@@ -278,11 +301,14 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
         }
 
         const authHdrs = await getBackendAuthHeaders();
-        const res = await fetch(`/api/v1/payments/status/${renewOrderId}`, { headers: authHdrs });
+        const statusUrl = renewCheckoutId
+          ? `/api/v1/payments/status/${renewOrderId}?checkoutRequestId=${encodeURIComponent(renewCheckoutId)}`
+          : `/api/v1/payments/status/${renewOrderId}`;
+        const res = await fetch(statusUrl, { headers: authHdrs });
         if (res.ok && isMounted && !settled) {
           const data = await res.json().catch(() => ({}));
           if (data.status === 'completed' && data.callbackConfirmed && data.mpesaRef) {
-            await finalizeRenewal(data.mpesaRef);
+            await finalizeRenewal(data.mpesaRef, data.orderId);
             return;
           } else if (data.status === 'insufficient_funds') {
             settled = true;
@@ -312,14 +338,14 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
 
         if (renewLiveGateway && renewCheckoutId && pollCount >= 12 && pollCount % 6 === 0) {
           const qRes = await fetch(
-            `/api/v1/payments/query-stk/${encodeURIComponent(renewCheckoutId)}?mode=till&orderId=${encodeURIComponent(renewOrderId)}`,
+            `/api/v1/payments/query-stk/${encodeURIComponent(renewCheckoutId)}?mode=paybill&orderId=${encodeURIComponent(renewOrderId)}`,
             { headers: authHdrs }
           );
           if (qRes.ok && isMounted && !settled) {
             const qData = await qRes.json().catch(() => ({}));
             if (qData.liveQuery) {
               if (qData.normalizedStatus === 'completed' && qData.callbackConfirmed && qData.mpesaRef) {
-                await finalizeRenewal(qData.mpesaRef);
+                await finalizeRenewal(qData.mpesaRef, qData.orderId);
               } else if (qData.normalizedStatus === 'insufficient_funds') {
                 settled = true;
                 const insMsg = `‼️ Insufficient funds on ${maskPhoneNumber(renewPhone)} please top up to continue`;
@@ -757,6 +783,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     setRenewNotice(null);
     setRenewing(true);
     try {
+      const renewAccountRef = (currentStore.storeNumber || currentStore.slug || 'Subscription').replace(/[^a-zA-Z0-9]/g, '').slice(0, 12) || 'Subscription';
       const orderId = await createOrder({
         customerType: user ? 'registered' : 'guest',
         userId: user?.uid || null,
@@ -764,8 +791,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
         purchaseType: 'self',
         recipientPhone: cleanPhone,
         payerPhone: cleanPhone,
-        paymentMethodType: 'till',
-        accountReference: null,
+        paymentMethodType: 'paybill',
+        accountReference: renewAccountRef,
         bundleId: `renew-${currentStore.id}`,
         bundleName: `${planName} Renewal (${currentStore.name})`,
         network: 'M-Pesa',
@@ -788,9 +815,10 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
           recipientPhone: cleanPhone,
           bundleName: `${planName} Renewal`,
           network: 'M-Pesa',
+          category: 'subscription',
           purchaseType: 'self',
-          paymentMethodType: 'till',
-          accountReference: null,
+          paymentMethodType: 'paybill',
+          accountReference: renewAccountRef,
         }),
       });
       const stkData = await stkRes.json().catch(() => ({}));
@@ -1840,7 +1868,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                               {ord.status}
                             </span>
                           </td>
-                          <td className="py-2.5 px-3 font-mono text-gray-500">{ord.mpesaRef || 'Pending'}</td>
+                          <td className="py-2.5 px-3 font-mono text-gray-800 font-bold">{ord.mpesaRef || (ord.status === 'completed' ? ord.id : 'Pending')}</td>
                         </tr>
                       );
                     })}
@@ -2964,7 +2992,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
               <div>
                 <h4 className="text-base font-black text-gray-900">Renew Store Subscription</h4>
-                <p className="text-xs text-gray-500">{currentStore.name} • M-Pesa Till STK Push</p>
+                <p className="text-xs text-gray-500">{currentStore.name} • M-Pesa Paybill STK Push</p>
               </div>
               <button
                 type="button"
@@ -2990,7 +3018,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                   </div>
                 )}
                 <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between">
-                  <span className="font-bold text-emerald-900">Renewal Fee (Till 4979027):</span>
+                  <span className="font-bold text-emerald-900">Renewal Fee (Paybill {paybillDisplayNumber}):</span>
                   <span className="font-black text-base text-emerald-700">
                     KSh {Number(
                       (subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan) || subscriptionPlans[0])?.price ??
@@ -3002,7 +3030,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
 
                 <div>
                   <label className="block font-bold text-gray-700 mb-1">
-                    M-Pesa Phone Number (Receives Till STK Push • No Account Number)
+                    M-Pesa Phone Number (Receives Paybill {paybillDisplayNumber} STK Push)
                   </label>
                   <input
                     type="tel"
@@ -3039,7 +3067,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                     STK Push Sent to {maskPhoneNumber(renewPhone)}
                   </div>
                   <div className="text-xs text-gray-600">
-                    Till Number: <strong className="font-mono">4979027</strong> (Waiting for M-Pesa callback confirmation)
+                    Paybill Number: <strong className="font-mono">{paybillDisplayNumber}</strong> (Waiting for M-Pesa callback confirmation)
                   </div>
                   <p className="text-xs text-emerald-700 font-bold">
                     Enter your M-Pesa PIN on your phone ({renewTimer}s remaining)

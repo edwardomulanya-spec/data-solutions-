@@ -34,19 +34,51 @@ export async function getBackendAuthHeaders(includeToken = true): Promise<Record
 
 const getAuthHeaders = getBackendAuthHeaders;
 
+function isTransientNetworkError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message : String(err || '');
+  return (
+    err instanceof TypeError ||
+    /failed to fetch|networkerror|load failed|network request failed/i.test(msg)
+  );
+}
+
 async function requestJson<T>(
   url: string,
   init: RequestInit = {},
   includeAuthToken = true
 ): Promise<T> {
   const authHeaders = await getAuthHeaders(includeAuthToken);
-  const res = await fetch(url, {
-    ...init,
-    headers: {
-      ...authHeaders,
-      ...(init.headers || {}),
-    },
-  });
+  const canKeepAlive =
+    typeof init.body === 'string' &&
+    init.body.length < 60_000 &&
+    (url.includes('/orders/') || url.includes('/status'));
+
+  let lastErr: unknown;
+  let res: Response | null = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      res = await fetch(url, {
+        ...init,
+        ...(canKeepAlive && init.keepalive === undefined ? { keepalive: true } : {}),
+        headers: {
+          ...authHeaders,
+          ...(init.headers || {}),
+        },
+      });
+      break;
+    } catch (fetchErr) {
+      lastErr = fetchErr;
+      if (attempt < 2 && isTransientNetworkError(fetchErr)) {
+        await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+        continue;
+      }
+      throw fetchErr;
+    }
+  }
+
+  if (!res) {
+    throw lastErr instanceof Error ? lastErr : new Error('Failed to reach backend service');
+  }
 
   const rawText = await res.text().catch(() => '');
   let payload: any = {};
@@ -180,10 +212,14 @@ export async function apiCreateOrder(orderData: Record<string, any>): Promise<st
 }
 
 export async function apiGetOrder<T = Record<string, any>>(
-  orderId: string
-): Promise<{ exists: boolean; order: (T & { id: string }) | null }> {
-  return requestJson<{ exists: boolean; order: (T & { id: string }) | null }>(
-    `/api/v1/orders/${encodeURIComponent(orderId)}`,
+  orderId: string,
+  checkoutRequestId?: string
+): Promise<{ exists: boolean; migratedFrom?: string; order: (T & { id: string }) | null }> {
+  const query = checkoutRequestId
+    ? `?checkoutRequestId=${encodeURIComponent(checkoutRequestId)}`
+    : '';
+  return requestJson<{ exists: boolean; migratedFrom?: string; order: (T & { id: string }) | null }>(
+    `/api/v1/orders/${encodeURIComponent(orderId)}${query}`,
     { method: 'GET' },
     true
   );
@@ -369,3 +405,46 @@ export async function apiCheckHealth(): Promise<boolean> {
   }
 }
 
+export async function apiGetInstalipaConfig(): Promise<import('../types').InstalipaConfigSummary> {
+  const res = await requestJson<{ config: import('../types').InstalipaConfigSummary }>(
+    '/api/v1/admin/instalipa-config',
+    { method: 'GET' },
+    true
+  );
+  return res.config;
+}
+
+export async function apiSaveInstalipaConfig(payload: {
+  enabled: boolean;
+  environment: 'sandbox' | 'production';
+  apiUrl: string;
+  apiKey?: string;
+  secretKey?: string;
+  accountId?: string;
+}): Promise<{ config: import('../types').InstalipaConfigSummary; message?: string }> {
+  return requestJson<{ config: import('../types').InstalipaConfigSummary; message?: string }>(
+    '/api/v1/admin/instalipa-config',
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+}
+
+export async function apiDispatchAirtime(orderId: string): Promise<{
+  success: boolean;
+  airtimeStatus: string;
+  airtimeDispatchRef?: string | null;
+  airtimeDispatchMessage?: string;
+  airtimeDispatchedAmount?: number;
+}> {
+  return requestJson(
+    '/api/v1/admin/airtime/dispatch',
+    {
+      method: 'POST',
+      body: JSON.stringify({ orderId }),
+    },
+    true
+  );
+}

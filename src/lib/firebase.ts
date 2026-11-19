@@ -33,6 +33,14 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export function isTransientNetworkFailure(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    error instanceof TypeError ||
+    /failed to fetch|networkerror|load failed|network request failed|aborted/i.test(msg)
+  );
+}
+
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
@@ -51,7 +59,11 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     operationType,
     path,
   };
-  console.error('Database Gateway Error: ', JSON.stringify(errInfo));
+  if (isTransientNetworkFailure(error)) {
+    console.warn('Transient Network Notice: ', JSON.stringify(errInfo));
+  } else {
+    console.error('Database Gateway Error: ', JSON.stringify(errInfo));
+  }
   throw error instanceof Error ? error : new Error(errInfo.error || 'Database operation failed');
 }
 

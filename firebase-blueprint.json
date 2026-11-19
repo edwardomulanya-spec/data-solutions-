@@ -83,12 +83,12 @@
         "recipientPhone": {
           "type": "string",
           "description": "Kenyan mobile number receiving bundle",
-          "maxLength": 20
+          "maxLength": 25
         },
         "payerPhone": {
           "type": "string",
           "description": "Kenyan mobile number making payment",
-          "maxLength": 20
+          "maxLength": 25
         },
         "bundleId": {
           "type": "string",
@@ -166,6 +166,30 @@
           "type": "string",
           "description": "Cancellation or failure message from Daraja callback",
           "maxLength": 256
+        },
+        "airtimeStatus": {
+          "type": "string",
+          "description": "Instalipa/Instapay airtime disbursement status for airtime orders",
+          "enum": ["pending", "dispatched", "failed", "awaiting_credentials"]
+        },
+        "airtimeProvider": {
+          "type": "string",
+          "description": "Airtime provider name such as instalipa",
+          "maxLength": 40
+        },
+        "airtimeDispatchRef": {
+          "type": "string",
+          "description": "External airtime provider transaction reference",
+          "maxLength": 128
+        },
+        "airtimeDispatchMessage": {
+          "type": "string",
+          "description": "Airtime disbursement result or instruction status message",
+          "maxLength": 256
+        },
+        "airtimeDispatchedAmount": {
+          "type": "number",
+          "description": "Exact KES airtime amount instructed to Instalipa equal to paid amount"
         }
       },
       "required": ["customerType", "purchaseType", "recipientPhone", "payerPhone", "amount", "status"]
@@ -425,6 +449,58 @@
       },
       "required": ["keyId", "name", "status"]
     },
+    "InstalipaConfig": {
+      "title": "InstalipaConfig",
+      "description": "Super-admin-only Instalipa/Instapay API credentials triggered when airtime payments complete.",
+      "type": "object",
+      "properties": {
+        "keyId": {
+          "type": "string",
+          "description": "Fixed identifier instalipa_config",
+          "maxLength": 64
+        },
+        "name": {
+          "type": "string",
+          "description": "Configuration label",
+          "maxLength": 100
+        },
+        "enabled": {
+          "type": "boolean",
+          "description": "Whether automated airtime dispatch is enabled"
+        },
+        "environment": {
+          "type": "string",
+          "description": "Instalipa environment mode",
+          "enum": ["sandbox", "production"]
+        },
+        "apiUrl": {
+          "type": "string",
+          "description": "Instalipa airtime purchase API endpoint URL",
+          "maxLength": 256
+        },
+        "apiKey": {
+          "type": "string",
+          "description": "Instalipa Consumer or API Key",
+          "maxLength": 512
+        },
+        "secretKey": {
+          "type": "string",
+          "description": "Instalipa Secret Key or Bearer Token",
+          "maxLength": 512
+        },
+        "accountId": {
+          "type": "string",
+          "description": "Optional Instalipa Account or Merchant ID",
+          "maxLength": 128
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "Super Admin UID or email that last updated credentials",
+          "maxLength": 128
+        }
+      },
+      "required": ["keyId", "enabled", "environment"]
+    },
     "Review": {
       "title": "Review",
       "description": "Customer ratings and comments on bundle offers with admin moderation capabilities.",
@@ -534,6 +610,7 @@
         "checkoutRequestId": { "type": "string", "maxLength": 128 },
         "merchantRequestId": { "type": "string", "maxLength": 128 },
         "orderId": { "type": "string", "maxLength": 128 },
+        "originalOrderId": { "type": "string", "maxLength": 128 },
         "status": {
           "type": "string",
           "enum": ["pending", "processing", "completed", "failed", "insufficient_funds", "cancelled"]
@@ -551,7 +628,14 @@
         "failureMessage": { "type": "string", "maxLength": 256 },
         "transactionDate": { "type": "string", "maxLength": 64 },
         "paidAmount": { "type": "number" },
-        "callbackPhone": { "type": "string", "maxLength": 32 }
+        "callbackPhone": { "type": "string", "maxLength": 32 },
+        "airtimeStatus": {
+          "type": "string",
+          "enum": ["pending", "dispatched", "failed", "awaiting_credentials"]
+        },
+        "airtimeDispatchRef": { "type": "string", "maxLength": 128 },
+        "airtimeDispatchMessage": { "type": "string", "maxLength": 256 },
+        "airtimeDispatchedAmount": { "type": "number" }
       },
       "required": ["checkoutRequestId", "status", "callbackConfirmed"]
     }
@@ -580,6 +664,10 @@
     "/roles/{roleId}": {
       "schema": { "$ref": "#/entities/RoleDefinition" },
       "description": "Granular roles and permission configurations"
+    },
+    "/api_keys/instalipa_config": {
+      "schema": { "$ref": "#/entities/InstalipaConfig" },
+      "description": "Super-admin-only Instalipa/Instapay airtime API credentials"
     },
     "/api_keys/{keyId}": {
       "schema": { "$ref": "#/entities/ApiKey" },

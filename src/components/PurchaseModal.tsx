@@ -14,6 +14,12 @@ import {
 } from 'lucide-react';
 import { checkProductAvailability } from '../lib/productAvailability';
 import { maskPhoneNumber, maskPhoneNumbersInText } from '../lib/maskUtils';
+import {
+  cleanKenyanPhone,
+  isValidKenyanPhone,
+  isSafaricomPhone,
+  isSafaricomBundle,
+} from '../lib/phoneUtils';
 
 const REMEMBER_SELF_ENABLED_KEY = 'vidziko_remember_self_enabled';
 const REMEMBER_SELF_PHONE_KEY = 'vidziko_remember_self_phone';
@@ -58,7 +64,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   onShowToast,
 }) => {
   const { user } = useAuth();
-  const { createOrder, updateOrderStatus, currentStore } = useData();
+  const { createOrder, updateOrderStatus, promoteOrderId, currentStore } = useData();
 
   const [purchaseType, setPurchaseType] = useState<'self' | 'other'>(initialMode);
   const [rememberSelfPhone, setRememberSelfPhone] = useState<boolean>(
@@ -146,25 +152,27 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   useEffect(() => {
     if (orderStage !== 'stk_waiting') return;
 
+    let timedOut = false;
+    const deadlineMs = Date.now() + TOTAL_WAIT_SECONDS * 1000;
     setStkCountdown(TOTAL_WAIT_SECONDS);
+
     const interval = setInterval(() => {
-      setStkCountdown((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          setFailureDetail('Payment has been cancelled (3-minute M-Pesa confirmation window expired).');
-          setOrderStage('timeout');
-          if (createdOrderId) {
-            updateOrderStatus(
-              createdOrderId,
-              'cancelled',
-              undefined,
-              'Payment has been cancelled (timed out after 3 minutes without M-Pesa callback)'
-            ).catch(() => {});
-          }
-          return 0;
+      const remaining = Math.max(0, Math.ceil((deadlineMs - Date.now()) / 1000));
+      setStkCountdown(remaining);
+      if (remaining <= 0 && !timedOut) {
+        timedOut = true;
+        clearInterval(interval);
+        setFailureDetail('Payment has been cancelled (3-minute M-Pesa confirmation window expired).');
+        setOrderStage('timeout');
+        if (createdOrderId) {
+          updateOrderStatus(
+            createdOrderId,
+            'cancelled',
+            undefined,
+            'Payment has been cancelled (timed out after 3 minutes without M-Pesa callback)'
+          ).catch(() => {});
         }
-        return prev - 1;
-      });
+      }
     }, 1000);
 
     return () => clearInterval(interval);
@@ -186,12 +194,19 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           mpesaRef?: string;
           failureMessage?: string;
           callbackConfirmed?: boolean;
-        }>(createdOrderId).catch(() => null);
+        }>(createdOrderId, activeCheckoutRequestId || undefined).catch(() => null);
 
         if (isMounted && orderSnap?.exists && orderSnap.order) {
           const ordStatus = orderSnap.order.status;
           if (ordStatus === 'completed' && orderSnap.order.mpesaRef) {
+            const realOrderId = orderSnap.order.id || orderSnap.order.mpesaRef;
             setMpesaReceiptNo(orderSnap.order.mpesaRef);
+            setCreatedOrderId(realOrderId);
+            promoteOrderId(createdOrderId, realOrderId, {
+              mpesaRef: orderSnap.order.mpesaRef,
+              status: 'completed',
+              callbackConfirmed: true,
+            });
             setOrderStage('completed');
             return;
           } else if (ordStatus === 'insufficient_funds') {
@@ -213,7 +228,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
         // 2. Active Server Payment Status Polling (/api/v1/payments/status/:orderId)
         const authHdrs = await getBackendAuthHeaders();
-        const res = await fetch(`/api/v1/payments/status/${createdOrderId}`, {
+        const statusUrl = activeCheckoutRequestId
+          ? `/api/v1/payments/status/${createdOrderId}?checkoutRequestId=${encodeURIComponent(activeCheckoutRequestId)}`
+          : `/api/v1/payments/status/${createdOrderId}`;
+        const res = await fetch(statusUrl, {
           headers: authHdrs,
         });
         if (res.ok) {
@@ -221,7 +239,14 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
           if (data.status === 'completed' && data.callbackConfirmed && data.mpesaRef) {
             if (isMounted) {
+              const realOrderId = data.orderId || data.mpesaRef;
               setMpesaReceiptNo(data.mpesaRef);
+              setCreatedOrderId(realOrderId);
+              promoteOrderId(createdOrderId, realOrderId, {
+                mpesaRef: data.mpesaRef,
+                status: 'completed',
+                callbackConfirmed: true,
+              });
               setOrderStage('completed');
               onShowToast(`Payment confirmed via M-Pesa callback (${data.mpesaRef})! ${bundle?.name || 'Package'} activated.`);
               return;
@@ -263,7 +288,14 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
             const qData = await qRes.json().catch(() => ({}));
             if (qData.liveQuery && isMounted) {
               if (qData.normalizedStatus === 'completed' && qData.callbackConfirmed && qData.mpesaRef) {
+                const realOrderId = qData.orderId || qData.mpesaRef;
                 setMpesaReceiptNo(qData.mpesaRef);
+                setCreatedOrderId(realOrderId);
+                promoteOrderId(createdOrderId, realOrderId, {
+                  mpesaRef: qData.mpesaRef,
+                  status: 'completed',
+                  callbackConfirmed: true,
+                });
                 setOrderStage('completed');
                 onShowToast(`Payment confirmed via M-Pesa callback (${qData.mpesaRef})! ${bundle?.name || 'Package'} activated.`);
               } else if (qData.normalizedStatus === 'insufficient_funds') {
@@ -300,18 +332,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   if (!bundle) return null;
 
   const finalPrice = bundle.price;
-
-  // Clean and normalize Kenyan phone number
-  const cleanPhone = (val: string) => {
-    let p = val.replace(/\s+/g, '').replace(/-/g, '').replace(/\+/g, '');
-    if (p.startsWith('254')) p = '0' + p.slice(3);
-    return p;
-  };
-
-  const validateKenyanPhone = (val: string) => {
-    const p = cleanPhone(val);
-    return /^(07|01)[0-9]{8}$/.test(p);
-  };
+  const bundleSupportsSelfSafaricom = isSafaricomBundle(bundle);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -325,25 +346,32 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       return;
     }
 
+    if (purchaseType === 'self' && !bundleSupportsSelfSafaricom) {
+      onShowToast(`Pay for Self is only available for Safaricom offers. Switch to "Gift a Friend" to send ${bundle.networkName || 'this'} offer using a Safaricom M-Pesa number.`);
+      return;
+    }
+
     let targetRecipient = '';
     let targetPayer = '';
 
     if (purchaseType === 'self') {
-      targetRecipient = cleanPhone(selfPhone);
+      targetRecipient = cleanKenyanPhone(selfPhone);
       targetPayer = targetRecipient;
+      if (!isSafaricomPhone(targetRecipient)) {
+        onShowToast('Pay for Self offers only support Safaricom phone numbers (e.g. 070x, 071x, 072x, 079x, 011x).');
+        return;
+      }
     } else {
-      targetRecipient = cleanPhone(recipientPhone);
-      targetPayer = cleanPhone(payerPhone);
-    }
-
-    if (!validateKenyanPhone(targetRecipient)) {
-      onShowToast('Please enter a valid Kenyan phone number (e.g. 07******78 or 01******45)');
-      return;
-    }
-
-    if (!validateKenyanPhone(targetPayer)) {
-      onShowToast('Please enter a valid Kenyan M-Pesa payment phone number (e.g. 07******78 or 01******45)');
-      return;
+      targetRecipient = cleanKenyanPhone(recipientPhone);
+      targetPayer = cleanKenyanPhone(payerPhone);
+      if (!isValidKenyanPhone(targetRecipient)) {
+        onShowToast('Please enter a valid Kenyan phone number to receive the offer (e.g. 07******78 or 01******45)');
+        return;
+      }
+      if (!isSafaricomPhone(targetPayer)) {
+        onShowToast('The number making payment must be a Safaricom M-Pesa number (e.g. 070x, 071x, 072x, 079x, 011x).');
+        return;
+      }
     }
 
     if (purchaseType === 'self') {
@@ -436,7 +464,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       await updateOrderStatus(createdOrderId, 'pending');
 
       const retryMode: 'till' | 'paybill' = purchaseType === 'other' ? 'paybill' : 'till';
-      const retryRecipient = purchaseType === 'self' ? activePayerPhone : cleanPhone(recipientPhone);
+      const retryRecipient = purchaseType === 'self' ? activePayerPhone : cleanKenyanPhone(recipientPhone);
       const retryAccountRef: string | null = retryMode === 'paybill' ? retryRecipient : null;
 
       const retryHeaders = await getBackendAuthHeaders();
@@ -563,11 +591,26 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                 />
               </div>
 
-              {/* Section 1: Buy Now / Pay for Self (Till Number STK Push — No Account Number) */}
+              {/* Section 1: Buy Now / Pay for Self (Safaricom Only — Till Number STK Push) */}
               {purchaseType === 'self' && (
                 <div id="self-fields" className="form-group space-y-2.5">
+                  {!bundleSupportsSelfSafaricom && (
+                    <div className="bg-amber-50 border border-amber-300 rounded-[8px] p-3 text-xs text-amber-950 space-y-2">
+                      <p className="font-bold leading-snug">
+                        Pay for Self is strictly for Safaricom offers. "{bundle.name}" is for {bundle.networkName}.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setPurchaseType('other')}
+                        className="px-3 py-1.5 rounded-lg bg-amber-900 hover:bg-black text-white font-bold text-[11px] cursor-pointer"
+                      >
+                        Switch to Gift a Friend (Pay with Safaricom)
+                      </button>
+                    </div>
+                  )}
+
                   <label htmlFor="phone-self" className="block text-[14px] text-[#333333] font-medium">
-                    Phone Number (Receives offer &amp; STK Push to pay)
+                    Safaricom Phone Number (Receives offer &amp; STK Push to pay)
                   </label>
                   <input
                     type="tel"
@@ -581,9 +624,14 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                         writeRememberedPhone(REMEMBER_SELF_ENABLED_KEY, REMEMBER_SELF_PHONE_KEY, true, nextVal);
                       }
                     }}
-                    placeholder="e.g., 07******78 or 01******45"
+                    placeholder="Safaricom e.g., 0712345678 or 0112345678"
                     className="w-full p-2.5 border border-[#cccccc] rounded-[6px] text-[16px] text-gray-900 focus:border-[#4CAF50] focus:outline-none"
                   />
+                  {isValidKenyanPhone(selfPhone) && !isSafaricomPhone(selfPhone) && (
+                    <p className="text-[11px] font-bold text-red-600">
+                      Only Safaricom numbers are allowed for Pay for Self offers (use Gift a Friend for other networks).
+                    </p>
+                  )}
                   <label
                     htmlFor="remember-self-phone"
                     className="inline-flex items-center gap-2 text-xs font-medium text-gray-700 cursor-pointer select-none pt-0.5"
@@ -651,7 +699,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   </div>
                   <div className="form-group space-y-1.5">
                     <label htmlFor="phone-payer" className="block text-[14px] text-[#333333] font-medium">
-                      Number to Make Payment (Receives STK Push)
+                      Safaricom Number to Make Payment (Receives STK Push)
                     </label>
                     <input
                       type="tel"
@@ -665,9 +713,14 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                           writeRememberedPhone(REMEMBER_PAYER_ENABLED_KEY, REMEMBER_PAYER_PHONE_KEY, true, nextVal);
                         }
                       }}
-                      placeholder="e.g., 07******78 or 01******45"
+                      placeholder="Safaricom number e.g., 0712345678"
                       className="w-full p-2.5 border border-[#cccccc] rounded-[6px] text-[16px] text-gray-900 focus:border-[#4CAF50] focus:outline-none"
                     />
+                    {isValidKenyanPhone(payerPhone) && !isSafaricomPhone(payerPhone) && (
+                      <p className="text-[11px] font-bold text-red-600">
+                        The number making payment must be a Safaricom M-Pesa number (e.g. 070x, 071x, 072x, 079x, 011x).
+                      </p>
+                    )}
                     <label
                       htmlFor="remember-payer-phone"
                       className="inline-flex items-center gap-2 text-xs font-medium text-gray-700 cursor-pointer select-none pt-0.5"
@@ -710,40 +763,46 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                         </button>
                       </div>
                     </div>
-                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-sky-200/70">
-                      <span className="font-semibold text-sky-800">Account Number</span>
-                      <span className="font-mono font-bold text-sky-950">
-                        {recipientPhone.trim() ? maskPhoneNumber(cleanPhone(recipientPhone)) : 'Number to receive offer'}
-                      </span>
-                    </div>
-                    <p className="text-[11px] text-sky-800 leading-snug">
-                      STK Push will be sent to the number making payments above, with the offer number as the Account Number.
-                    </p>
-                  </div>
+                <div className="flex items-center justify-between gap-2 pt-1 border-t border-sky-200/70">
+                  <span className="font-semibold text-sky-800">Account Number</span>
+                  <span className="font-mono font-bold text-sky-950">
+                    {recipientPhone.trim() ? maskPhoneNumber(cleanKenyanPhone(recipientPhone)) : 'Number to receive offer'}
+                  </span>
                 </div>
-              )}
+                <p className="text-[11px] text-sky-800 leading-snug">
+                  STK Push will be sent to the Safaricom number making payment above, with the offer number as the Account Number.
+                </p>
+              </div>
+            </div>
+          )}
 
-              {/* Product Availability Warning if not available */}
-              {bundle && !checkProductAvailability(bundle).isAvailable && (
-                <div className="bg-red-50 border border-red-200 rounded-[6px] p-2.5 text-xs text-red-800 space-y-1 mt-2">
-                  <div className="font-bold flex items-center gap-1 text-red-900">
-                    <Clock className="w-3.5 h-3.5" />
-                    <span>Product Availability Ended</span>
-                  </div>
-                  <p>{checkProductAvailability(bundle).reason || 'This product can no longer be purchased.'}</p>
-                </div>
-              )}
+          {/* Product Availability Warning if not available */}
+          {bundle && !checkProductAvailability(bundle).isAvailable && (
+            <div className="bg-red-50 border border-red-200 rounded-[6px] p-2.5 text-xs text-red-800 space-y-1 mt-2">
+              <div className="font-bold flex items-center gap-1 text-red-900">
+                <Clock className="w-3.5 h-3.5" />
+                <span>Product Availability Ended</span>
+              </div>
+              <p>{checkProductAvailability(bundle).reason || 'This product can no longer be purchased.'}</p>
+            </div>
+          )}
 
-              {/* Submit Button */}
-              <button
-                type="submit"
-                disabled={isSubmitting || (!!bundle && !checkProductAvailability(bundle).isAvailable)}
-                className="submit-btn w-full bg-[#4CAF50] hover:bg-[#43a047] text-white border-none p-3 text-[16px] font-bold rounded-[6px] cursor-pointer mt-2.5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                {bundle && !checkProductAvailability(bundle).isAvailable
-                  ? 'Product Unavailable (Time Expired)'
-                  : isSubmitting ? 'Requesting STK Push...' : 'Request STK Push'}
-              </button>
+          {/* Submit Button */}
+          <button
+            type="submit"
+            disabled={
+              isSubmitting ||
+              (purchaseType === 'self' && !bundleSupportsSelfSafaricom) ||
+              (!!bundle && !checkProductAvailability(bundle).isAvailable)
+            }
+            className="submit-btn w-full bg-[#4CAF50] hover:bg-[#43a047] text-white border-none p-3 text-[16px] font-bold rounded-[6px] cursor-pointer mt-2.5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            {bundle && !checkProductAvailability(bundle).isAvailable
+              ? 'Product Unavailable (Time Expired)'
+              : purchaseType === 'self' && !bundleSupportsSelfSafaricom
+              ? 'Pay for Self is Safaricom Only'
+              : isSubmitting ? 'Requesting STK Push...' : 'Request STK Push'}
+          </button>
             </form>
           </div>
         )}
@@ -996,13 +1055,13 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
             {/* Receipt Card */}
             <div className="bg-gray-50 rounded-[8px] p-3 text-left border border-gray-200 space-y-1.5 text-xs">
               <div className="flex justify-between items-center">
-                <span className="text-gray-500 font-medium">M-Pesa Receipt:</span>
+                <span className="text-gray-500 font-medium">Order ID (M-Pesa Code):</span>
                 <span className="font-mono font-bold text-[#4CAF50] flex items-center gap-1">
-                  <span>{mpesaReceiptNo}</span>
+                  <span>{createdOrderId || mpesaReceiptNo}</span>
                   <button
-                    onClick={() => copyToClipboard(mpesaReceiptNo)}
+                    onClick={() => copyToClipboard(createdOrderId || mpesaReceiptNo)}
                     className="p-1 hover:bg-gray-200 rounded cursor-pointer"
-                    title="Copy receipt number"
+                    title="Copy Order ID / M-Pesa transaction code"
                   >
                     <Copy className="w-3 h-3 text-gray-500" />
                   </button>
@@ -1028,7 +1087,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                 <div className="flex justify-between">
                   <span className="text-gray-500 font-medium">Account Number:</span>
                   <span className="font-mono font-bold text-gray-900">
-                    {maskedAccountReference || maskPhoneNumber(cleanPhone(recipientPhone))}
+                    {maskedAccountReference || maskPhoneNumber(cleanKenyanPhone(recipientPhone))}
                   </span>
                 </div>
               ) : (
@@ -1042,7 +1101,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
               <div className="flex justify-between">
                 <span className="text-gray-500 font-medium">Recipient Handset:</span>
                 <span className="font-mono font-bold text-gray-900">
-                  {purchaseType === 'self' ? maskedPayerNumber : maskPhoneNumber(cleanPhone(recipientPhone))}
+                  {purchaseType === 'self' ? maskedPayerNumber : maskPhoneNumber(cleanKenyanPhone(recipientPhone))}
                 </span>
               </div>
             </div>

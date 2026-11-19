@@ -25,7 +25,7 @@ service cloud.firestore {
     }
 
     function isSuperAdminEmail() {
-      return isSignedIn() && (
+      return isSignedIn() && request.auth.token.email_verified == true && (
         request.auth.token.email == 'omulanyaedward@gmail.com' ||
         request.auth.token.email == 'edwardomulanya@gmail.com'
       );
@@ -33,6 +33,10 @@ service cloud.firestore {
 
     function isSuperAdminUid() {
       return isSignedIn() && request.auth.uid == 'fgCRw7s42WVIbOQ7p2GnJTbrVHe2';
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && (isSuperAdminEmail() || isSuperAdminUid());
     }
 
     function hasUserAdminPerm(data) {
@@ -100,7 +104,12 @@ service cloud.firestore {
         && (!('resultDesc' in data) || data.resultDesc == null || (data.resultDesc is string && data.resultDesc.size() <= 256))
         && (!('failureMessage' in data) || data.failureMessage == null || (data.failureMessage is string && data.failureMessage.size() <= 256))
         && (!('storeId' in data) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
-        && (!('storeName' in data) || data.storeName == null || (data.storeName is string && data.storeName.size() <= 128));
+        && (!('storeName' in data) || data.storeName == null || (data.storeName is string && data.storeName.size() <= 128))
+        && (!('airtimeStatus' in data) || data.airtimeStatus == null || data.airtimeStatus in ['pending', 'dispatched', 'failed', 'awaiting_credentials'])
+        && (!('airtimeProvider' in data) || data.airtimeProvider == null || (data.airtimeProvider is string && data.airtimeProvider.size() <= 40))
+        && (!('airtimeDispatchRef' in data) || data.airtimeDispatchRef == null || (data.airtimeDispatchRef is string && data.airtimeDispatchRef.size() <= 128))
+        && (!('airtimeDispatchMessage' in data) || data.airtimeDispatchMessage == null || (data.airtimeDispatchMessage is string && data.airtimeDispatchMessage.size() <= 256))
+        && (!('airtimeDispatchedAmount' in data) || data.airtimeDispatchedAmount == null || (data.airtimeDispatchedAmount is number && data.airtimeDispatchedAmount >= 0));
     }
 
     function isValidUserCreate(data, uid) {
@@ -178,17 +187,19 @@ service cloud.firestore {
     function isValidPaymentCallback(data) {
       return data.keys().hasAll(['checkoutRequestId', 'status', 'callbackConfirmed'])
         && data.keys().hasOnly([
-          'checkoutRequestId', 'merchantRequestId', 'orderId', 'status',
+          'checkoutRequestId', 'merchantRequestId', 'orderId', 'originalOrderId', 'status',
           'callbackConfirmed', 'paymentMethodType', 'shortcodeUsed', 'accountReference',
           'payerPhone', 'recipientPhone', 'amount', 'resultCode', 'resultDesc',
           'mpesaRef', 'failureMessage', 'transactionDate', 'paidAmount',
-          'callbackPhone', 'createdAt', 'updatedAt'
+          'callbackPhone', 'airtimeStatus', 'airtimeDispatchRef', 'airtimeDispatchMessage',
+          'airtimeDispatchedAmount', 'createdAt', 'updatedAt'
         ])
         && data.checkoutRequestId is string && data.checkoutRequestId.size() > 0 && data.checkoutRequestId.size() <= 128
         && data.status in ['pending', 'processing', 'completed', 'failed', 'insufficient_funds', 'cancelled']
         && data.callbackConfirmed is bool
         && (!('merchantRequestId' in data) || data.merchantRequestId == null || (data.merchantRequestId is string && data.merchantRequestId.size() <= 128))
         && (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 128))
+        && (!('originalOrderId' in data) || data.originalOrderId == null || (data.originalOrderId is string && data.originalOrderId.size() <= 128))
         && (!('paymentMethodType' in data) || data.paymentMethodType == null || data.paymentMethodType in ['till', 'paybill'])
         && (!('shortcodeUsed' in data) || data.shortcodeUsed == null || (data.shortcodeUsed is string && data.shortcodeUsed.size() <= 32))
         && (!('accountReference' in data) || data.accountReference == null || (data.accountReference is string && data.accountReference.size() <= 32))
@@ -201,7 +212,39 @@ service cloud.firestore {
         && (!('failureMessage' in data) || data.failureMessage == null || (data.failureMessage is string && data.failureMessage.size() <= 256))
         && (!('transactionDate' in data) || data.transactionDate == null || (data.transactionDate is string && data.transactionDate.size() <= 64))
         && (!('paidAmount' in data) || data.paidAmount == null || data.paidAmount is number)
-        && (!('callbackPhone' in data) || data.callbackPhone == null || (data.callbackPhone is string && data.callbackPhone.size() <= 32));
+        && (!('callbackPhone' in data) || data.callbackPhone == null || (data.callbackPhone is string && data.callbackPhone.size() <= 32))
+        && (!('airtimeStatus' in data) || data.airtimeStatus == null || data.airtimeStatus in ['pending', 'dispatched', 'failed', 'awaiting_credentials'])
+        && (!('airtimeDispatchRef' in data) || data.airtimeDispatchRef == null || (data.airtimeDispatchRef is string && data.airtimeDispatchRef.size() <= 128))
+        && (!('airtimeDispatchMessage' in data) || data.airtimeDispatchMessage == null || (data.airtimeDispatchMessage is string && data.airtimeDispatchMessage.size() <= 256))
+        && (!('airtimeDispatchedAmount' in data) || data.airtimeDispatchedAmount == null || (data.airtimeDispatchedAmount is number && data.airtimeDispatchedAmount >= 0));
+    }
+
+    function isValidInstalipaConfig(data) {
+      return data.keys().hasAll(['keyId', 'enabled', 'environment'])
+        && data.keys().hasOnly([
+          'keyId', 'name', 'enabled', 'environment', 'apiUrl',
+          'apiKey', 'secretKey', 'accountId', 'updatedBy', 'updatedAt'
+        ])
+        && data.keyId == 'instalipa_config'
+        && data.enabled is bool
+        && data.environment in ['sandbox', 'production']
+        && (!('name' in data) || (data.name is string && data.name.size() <= 100))
+        && (!('apiUrl' in data) || data.apiUrl == null || (data.apiUrl is string && data.apiUrl.size() <= 256))
+        && (!('apiKey' in data) || data.apiKey == null || (data.apiKey is string && data.apiKey.size() <= 512))
+        && (!('secretKey' in data) || data.secretKey == null || (data.secretKey is string && data.secretKey.size() <= 512))
+        && (!('accountId' in data) || data.accountId == null || (data.accountId is string && data.accountId.size() <= 128))
+        && (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
+    function isValidApiKey(data) {
+      return data.keys().hasAll(['keyId', 'name', 'status'])
+        && data.keys().hasOnly([
+          'keyId', 'name', 'keyPrefix', 'maskedKey', 'keyHash',
+          'status', 'scopes', 'rateLimit', 'usageCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keyId is string && data.keyId.size() > 0 && data.keyId.size() <= 64
+        && data.name is string && data.name.size() > 0 && data.name.size() <= 100
+        && data.status in ['active', 'revoked'];
     }
 
     // Bundles: Public read, Admin or Store Owner write (add, remove, edit)
@@ -238,7 +281,20 @@ service cloud.firestore {
         isAdmin() ||
         incoming().status in ['pending', 'processing', 'completed', 'failed', 'insufficient_funds', 'cancelled']
       );
-      allow delete: if isAdmin() && isValidId(orderId);
+      allow delete: if isValidId(orderId) && (
+        isAdmin() ||
+        (
+          resource.data.status == 'pending' &&
+          'checkoutRequestId' in resource.data &&
+          resource.data.checkoutRequestId is string &&
+          exists(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)) &&
+          get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.callbackConfirmed == true &&
+          get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.status == 'completed' &&
+          'mpesaRef' in get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data &&
+          get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.mpesaRef is string &&
+          exists(/databases/$(database)/documents/orders/$(get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.mpesaRef))
+        )
+      );
     }
 
     // Users: Owner can read own profile; Admin can read and list all.
@@ -290,11 +346,21 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin() && isValidId(roleId);
     }
 
-    // API Keys: Protected, accessible strictly by authorized administrators
+    // API Keys: Protected; instalipa_config strictly isolated to Super Admin only
     match /api_keys/{keyId} {
-      allow get: if isAdmin() && isValidId(keyId);
-      allow list: if isAdmin();
-      allow create, update, delete: if isAdmin() && isValidId(keyId);
+      allow get: if isValidId(keyId) && (
+        (keyId == 'instalipa_config' && isSuperAdmin()) ||
+        (keyId != 'instalipa_config' && isAdmin())
+      );
+      allow list: if isSuperAdmin();
+      allow create, update: if isValidId(keyId) && (
+        (keyId == 'instalipa_config' && isSuperAdmin() && isValidInstalipaConfig(incoming())) ||
+        (keyId != 'instalipa_config' && isAdmin() && isValidApiKey(incoming()))
+      );
+      allow delete: if isValidId(keyId) && (
+        (keyId == 'instalipa_config' && isSuperAdmin()) ||
+        (keyId != 'instalipa_config' && isAdmin())
+      );
     }
 
     // Reviews & Ratings: Public can read non-hidden reviews; Admin can read all (including hidden).
@@ -378,7 +444,16 @@ service cloud.firestore {
       allow create: if isValidId(checkoutId) && isValidPaymentCallback(incoming()) && incoming().checkoutRequestId == checkoutId;
       allow update: if isValidId(checkoutId) && isValidPaymentCallback(incoming()) && incoming().checkoutRequestId == checkoutId && (
         isAdmin() ||
-        existing().callbackConfirmed == false
+        existing().callbackConfirmed == false ||
+        (
+          existing().callbackConfirmed == true &&
+          existing().status == 'completed' &&
+          incoming().checkoutRequestId == existing().checkoutRequestId &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'checkoutRequestId', 'airtimeStatus', 'airtimeDispatchRef',
+            'airtimeDispatchMessage', 'airtimeDispatchedAmount', 'updatedAt'
+          ])
+        )
       );
       allow delete: if isAdmin() && isValidId(checkoutId);
     }

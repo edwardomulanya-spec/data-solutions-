@@ -17,6 +17,7 @@ import {
   Layers,
   Store as StoreIcon,
   X,
+  Smartphone,
 } from 'lucide-react';
 import { BundleReviewsModal } from './BundleReviewsModal';
 import { getStoreTheme } from '../lib/storeThemes';
@@ -24,11 +25,13 @@ import { getStoreTheme } from '../lib/storeThemes';
 interface BundleMarketplaceProps {
   onSelectBundle: (bundle: Bundle, mode?: 'self' | 'other') => void;
   onOpenAdmin?: () => void;
+  onOpenAirtime?: () => void;
 }
 
 export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
   onSelectBundle,
   onOpenAdmin,
+  onOpenAirtime,
 }) => {
   const { user, isAdmin } = useAuth();
   const {
@@ -214,6 +217,17 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
                 </button>
               )}
             </div>
+
+            {onOpenAirtime && (
+              <button
+                type="button"
+                onClick={onOpenAirtime}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-black transition-colors cursor-pointer shrink-0 shadow-2xs"
+              >
+                <Smartphone className="w-3.5 h-3.5" />
+                <span>Buy Airtime</span>
+              </button>
+            )}
           </div>
         </div>
       )}

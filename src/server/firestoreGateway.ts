@@ -108,6 +108,7 @@ export const ALLOWED_COLLECTIONS = new Set([
   'payment_callbacks',
   'reviews',
   'subscription_plans',
+  'api_keys',
   'test',
 ]);
 

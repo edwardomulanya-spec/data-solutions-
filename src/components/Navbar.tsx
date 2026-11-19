@@ -12,6 +12,7 @@ import {
   PhoneCall,
   Mail,
   Store as StoreIcon,
+  Smartphone,
 } from 'lucide-react';
 import { maskPhoneNumber } from '../lib/maskUtils';
 
@@ -20,6 +21,8 @@ interface NavbarProps {
   onOpenCreateStore?: () => void;
   onOpenAdmin: () => void;
   onOpenMemberDashboard: () => void;
+  onOpenAirtime?: () => void;
+  isAirtimeActive?: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -27,6 +30,8 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenCreateStore,
   onOpenAdmin,
   onOpenMemberDashboard,
+  onOpenAirtime,
+  isAirtimeActive = false,
 }) => {
   const { user, userProfile, isAdmin, isApproved, isPending, logout } = useAuth();
   const { siteSettings, stores, setActiveStoreSlug } = useData();
@@ -66,8 +71,24 @@ export const Navbar: React.FC<NavbarProps> = ({
           </div>
         </div>
 
-        {/* Right Actions: ONLY Create Store / Login or Account Info */}
+        {/* Right Actions */}
         <div className="flex items-center gap-2 sm:gap-3">
+          {onOpenAirtime && (
+            <button
+              type="button"
+              onClick={onOpenAirtime}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-extrabold transition-all shadow-xs cursor-pointer ${
+                isAirtimeActive
+                  ? 'bg-gray-900 text-white'
+                  : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-900 border border-emerald-200'
+              }`}
+              title="Buy Instant Airtime (Safaricom, Airtel, Telkom, Equitel, JTL)"
+            >
+              <Smartphone className="w-4 h-4 text-[#0a9f35]" />
+              <span>Buy Airtime</span>
+            </button>
+          )}
+
           {!user ? (
             <button
               onClick={onOpenAuth}
@@ -175,6 +196,20 @@ export const Navbar: React.FC<NavbarProps> = ({
       {/* Mobile Drawer (Contact & Quick Links) */}
       {mobileMenuOpen && (
         <div className="sm:hidden border-t border-gray-200 bg-white px-4 py-4 space-y-3 animate-in fade-in">
+          {onOpenAirtime && (
+            <button
+              type="button"
+              onClick={() => {
+                onOpenAirtime();
+                setMobileMenuOpen(false);
+              }}
+              className="w-full py-2.5 px-3 text-left rounded-xl text-xs font-extrabold flex items-center gap-2 bg-emerald-50 text-emerald-900 border border-emerald-200 cursor-pointer"
+            >
+              <Smartphone className="w-4 h-4 text-[#0a9f35]" />
+              <span>Buy Airtime (Safaricom, Airtel, Telkom, Equitel, JTL)</span>
+            </button>
+          )}
+
           {!user ? (
             <button
               onClick={() => {

@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, isSuperAdminIdentity } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import {
   Bundle,
@@ -19,6 +19,7 @@ import {
   OfferCategory,
   SubscriptionPlanItem,
   AccountChangeRequest,
+  InstalipaConfigSummary,
 } from '../types';
 import {
   DEFAULT_CHECKOUT_GUIDE,
@@ -26,7 +27,13 @@ import {
 } from '../lib/initialData';
 import { checkProductAvailability } from '../lib/productAvailability';
 import { maskPhoneNumber } from '../lib/maskUtils';
-import { apiGetHealthDetails, getBackendAuthHeaders } from '../lib/backendApi';
+import {
+  apiGetHealthDetails,
+  getBackendAuthHeaders,
+  apiGetInstalipaConfig,
+  apiSaveInstalipaConfig,
+  apiDispatchAirtime,
+} from '../lib/backendApi';
 import {
   generatePaymentReceiptPdf,
   generateStoreDetailsPdf,
@@ -120,6 +127,7 @@ type AdminTab = 'users' | 'roles' | 'bundles' | 'referrals' | 'stores' | 'sales'
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose, onShowToast, onOpenLicenseCard }) => {
   const { user, userProfile, isAdmin, hasPermission } = useAuth();
+  const isSuperAdminAccount = isSuperAdminIdentity(user);
   const {
     bundles,
     allBundles,
@@ -523,6 +531,78 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     }
   };
 
+  const [instalipaSummary, setInstalipaSummary] = useState<InstalipaConfigSummary | null>(null);
+  const [instalipaLoading, setInstalipaLoading] = useState(false);
+  const [instalipaSaving, setInstalipaSaving] = useState(false);
+  const [instalipaApiKeyInput, setInstalipaApiKeyInput] = useState('');
+  const [instalipaSecretKeyInput, setInstalipaSecretKeyInput] = useState('');
+  const [instalipaAccountIdInput, setInstalipaAccountIdInput] = useState('');
+  const [instalipaApiUrlInput, setInstalipaApiUrlInput] = useState('https://api.instalipa.co.ke/api/v1/airtime/purchase');
+  const [instalipaEnvInput, setInstalipaEnvInput] = useState<'sandbox' | 'production'>('production');
+  const [instalipaEnabledInput, setInstalipaEnabledInput] = useState(true);
+  const [retryingAirtimeOrderId, setRetryingAirtimeOrderId] = useState<string | null>(null);
+
+  const fetchInstalipaConfig = async () => {
+    if (!isSuperAdminAccount) return;
+    setInstalipaLoading(true);
+    try {
+      const cfg = await apiGetInstalipaConfig();
+      setInstalipaSummary(cfg);
+      setInstalipaEnabledInput(cfg.enabled);
+      setInstalipaEnvInput(cfg.environment === 'sandbox' ? 'sandbox' : 'production');
+      if (cfg.apiUrl) setInstalipaApiUrlInput(cfg.apiUrl);
+      setInstalipaAccountIdInput(cfg.accountId || '');
+    } catch (err: any) {
+      console.warn('Instalipa config notice:', err?.message || err);
+    } finally {
+      setInstalipaLoading(false);
+    }
+  };
+
+  const handleSaveInstalipaConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdminAccount) {
+      onShowToast('Access denied: Only Super Admin can update Instalipa API keys.');
+      return;
+    }
+    setInstalipaSaving(true);
+    try {
+      const res = await apiSaveInstalipaConfig({
+        enabled: instalipaEnabledInput,
+        environment: instalipaEnvInput,
+        apiUrl: instalipaApiUrlInput.trim() || 'https://api.instalipa.co.ke/api/v1/airtime/purchase',
+        ...(instalipaApiKeyInput.trim() ? { apiKey: instalipaApiKeyInput.trim() } : {}),
+        ...(instalipaSecretKeyInput.trim() ? { secretKey: instalipaSecretKeyInput.trim() } : {}),
+        accountId: instalipaAccountIdInput.trim(),
+      });
+      setInstalipaSummary(res.config);
+      setInstalipaApiKeyInput('');
+      setInstalipaSecretKeyInput('');
+      onShowToast(res.message || 'Instalipa API keys saved securely!');
+    } catch (err: any) {
+      onShowToast('Failed to save Instalipa keys: ' + (err?.message || 'Error'));
+    } finally {
+      setInstalipaSaving(false);
+    }
+  };
+
+  const handleRetryAirtimeDispatch = async (orderId: string) => {
+    if (!isSuperAdminAccount) return;
+    setRetryingAirtimeOrderId(orderId);
+    try {
+      const res = await apiDispatchAirtime(orderId);
+      onShowToast(
+        res.airtimeDispatchMessage ||
+          (res.success ? `Instalipa airtime dispatched for ${orderId}` : `Instalipa status: ${res.airtimeStatus}`)
+      );
+      refreshAdminData();
+    } catch (err: any) {
+      onShowToast('Instalipa dispatch error: ' + (err?.message || 'Error'));
+    } finally {
+      setRetryingAirtimeOrderId(null);
+    }
+  };
+
   useEffect(() => {
     if (isOpen && isAdmin) {
       refreshAdminData();
@@ -532,6 +612,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
   useEffect(() => {
     if (isOpen && activeTab === 'mpesa') {
       fetchVercelMpesaConfig();
+      if (isSuperAdminAccount) {
+        fetchInstalipaConfig();
+      }
     }
     if (isOpen && activeTab === 'analytics') {
       setLoadingHealth(true);
@@ -539,7 +622,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
         .then((res) => setHealthStatus(res))
         .finally(() => setLoadingHealth(false));
     }
-  }, [isOpen, activeTab]);
+  }, [isOpen, activeTab, isSuperAdminAccount]);
 
   const handleTestMpesaOAuth = async () => {
     setMpesaTesting(true);
@@ -4200,7 +4283,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                                 </td>
                                 <td className="py-2.5 px-3 font-semibold text-gray-900">{o.bundleName}</td>
                                 <td className="py-2.5 px-3 font-mono text-gray-500">
-                                  {o.mpesaRef || o.id.slice(0, 8).toUpperCase()}
+                                  {o.mpesaRef || o.id}
                                 </td>
                                 <td className="py-2.5 px-3">
                                   <span
@@ -4427,9 +4510,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                           <tr key={o.id} className="hover:bg-gray-50/70 transition-colors">
                             <td className="py-3 px-4">
                               <span className="font-mono text-[11px] font-bold text-gray-800">
-                                {o.id.substring(0, 8)}...
+                                {o.id}
                               </span>
-                              {o.mpesaRef && (
+                              {o.mpesaRef && o.mpesaRef !== o.id && (
                                 <div className="text-[10px] text-emerald-700 font-mono font-bold">
                                   Ref: {o.mpesaRef}
                                 </div>
@@ -4455,6 +4538,34 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                               <div className="text-[10px] text-gray-400">
                                 {o.network} • {o.category}
                               </div>
+                              {o.category === 'airtime' && o.airtimeStatus && (
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`text-[10px] font-black uppercase px-1.5 py-0.5 rounded ${
+                                      o.airtimeStatus === 'dispatched'
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : o.airtimeStatus === 'failed'
+                                        ? 'bg-red-100 text-red-800'
+                                        : 'bg-amber-100 text-amber-800'
+                                    }`}
+                                    title={o.airtimeDispatchMessage || ''}
+                                  >
+                                    Instalipa: {o.airtimeStatus}
+                                  </span>
+                                  {isSuperAdminAccount &&
+                                    o.status === 'completed' &&
+                                    o.airtimeStatus !== 'dispatched' && (
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRetryAirtimeDispatch(o.id)}
+                                        disabled={retryingAirtimeOrderId === o.id}
+                                        className="text-[10px] font-black px-2 py-0.5 rounded bg-gray-900 hover:bg-black text-white cursor-pointer disabled:opacity-50"
+                                      >
+                                        {retryingAirtimeOrderId === o.id ? 'Sending...' : 'Trigger Instalipa'}
+                                      </button>
+                                    )}
+                                </div>
+                              )}
                             </td>
                             <td className="py-3 px-4 font-black text-gray-900">
                               KSh {o.amount.toLocaleString()}
@@ -4942,7 +5053,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       <code className="font-mono text-[11px] bg-gray-100 px-1 rounded">consumer_key</code>,{' '}
                       <code className="font-mono text-[11px] bg-gray-100 px-1 rounded">consumer_secret_key</code>,{' '}
                       <code className="font-mono text-[11px] bg-gray-100 px-1 rounded">pass_key</code>,{' '}
-                      <code className="font-mono text-[11px] bg-gray-100 px-1 rounded">short_code</code>. The number receiving the offer is the <strong>Account Number</strong>; the number making payment receives the STK Push.
+                      <code className="font-mono text-[11px] bg-gray-100 px-1 rounded">short_code</code>. Covers Gift a Friend (Account = recipient), Store Owner Subscriptions &amp; Renewals, and Buy Airtime (Account = <code className="font-mono text-[11px] bg-gray-100 px-1 rounded">Airtime</code>).
                     </p>
                   </div>
                 </div>
@@ -4990,7 +5101,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                                     : 'bg-gray-100 text-gray-700'
                                 }`}
                               >
-                                {item.group === 'till' ? 'Till (Buy Now)' : item.group === 'paybill' ? 'Paybill (Gift)' : 'Shared Daraja'}
+                                {item.group === 'till' ? 'Till (Buy Now)' : item.group === 'paybill' ? 'Paybill (Gift/Sub/Airtime)' : 'Shared Daraja'}
                               </span>
                             </td>
                             <td className="py-2.5 px-3.5 align-middle whitespace-nowrap">
@@ -5022,7 +5133,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                           Test Server-Side Vercel Keys (OAuth &amp; STK Push)
                         </h5>
                         <p className="text-[11px] text-gray-500">
-                          Verify Daraja authentication or trigger a live test STK push using either Till (Buy Now) or Paybill (Gift a Friend) Vercel environment variables.
+                          Verify Daraja authentication or trigger a live test STK push using either Till (Buy Now) or Paybill (Gift, Subscriptions &amp; Airtime) Vercel environment variables.
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5 bg-white p-1 rounded-lg border border-gray-200 self-start">
@@ -5042,7 +5153,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                             mpesaTestMode === 'paybill' ? 'bg-sky-600 text-white' : 'text-gray-600 hover:bg-gray-100'
                           }`}
                         >
-                          Paybill (Gift a Friend)
+                          Paybill (Gift/Sub/Airtime)
                         </button>
                       </div>
                     </div>
@@ -5106,6 +5217,171 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   </div>
                 </div>
               </div>
+
+              {/* SUPER ADMIN ONLY: INSTALIPA / INSTAPAY AIRTIME API KEYS */}
+              {isSuperAdminAccount && (
+                <div className="bg-white rounded-2xl border border-indigo-200 shadow-xs overflow-hidden">
+                  <div className="p-5 sm:p-6 border-b border-indigo-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gradient-to-r from-indigo-50 via-white to-emerald-50">
+                    <div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Key className="w-5 h-5 text-indigo-700" />
+                        <h4 className="text-base sm:text-lg font-extrabold text-gray-900">
+                          Super Admin Only: Instalipa / Instapay Airtime API Keys
+                        </h4>
+                        <span
+                          className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${
+                            instalipaSummary?.configured && instalipaSummary?.enabled
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : 'bg-amber-100 text-amber-800'
+                          }`}
+                        >
+                          {instalipaSummary?.configured
+                            ? instalipaSummary.enabled
+                              ? 'Live Active'
+                              : 'Paused'
+                            : 'Not Configured'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-gray-600 mt-1 max-w-3xl">
+                        Restricted strictly to the main Super Admin account. Automatically triggered when a customer completes an M-Pesa Paybill (<code className="font-mono bg-gray-100 px-1 rounded">Account: Airtime</code>) purchase, instructing Instalipa/Instapay to deliver airtime of the exact paid amount to the entered receiving phone number.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={fetchInstalipaConfig}
+                      disabled={instalipaLoading}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 font-bold text-xs cursor-pointer shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${instalipaLoading ? 'animate-spin' : ''}`} />
+                      <span>Refresh Keys Status</span>
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleSaveInstalipaConfig} className="p-5 sm:p-6 space-y-4">
+                    {instalipaSummary && (
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                        <div className="bg-gray-50 border border-gray-200 rounded-xl p-3">
+                          <div className="text-gray-500 font-semibold">Saved API Key</div>
+                          <div className="font-mono font-bold text-gray-900 mt-0.5">
+                            {instalipaSummary.hasApiKey ? instalipaSummary.apiKeyPreview : 'Not entered'}
+                          </div>
+                        </div>
+                        <div className="bg-gray-50 border border-gray-200 rounded-xl p-3">
+                          <div className="text-gray-500 font-semibold">Saved Secret / Token</div>
+                          <div className="font-mono font-bold text-gray-900 mt-0.5">
+                            {instalipaSummary.hasSecretKey ? instalipaSummary.secretKeyPreview : 'Not entered'}
+                          </div>
+                        </div>
+                        <div className="bg-gray-50 border border-gray-200 rounded-xl p-3">
+                          <div className="text-gray-500 font-semibold">Last Updated By</div>
+                          <div className="font-mono font-bold text-gray-900 mt-0.5 truncate">
+                            {instalipaSummary.updatedBy || '—'}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">
+                          Instalipa API Key / Consumer Key
+                        </label>
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={instalipaApiKeyInput}
+                          onChange={(e) => setInstalipaApiKeyInput(e.target.value)}
+                          placeholder={
+                            instalipaSummary?.hasApiKey
+                              ? `Leave blank to keep (${instalipaSummary.apiKeyPreview})`
+                              : 'Enter Instalipa API Key'
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-mono text-xs focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">
+                          Instalipa Secret Key / Bearer Token
+                        </label>
+                        <input
+                          type="password"
+                          autoComplete="new-password"
+                          value={instalipaSecretKeyInput}
+                          onChange={(e) => setInstalipaSecretKeyInput(e.target.value)}
+                          placeholder={
+                            instalipaSummary?.hasSecretKey
+                              ? `Leave blank to keep (${instalipaSummary.secretKeyPreview})`
+                              : 'Enter Instalipa Secret / Bearer Token'
+                          }
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-mono text-xs focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">
+                          Instalipa Account / Merchant ID (Optional)
+                        </label>
+                        <input
+                          type="text"
+                          value={instalipaAccountIdInput}
+                          onChange={(e) => setInstalipaAccountIdInput(e.target.value)}
+                          placeholder="e.g. INST-MERCHANT-01"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-mono text-xs focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">
+                          Instalipa Airtime API Endpoint URL
+                        </label>
+                        <input
+                          type="url"
+                          required
+                          value={instalipaApiUrlInput}
+                          onChange={(e) => setInstalipaApiUrlInput(e.target.value)}
+                          placeholder="https://api.instalipa.co.ke/api/v1/airtime/purchase"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-mono text-xs focus:outline-none focus:border-indigo-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-gray-100">
+                      <div className="flex flex-wrap items-center gap-4 text-xs">
+                        <label className="inline-flex items-center gap-2 font-bold text-gray-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={instalipaEnabledInput}
+                            onChange={(e) => setInstalipaEnabledInput(e.target.checked)}
+                            className="w-4 h-4 accent-[#0a9f35]"
+                          />
+                          <span>Enable Auto Airtime Dispatch via Instalipa</span>
+                        </label>
+
+                        <select
+                          value={instalipaEnvInput}
+                          onChange={(e) =>
+                            setInstalipaEnvInput(e.target.value === 'sandbox' ? 'sandbox' : 'production')
+                          }
+                          className="px-3 py-1.5 rounded-lg border border-gray-300 font-bold text-xs bg-white"
+                        >
+                          <option value="production">Production Mode</option>
+                          <option value="sandbox">Sandbox Mode</option>
+                        </select>
+                      </div>
+
+                      <button
+                        type="submit"
+                        disabled={instalipaSaving}
+                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gray-900 hover:bg-black text-white font-black text-xs cursor-pointer disabled:opacity-60"
+                      >
+                        <Save className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>{instalipaSaving ? 'Saving Credentials...' : 'Save Instalipa API Keys'}</span>
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
             </div>
           )}
 

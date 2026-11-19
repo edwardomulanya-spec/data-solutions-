@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { auth, handleFirestoreError, OperationType, cleanFirestoreData } from '../lib/firebase';
+import { auth, handleFirestoreError, isTransientNetworkFailure, OperationType, cleanFirestoreData } from '../lib/firebase';
 import {
   apiAddDoc,
   apiAdminCreateUser,
@@ -103,6 +103,7 @@ interface DataContextType {
   // Actions
   createOrder: (orderData: Omit<Order, 'id' | 'createdAt' | 'status'>) => Promise<string>;
   updateOrderStatus: (orderId: string, status: OrderStatus, mpesaRef?: string, failureMessage?: string) => Promise<void>;
+  promoteOrderId: (tempOrderId: string, canonicalOrderId: string, updates?: Partial<Order>) => void;
   saveBundle: (bundle: Partial<Bundle>) => Promise<void>;
   deleteBundle: (bundleId: string) => Promise<void>;
   clearAllBundles: (scope?: 'all' | 'main' | string) => Promise<void>;
@@ -669,6 +670,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const updateOrderStatus = async (orderId: string, status: OrderStatus, mpesaRef?: string, failureMessage?: string) => {
+    if (!orderId) return;
     try {
       await apiUpdateOrderStatus(orderId, status, mpesaRef, failureMessage);
       setOrders((prev) =>
@@ -679,8 +681,40 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         )
       );
     } catch (err) {
+      if (
+        isTransientNetworkFailure(err) &&
+        (status === 'cancelled' || status === 'failed' || status === 'insufficient_funds')
+      ) {
+        setOrders((prev) =>
+          prev.map((o) =>
+            o.id === orderId
+              ? { ...o, status, ...(failureMessage !== undefined ? { failureMessage } : {}) }
+              : o
+          )
+        );
+        console.warn(`Order status sync deferred due to transient network interruption (orders/${orderId}).`);
+        return;
+      }
       handleFirestoreError(err, OperationType.UPDATE, `orders/${orderId}`);
       throw err;
+    }
+  };
+
+  const promoteOrderId = (tempOrderId: string, canonicalOrderId: string, updates?: Partial<Order>) => {
+    if (!canonicalOrderId) return;
+    setOrders((prev) => {
+      const hasCanonicalAlready = prev.some((o) => o.id === canonicalOrderId);
+      if (hasCanonicalAlready) {
+        return prev
+          .filter((o) => o.id !== tempOrderId || o.id === canonicalOrderId)
+          .map((o) => (o.id === canonicalOrderId ? { ...o, ...(updates || {}) } : o));
+      }
+      return prev.map((o) =>
+        o.id === tempOrderId ? { ...o, ...(updates || {}), id: canonicalOrderId } : o
+      );
+    });
+    if (user) {
+      syncOrdersAndPrivateData().catch(() => {});
     }
   };
 
@@ -2616,6 +2650,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setSelectedNetwork,
         createOrder,
         updateOrderStatus,
+        promoteOrderId,
         saveBundle,
         deleteBundle,
         clearAllBundles,

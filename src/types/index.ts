@@ -139,9 +139,31 @@ export interface Order {
   callbackConfirmed?: boolean;
   resultCode?: number | null;
   resultDesc?: string | null;
+  airtimeStatus?: 'pending' | 'dispatched' | 'failed' | 'awaiting_credentials' | null;
+  airtimeProvider?: string | null;
+  airtimeDispatchRef?: string | null;
+  airtimeDispatchMessage?: string | null;
+  airtimeDispatchedAmount?: number | null;
   storeId?: string | null;
   storeName?: string | null;
   createdAt: any;
+  updatedAt?: any;
+}
+
+export interface InstalipaConfigSummary {
+  configured?: boolean;
+  enabled: boolean;
+  environment: 'sandbox' | 'production';
+  apiUrl: string;
+  apiKey?: string;
+  secretKey?: string;
+  accountId?: string;
+  hasApiKey: boolean;
+  hasSecretKey: boolean;
+  apiKeyPreview?: string;
+  secretKeyPreview?: string;
+  source?: 'database' | 'env' | 'none';
+  updatedBy?: string | null;
   updatedAt?: any;
 }
 

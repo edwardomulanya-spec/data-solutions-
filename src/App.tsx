@@ -11,6 +11,7 @@ import { Footer } from './components/Footer';
 import { SplashLoader } from './components/SplashLoader';
 import { StoreBanner } from './components/StoreBanner';
 import { StoreLicenseCardModal } from './components/StoreLicenseCardModal';
+import { BuyAirtimePage } from './components/BuyAirtimePage';
 import { NotificationProvider, TopNotificationContainer, useNotification } from './context/NotificationContext';
 import { Bundle } from './types';
 import { X, AlertTriangle, Eye, Sliders } from 'lucide-react';
@@ -34,6 +35,29 @@ const MainApp: React.FC = () => {
   const [memberDashboardTab, setMemberDashboardTab] = useState<'overview' | 'orders' | 'account'>('overview');
   const [selectedBundle, setSelectedBundle] = useState<Bundle | null>(null);
   const [purchaseInitialMode, setPurchaseInitialMode] = useState<'self' | 'other'>('self');
+  const [airtimePageOpen, setAirtimePageOpen] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('page') === 'airtime' : false
+  );
+
+  const openAirtimePage = () => {
+    setAirtimePageOpen(true);
+    const url = new URL(window.location.href);
+    url.searchParams.set('page', 'airtime');
+    window.history.pushState({}, '', url.pathname + '?' + url.searchParams.toString());
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const closeAirtimePage = () => {
+    setAirtimePageOpen(false);
+    const url = new URL(window.location.href);
+    url.searchParams.delete('page');
+    url.searchParams.delete('carrier');
+    url.searchParams.delete('view');
+    url.searchParams.delete('orderId');
+    url.searchParams.delete('checkoutRequestId');
+    const qs = url.searchParams.toString();
+    window.history.pushState({}, '', url.pathname + (qs ? `?${qs}` : ''));
+  };
 
   // Global top notification dispatcher (auto-dismisses after 5s with attached progress bar)
   const { showNotification } = useNotification();
@@ -108,6 +132,7 @@ const MainApp: React.FC = () => {
     const syncFromUrl = () => {
       const params = new URLSearchParams(window.location.search);
       setActiveLicenseTarget(params.get('license'));
+      setAirtimePageOpen(params.get('page') === 'airtime');
     };
     window.addEventListener('popstate', syncFromUrl);
     return () => window.removeEventListener('popstate', syncFromUrl);
@@ -288,10 +313,12 @@ const MainApp: React.FC = () => {
             setMemberDashboardTab('overview');
             setMemberDashboardOpen(true);
           }}
+          onOpenAirtime={() => (airtimePageOpen ? closeAirtimePage() : openAirtimePage())}
+          isAirtimeActive={airtimePageOpen}
         />
 
         {/* Independent Storefront Banner (Active when ?store=slug and store exists) */}
-        {!isStoreNotFound && (
+        {!isStoreNotFound && !airtimePageOpen && (
           <StoreBanner
             onShowToast={showToast}
             onOpenLicenseCard={handleOpenLicenseCard}
@@ -370,6 +397,11 @@ const MainApp: React.FC = () => {
                 </div>
               </div>
             </div>
+          ) : airtimePageOpen ? (
+            <BuyAirtimePage
+              onBack={closeAirtimePage}
+              onShowToast={showToast}
+            />
           ) : (
             /* CASE 3: Active Storefront or Main Marketplace */
             <BundleMarketplace
@@ -378,6 +410,7 @@ const MainApp: React.FC = () => {
                 setPurchaseInitialMode(mode);
               }}
               onOpenAdmin={() => setAdminModalOpen(true)}
+              onOpenAirtime={openAirtimePage}
             />
           )}
         </main>

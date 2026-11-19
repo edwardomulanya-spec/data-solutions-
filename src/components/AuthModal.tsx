@@ -118,7 +118,7 @@ const formatAuthError = (err: any): string => {
 
 export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'signin', onClose, onShowToast }) => {
   const { user, userProfile, signInWithGoogle, signInWithEmail, signUpWithEmail, resetPassword } = useAuth();
-  const { stores, createStore, activateStoreSubscription, setActiveStoreSlug, subscriptionPlans, checkIdentityAvailability, createOrder, updateOrderStatus } = useData();
+  const { stores, createStore, activateStoreSubscription, setActiveStoreSlug, subscriptionPlans, checkIdentityAvailability, createOrder, updateOrderStatus, promoteOrderId } = useData();
 
   // Active plans configured by admin (falling back to standard defaults if empty)
   const activePlans: SubscriptionPlanItem[] =
@@ -161,6 +161,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
   const [subOrderId, setSubOrderId] = useState<string | null>(null);
   const [subCheckoutRequestId, setSubCheckoutRequestId] = useState('');
   const [subLiveGateway, setSubLiveGateway] = useState(false);
+  const [paybillDisplayNumber, setPaybillDisplayNumber] = useState('1446558');
+
+  useEffect(() => {
+    let active = true;
+    fetch('/api/v1/mpesa/config')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data?.config?.paybillNumber) return;
+        setPaybillDisplayNumber(String(data.config.paybillNumber));
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
   const pendingSubProvisionRef = React.useRef<{
     ownerUid: string;
     createdUser: any;
@@ -253,9 +268,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       });
     }, 1000);
 
-    const completePaidProvisioning = async (confirmedReceipt: string) => {
+    const completePaidProvisioning = async (confirmedReceipt: string, resolvedOrderId?: string) => {
       if (settled) return;
       settled = true;
+      if (subOrderId && (resolvedOrderId || confirmedReceipt)) {
+        promoteOrderId(subOrderId, resolvedOrderId || confirmedReceipt, {
+          mpesaRef: confirmedReceipt,
+          status: 'completed',
+          callbackConfirmed: true,
+        });
+      }
       const ctx = pendingSubProvisionRef.current;
       if (!ctx) return;
 
@@ -419,11 +441,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           mpesaRef?: string;
           failureMessage?: string;
           callbackConfirmed?: boolean;
-        }>(subOrderId).catch(() => null);
+        }>(subOrderId, subCheckoutRequestId || undefined).catch(() => null);
         if (orderSnap?.exists && orderSnap.order && isMounted && !settled) {
           const st = orderSnap.order.status;
           if (st === 'completed' && orderSnap.order.mpesaRef) {
-            await completePaidProvisioning(orderSnap.order.mpesaRef);
+            await completePaidProvisioning(orderSnap.order.mpesaRef, orderSnap.order.id);
             return;
           } else if (st === 'insufficient_funds') {
             settled = true;
@@ -443,11 +465,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         }
 
         const authHdrs = await getBackendAuthHeaders();
-        const res = await fetch(`/api/v1/payments/status/${subOrderId}`, { headers: authHdrs });
+        const statusUrl = subCheckoutRequestId
+          ? `/api/v1/payments/status/${subOrderId}?checkoutRequestId=${encodeURIComponent(subCheckoutRequestId)}`
+          : `/api/v1/payments/status/${subOrderId}`;
+        const res = await fetch(statusUrl, { headers: authHdrs });
         if (res.ok && isMounted && !settled) {
           const data = await res.json().catch(() => ({}));
           if (data.status === 'completed' && data.callbackConfirmed && data.mpesaRef) {
-            await completePaidProvisioning(data.mpesaRef);
+            await completePaidProvisioning(data.mpesaRef, data.orderId);
             return;
           } else if (data.status === 'insufficient_funds') {
             settled = true;
@@ -475,14 +500,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
 
         if (subLiveGateway && subCheckoutRequestId && pollCount >= 12 && pollCount % 6 === 0) {
           const qRes = await fetch(
-            `/api/v1/payments/query-stk/${encodeURIComponent(subCheckoutRequestId)}?mode=till&orderId=${encodeURIComponent(subOrderId)}`,
+            `/api/v1/payments/query-stk/${encodeURIComponent(subCheckoutRequestId)}?mode=paybill&orderId=${encodeURIComponent(subOrderId)}`,
             { headers: authHdrs }
           );
           if (qRes.ok && isMounted && !settled) {
             const qData = await qRes.json().catch(() => ({}));
             if (qData.liveQuery) {
               if (qData.normalizedStatus === 'completed' && qData.callbackConfirmed && qData.mpesaRef) {
-                await completePaidProvisioning(qData.mpesaRef);
+                await completePaidProvisioning(qData.mpesaRef, qData.orderId);
               } else if (qData.normalizedStatus === 'insufficient_funds') {
                 settled = true;
                 await updateOrderStatus(subOrderId, 'insufficient_funds', undefined, qData.failureMessage).catch(() => {});
@@ -1142,7 +1167,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         return;
       }
 
-      // 2B. Paid Plan (price > 0): Create Backend Order & Request Live M-Pesa STK Push
+      // 2B. Paid Plan (price > 0): Create Backend Order & Request Live M-Pesa Paybill STK Push
+      const subAccountRef = 'Subscription';
       const orderId = await createOrder({
         customerType: 'registered',
         userId: ownerUid,
@@ -1150,8 +1176,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         purchaseType: 'self',
         recipientPhone: cleanSubPhone,
         payerPhone: cleanSubPhone,
-        paymentMethodType: 'till',
-        accountReference: null,
+        paymentMethodType: 'paybill',
+        accountReference: subAccountRef,
         bundleId: `sub-${planInfo.id}`,
         bundleName: `${planInfo.name} Store Subscription`,
         network: 'M-Pesa',
@@ -1174,9 +1200,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           recipientPhone: cleanSubPhone,
           bundleName: `${planInfo.name} Store Plan`,
           network: 'M-Pesa',
+          category: 'subscription',
           purchaseType: 'self',
-          paymentMethodType: 'till',
-          accountReference: null,
+          paymentMethodType: 'paybill',
+          accountReference: subAccountRef,
         }),
       });
       const stkData = await stkRes.json().catch(() => ({}));
@@ -2226,6 +2253,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                   </div>
                 ) : (
                   <div style={{ marginBottom: '15px' }}>
+                    <div
+                      style={{
+                        padding: '8px 10px',
+                        marginBottom: '10px',
+                        borderRadius: '6px',
+                        backgroundColor: '#f0f9ff',
+                        border: '1px solid #bae6fd',
+                        fontSize: '12px',
+                        color: '#075985',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <span>M-Pesa Paybill Payment</span>
+                      <strong style={{ fontFamily: 'monospace' }}>Paybill: {paybillDisplayNumber}</strong>
+                    </div>
                     <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: '#444', marginBottom: '4px' }}>
                       M-Pesa Number for Subscription Payment:
                     </label>
@@ -2241,8 +2285,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
 
                 {subPaymentStatus === 'waiting' && (
                   <div style={{ padding: '12px', background: '#ecfdf5', border: '1px solid #6ee7b7', borderRadius: '8px', textAlign: 'center', marginBottom: '12px', fontSize: '12px', color: '#065f46' }}>
-                    <div style={{ fontWeight: 'bold' }}>M-Pesa STK Push Sent to {maskPhoneNumber(subPhone)}</div>
-                    <div style={{ marginTop: '3px' }}>Till Number: <strong style={{ fontFamily: 'monospace' }}>4979027</strong> (No Account Number required)</div>
+                    <div style={{ fontWeight: 'bold' }}>M-Pesa Paybill STK Push Sent to {maskPhoneNumber(subPhone)}</div>
+                    <div style={{ marginTop: '3px' }}>Paybill Number: <strong style={{ fontFamily: 'monospace' }}>{paybillDisplayNumber}</strong> • Account: <strong style={{ fontFamily: 'monospace' }}>Subscription</strong></div>
                     <div style={{ marginTop: '3px' }}>Please enter your M-Pesa PIN on your phone to complete activation ({subTimer}s)</div>
                     <button
                       type="button"
