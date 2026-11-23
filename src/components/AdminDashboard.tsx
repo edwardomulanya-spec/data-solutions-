@@ -33,6 +33,9 @@ import {
   apiGetInstalipaConfig,
   apiSaveInstalipaConfig,
   apiDispatchAirtime,
+  apiAdminGetPayments,
+  apiAdminReconcilePayment,
+  apiAdminGetActivities,
 } from '../lib/backendApi';
 import {
   generatePaymentReceiptPdf,
@@ -609,18 +612,64 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     }
   }, [isOpen, isAdmin]);
 
+  const [adminPayments, setAdminPayments] = useState<Array<Record<string, any>>>([]);
+  const [adminCallbacks, setAdminCallbacks] = useState<Array<Record<string, any>>>([]);
+  const [loadingAdminPayments, setLoadingAdminPayments] = useState(false);
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState<string>('all');
+  const [paymentSearchInput, setPaymentSearchInput] = useState<string>('');
+  const [reconcilingPaymentId, setReconcilingPaymentId] = useState<string | null>(null);
+  const [reconcileCodeInputs, setReconcileCodeInputs] = useState<Record<string, string>>({});
+  const [adminActivities, setAdminActivities] = useState<Array<Record<string, any>>>([]);
+
+  const fetchAdminPaymentsLedger = async () => {
+    setLoadingAdminPayments(true);
+    try {
+      const res = await apiAdminGetPayments({
+        status: paymentStatusFilter !== 'all' ? paymentStatusFilter : undefined,
+        search: paymentSearchInput.trim() || undefined,
+      });
+      setAdminPayments(res.payments);
+      setAdminCallbacks(res.callbacks);
+    } catch (err) {
+      console.warn('Payment ledger load notice:', err);
+    } finally {
+      setLoadingAdminPayments(false);
+    }
+  };
+
+  const handleReconcileManualPayment = async (paymentId: string) => {
+    const code = (reconcileCodeInputs[paymentId] || '').trim().toUpperCase();
+    if (!code) {
+      onShowToast('Enter the confirmed M-Pesa receipt code before reconciling.');
+      return;
+    }
+    setReconcilingPaymentId(paymentId);
+    try {
+      const res = await apiAdminReconcilePayment(paymentId, { mpesaCode: code });
+      onShowToast(res.message);
+      setReconcileCodeInputs((prev) => ({ ...prev, [paymentId]: '' }));
+      await Promise.allSettled([fetchAdminPaymentsLedger(), refreshAdminData()]);
+    } catch (err: any) {
+      onShowToast(err?.message || 'Payment reconciliation failed.');
+    } finally {
+      setReconcilingPaymentId(null);
+    }
+  };
+
   useEffect(() => {
     if (isOpen && activeTab === 'mpesa') {
       fetchVercelMpesaConfig();
+      fetchAdminPaymentsLedger();
       if (isSuperAdminAccount) {
         fetchInstalipaConfig();
       }
     }
     if (isOpen && activeTab === 'analytics') {
       setLoadingHealth(true);
-      apiGetHealthDetails()
-        .then((res) => setHealthStatus(res))
-        .finally(() => setLoadingHealth(false));
+      Promise.allSettled([
+        apiGetHealthDetails().then((res) => setHealthStatus(res)),
+        apiAdminGetActivities().then((logs) => setAdminActivities(logs)),
+      ]).finally(() => setLoadingHealth(false));
     }
   }, [isOpen, activeTab, isSuperAdminAccount]);
 
@@ -5382,6 +5431,155 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   </form>
                 </div>
               )}
+
+              {/* SQLITE PAYMENT LEDGER & MANUAL RECONCILIATION */}
+              <div className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
+                <div className="p-5 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gray-50/60">
+                  <div>
+                    <h4 className="text-sm sm:text-base font-extrabold text-gray-900">
+                      SQLite Payment Transactions &amp; Callback Ledger ({adminPayments.length})
+                    </h4>
+                    <p className="text-xs text-gray-500">
+                      Authoritative payment records persisted in SQLite. Manual Paybill/Till references remain pending until Safaricom callback or verified reconciliation.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={paymentSearchInput}
+                      onChange={(e) => setPaymentSearchInput(e.target.value)}
+                      placeholder="Search code, order, phone..."
+                      className="px-3 py-1.5 rounded-xl border border-gray-300 text-xs bg-white"
+                    />
+                    <select
+                      value={paymentStatusFilter}
+                      onChange={(e) => setPaymentStatusFilter(e.target.value)}
+                      className="px-3 py-1.5 rounded-xl border border-gray-300 text-xs font-bold bg-white"
+                    >
+                      <option value="all">All Statuses</option>
+                      <option value="SUCCESSFUL">Successful</option>
+                      <option value="PENDING">Pending</option>
+                      <option value="FAILED">Failed</option>
+                      <option value="CANCELLED">Cancelled</option>
+                    </select>
+                    <button
+                      type="button"
+                      onClick={fetchAdminPaymentsLedger}
+                      disabled={loadingAdminPayments}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-gray-900 hover:bg-black text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingAdminPayments ? 'animate-spin' : ''}`} />
+                      <span>Filter / Refresh</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="bg-gray-50 border-b border-gray-200 text-gray-500 uppercase tracking-wider font-extrabold">
+                      <tr>
+                        <th className="py-2.5 px-3.5">Payment / Order</th>
+                        <th className="py-2.5 px-3.5">Method &amp; Ref</th>
+                        <th className="py-2.5 px-3.5">Phone</th>
+                        <th className="py-2.5 px-3.5">Amount</th>
+                        <th className="py-2.5 px-3.5">Status</th>
+                        <th className="py-2.5 px-3.5 text-right">Reconcile</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {adminPayments.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-6 text-center text-gray-400">
+                            No payment transactions recorded in SQLite yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        adminPayments.slice(0, 50).map((pay) => (
+                          <tr key={pay.id} className="hover:bg-gray-50/70">
+                            <td className="py-2.5 px-3.5 font-mono">
+                              <div className="font-bold text-gray-900">{pay.id}</div>
+                              <div className="text-[10px] text-gray-500">Order: {pay.orderId}</div>
+                            </td>
+                            <td className="py-2.5 px-3.5">
+                              <div className="font-bold text-gray-800 uppercase">{pay.paymentMethod || 'mpesa'}</div>
+                              <div className="text-[10px] font-mono text-gray-500">
+                                {pay.mpesaCode || pay.accountReference || pay.checkoutRequestId || '—'}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3.5 font-mono text-gray-700">
+                              {pay.payerPhone ? maskPhoneNumber(String(pay.payerPhone)) : '—'}
+                            </td>
+                            <td className="py-2.5 px-3.5 font-black text-gray-900 tabular-nums">
+                              KSh {Number(pay.amount || 0).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 px-3.5">
+                              <span
+                                className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
+                                  pay.status === 'SUCCESSFUL'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : pay.status === 'FAILED' || pay.status === 'CANCELLED'
+                                    ? 'bg-red-100 text-red-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {pay.status || 'PENDING'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3.5 text-right">
+                              {pay.status === 'PENDING' ? (
+                                <div className="inline-flex items-center gap-1.5">
+                                  <input
+                                    type="text"
+                                    value={reconcileCodeInputs[pay.id] || ''}
+                                    onChange={(e) =>
+                                      setReconcileCodeInputs((prev) => ({ ...prev, [pay.id]: e.target.value }))
+                                    }
+                                    placeholder="M-Pesa Code"
+                                    className="w-28 px-2 py-1 rounded border border-gray-300 font-mono text-[11px] uppercase"
+                                  />
+                                  <button
+                                    type="button"
+                                    disabled={reconcilingPaymentId === pay.id}
+                                    onClick={() => handleReconcileManualPayment(pay.id)}
+                                    className="px-2.5 py-1 rounded bg-[#0a9f35] hover:bg-[#087e2a] text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                                  >
+                                    {reconcilingPaymentId === pay.id ? '...' : 'Verify'}
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-[10px] font-mono text-gray-400">
+                                  {pay.mpesaCode || 'Settled'}
+                                </span>
+                              )}
+                            </td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {adminCallbacks.length > 0 && (
+                  <div className="p-4 border-t border-gray-100 bg-gray-50/50 space-y-2">
+                    <div className="text-[11px] font-extrabold uppercase text-gray-500">
+                      Recent Daraja Callback Logs ({adminCallbacks.length})
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px]">
+                      {adminCallbacks.slice(0, 6).map((cb) => (
+                        <div key={cb.id} className="bg-white border border-gray-200 rounded-lg p-2.5 flex items-center justify-between">
+                          <div>
+                            <div className="font-mono font-bold text-gray-900">{cb.mpesaRef || cb.checkoutRequestId || cb.id}</div>
+                            <div className="text-gray-500">{cb.resultDesc || cb.status}</div>
+                          </div>
+                          <span className="font-bold uppercase text-[10px] px-2 py-0.5 rounded bg-gray-100 text-gray-700">
+                            {cb.status}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -5701,14 +5899,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   <div className="flex items-center justify-between">
                     <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 text-[#0a9f35]" />
-                      <span>Backend Gateway & Firestore Health</span>
+                      <span>Backend Gateway &amp; SQLite Database Health</span>
                     </h4>
                     <span className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${
                       healthStatus?.databaseConnected
                         ? 'bg-emerald-100 text-emerald-800'
                         : 'bg-amber-100 text-amber-800'
                     }`}>
-                      {healthStatus ? (healthStatus.databaseConnected ? 'Database Connected' : 'Gateway Partial') : (loadingHealth ? 'Checking...' : 'Standby')}
+                      {healthStatus ? (healthStatus.databaseConnected ? 'SQLite Connected' : 'Gateway Partial') : (loadingHealth ? 'Checking...' : 'Standby')}
                     </span>
                   </div>
 
@@ -5732,22 +5930,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                 <div className="bg-white p-6 rounded-2xl border border-gray-200 space-y-3 shadow-xs">
                   <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
                     <RotateCcw className="w-4 h-4 text-emerald-600" />
-                    <span>Database Seeding & Recovery</span>
+                    <span>SQLite Seeding &amp; Recovery</span>
                   </h4>
                   <p className="text-xs text-gray-500">
-                    Ensure roles, site settings, promo codes, and starter telecom bundles exist in Firestore (skips bundle creation if offers already exist).
+                    Ensure roles, site settings, promo codes, and starter telecom bundles exist in SQLite (skips bundle creation if offers already exist).
                   </p>
                   <button
                     type="button"
                     onClick={async () => {
                       await seedDefaultData();
-                      onShowToast('Database synced with starter offers, roles, and settings!');
+                      onShowToast('SQLite database synced with starter offers, roles, and settings!');
                     }}
                     className="px-4 py-2 rounded-xl bg-gray-900 hover:bg-black text-white font-bold text-xs cursor-pointer"
                   >
                     Seed / Restore Telecom Bundles & Settings
                   </button>
                 </div>
+              </div>
+
+              {/* Recent Admin Activity Logs from SQLite */}
+              <div className="bg-white p-6 rounded-2xl border border-gray-200 space-y-3 shadow-xs">
+                <div className="flex items-center justify-between">
+                  <h4 className="font-bold text-gray-900 text-sm">
+                    Recent Admin Activity Logs (SQLite Audit Trail)
+                  </h4>
+                  <span className="text-[11px] font-bold text-gray-400">{adminActivities.length} events</span>
+                </div>
+                {adminActivities.length === 0 ? (
+                  <p className="text-xs text-gray-400">No administrative audit events logged yet.</p>
+                ) : (
+                  <div className="divide-y divide-gray-100 text-xs max-h-64 overflow-y-auto">
+                    {adminActivities.slice(0, 20).map((act, idx) => (
+                      <div key={act.id || idx} className="py-2 flex items-center justify-between gap-3">
+                        <div>
+                          <span className="font-bold text-gray-900">{act.action}</span>
+                          <span className="text-gray-500 ml-2">
+                            {act.targetType}{act.targetId ? ` (${act.targetId})` : ''}
+                          </span>
+                        </div>
+                        <div className="text-right font-mono text-[11px] text-gray-500">
+                          {act.actorEmail || act.actorUid || 'System'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}

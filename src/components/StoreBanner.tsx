@@ -35,6 +35,10 @@ import {
   Edit2,
   Check,
   QrCode,
+  Wallet,
+  RefreshCw,
+  ArrowUpRight,
+  ArrowDownCircle,
 } from 'lucide-react';
 import {
   Bundle,
@@ -48,6 +52,8 @@ import {
   StoreStaffRole,
   StoreStaffPermissions,
   AvailabilityType,
+  StoreWallet,
+  WalletTransaction,
 } from '../types';
 import { getStoreTheme, STORE_THEME_LIST } from '../lib/storeThemes';
 import {
@@ -62,7 +68,17 @@ import {
   StoreDetailsData,
 } from '../lib/pdfGenerator';
 import { maskPhoneNumber } from '../lib/maskUtils';
-import { apiGetOrder, getBackendAuthHeaders } from '../lib/backendApi';
+import {
+  apiGetOrder,
+  getBackendAuthHeaders,
+  apiGetMyWallet,
+  apiRequestWalletWithdrawal,
+} from '../lib/backendApi';
+import {
+  trackPendingStkCheckout,
+  resolvePendingStkCheckout,
+  apiReconcilePayment,
+} from '../lib/pendingReconciliation';
 
 interface StoreBannerProps {
   onShowToast: (msg: string) => void;
@@ -172,6 +188,10 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
   const [renewLiveGateway, setRenewLiveGateway] = useState(false);
   const [renewNotice, setRenewNotice] = useState<string | null>(null);
   const [paybillDisplayNumber, setPaybillDisplayNumber] = useState('1446558');
+  const [renewOffline, setRenewOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false
+  );
+  const [renewCheckingSafaricom, setRenewCheckingSafaricom] = useState(false);
 
   // Store QR Code Modal State
   const [qrModalOpen, setQrModalOpen] = useState(false);
@@ -181,10 +201,51 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
   const [generatingStoreQr, setGeneratingStoreQr] = useState(false);
   const [downloadingLicense, setDownloadingLicense] = useState(false);
 
+  // Store Owner Commission Wallet & Withdrawal State (min KSh 10)
+  const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [myWallet, setMyWallet] = useState<StoreWallet | null>(null);
+  const [walletTxs, setWalletTxs] = useState<WalletTransaction[]>([]);
+  const [loadingWallet, setLoadingWallet] = useState(false);
+  const [withdrawAmount, setWithdrawAmount] = useState('');
+  const [withdrawPhone, setWithdrawPhone] = useState('');
+  const [withdrawNote, setWithdrawNote] = useState('');
+  const [submittingWithdraw, setSubmittingWithdraw] = useState(false);
+  const [withdrawNotice, setWithdrawNotice] = useState<string | null>(null);
+
+  const loadMyWallet = async () => {
+    if (!user) return;
+    setLoadingWallet(true);
+    setWithdrawNotice(null);
+    try {
+      const data = await apiGetMyWallet();
+      setMyWallet(data.wallet);
+      setWalletTxs(Array.isArray(data.transactions) ? data.transactions : []);
+      if (!withdrawPhone) {
+        const defaultNum = data.wallet?.phone || currentStore?.contactPhone || userProfile?.phone || '';
+        if (defaultNum) setWithdrawPhone(defaultNum);
+      }
+    } catch (err: any) {
+      setWithdrawNotice(err?.message || 'Unable to load store wallet right now.');
+    } finally {
+      setLoadingWallet(false);
+    }
+  };
+
   useEffect(() => {
     setStoreQrDataUrl(null);
     setLicenseQrDataUrl(null);
   }, [currentStore?.id]);
+
+  useEffect(() => {
+    if (!user || !currentStore) return;
+    const lowerEmail = (userProfile?.email || user?.email || '').trim().toLowerCase();
+    const ownsStore =
+      user.uid === currentStore.ownerUid ||
+      (lowerEmail && lowerEmail === currentStore.ownerEmail?.toLowerCase());
+    if (ownsStore) {
+      loadMyWallet();
+    }
+  }, [user?.uid, currentStore?.id]);
 
   useEffect(() => {
     let active = true;
@@ -213,16 +274,42 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     const planDays = Number(matchedPlan?.durationDays ?? currentStore.subscription?.durationDays ?? 30);
     const planName = matchedPlan?.name || currentStore.subscription?.planName || 'Store Plan';
 
+    setRenewOffline(typeof navigator !== 'undefined' ? navigator.onLine === false : false);
+
     const timerInterval = setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
       setRenewTimer((prev) => {
         if (prev <= 1) {
           clearInterval(timerInterval);
           if (!settled && isMounted) {
-            settled = true;
-            updateOrderStatus(renewOrderId, 'cancelled', undefined, 'Store renewal STK timed out after 3 minutes').catch(() => {});
-            onShowToast('Renewal STK push timed out after 3 minutes. Please retry.');
-            setRenewStatus('input');
-            setRenewOrderId(null);
+            apiReconcilePayment({
+              orderId: renewOrderId,
+              checkoutRequestId: renewCheckoutId || undefined,
+              mode: 'paybill',
+              markDefinitiveFailure: true,
+            })
+              .then(async (rec) => {
+                if (!isMounted || settled) return;
+                if (rec.normalizedStatus === 'completed' && rec.callbackConfirmed && rec.mpesaRef) {
+                  await finalizeRenewal(rec.mpesaRef, rec.orderId);
+                  return;
+                }
+                settled = true;
+                resolvePendingStkCheckout(renewOrderId, renewCheckoutId);
+                updateOrderStatus(renewOrderId, 'cancelled', undefined, rec.failureMessage || 'Store renewal STK timed out after 3 minutes').catch(() => {});
+                onShowToast(rec.failureMessage || 'Renewal STK push timed out after 3 minutes. Please retry.');
+                setRenewStatus('input');
+                setRenewOrderId(null);
+              })
+              .catch(() => {
+                if (!isMounted || settled) return;
+                settled = true;
+                onShowToast('Could not reach Safaricom before timeout. Verify from orders once online.');
+                setRenewStatus('input');
+                setRenewOrderId(null);
+              });
           }
           return 0;
         }
@@ -233,6 +320,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     const finalizeRenewal = async (confirmedReceipt: string, resolvedOrderId?: string) => {
       if (settled) return;
       settled = true;
+      resolvePendingStkCheckout(renewOrderId, renewCheckoutId);
       if (renewOrderId && (resolvedOrderId || confirmedReceipt)) {
         promoteOrderId(renewOrderId, resolvedOrderId || confirmedReceipt, {
           mpesaRef: confirmedReceipt,
@@ -371,6 +459,33 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
       }
     };
 
+    const handleRenewOnline = () => {
+      if (!isMounted || settled) return;
+      setRenewOffline(false);
+      apiReconcilePayment({
+        orderId: renewOrderId,
+        checkoutRequestId: renewCheckoutId || undefined,
+        mode: 'paybill',
+      })
+        .then(async (rec) => {
+          if (!isMounted || settled) return;
+          if (rec.normalizedStatus === 'completed' && rec.callbackConfirmed && rec.mpesaRef) {
+            await finalizeRenewal(rec.mpesaRef, rec.orderId);
+          } else {
+            pollRenewalStatus();
+          }
+        })
+        .catch(() => {
+          pollRenewalStatus();
+        });
+    };
+    const handleRenewOffline = () => {
+      if (isMounted) setRenewOffline(true);
+    };
+
+    window.addEventListener('online', handleRenewOnline);
+    window.addEventListener('offline', handleRenewOffline);
+
     pollRenewalStatus();
     const pollInterval = setInterval(pollRenewalStatus, 2000);
 
@@ -378,6 +493,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
       isMounted = false;
       clearInterval(timerInterval);
       clearInterval(pollInterval);
+      window.removeEventListener('online', handleRenewOnline);
+      window.removeEventListener('offline', handleRenewOffline);
     };
   }, [renewModalOpen, renewStatus, renewOrderId, renewLiveGateway, renewCheckoutId, currentStore?.id]);
 
@@ -833,6 +950,16 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
       setRenewOrderId(orderId);
       setRenewCheckoutId(stkData.checkoutRequestId || '');
       setRenewLiveGateway(Boolean(stkData.liveGateway));
+      if (stkData.checkoutRequestId) {
+        trackPendingStkCheckout({
+          orderId,
+          checkoutRequestId: stkData.checkoutRequestId,
+          mode: 'paybill',
+          category: 'subscription',
+          label: `${planName} Renewal (${currentStore.name})`,
+          amount: planFee,
+        });
+      }
       setRenewTimer(180);
       setRenewStatus('waiting');
       onShowToast(stkData.customerMessage || `STK Push sent to ${maskPhoneNumber(cleanPhone)}.`);
@@ -1088,6 +1215,26 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
               >
                 <Users className="w-4 h-4" />
                 <span>Store Team ({storeStaff.length})</span>
+              </button>
+            )}
+
+            {/* Store Action: Commission Wallet & Withdraw (Minimum KSh 10) */}
+            {(isOwner || isStoreAdmin) && (
+              <button
+                type="button"
+                onClick={() => {
+                  setWalletModalOpen(true);
+                  loadMyWallet();
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-extrabold text-white transition-all shadow-md cursor-pointer"
+                title="View weekly commissions added by Main Admin and withdraw to M-Pesa (minimum KSh 10)"
+              >
+                <Wallet className="w-4 h-4" />
+                <span>
+                  {myWallet
+                    ? `Wallet: KSh ${Number(myWallet.availableBalance ?? myWallet.balance ?? 0).toLocaleString()}`
+                    : 'Wallet & Withdraw'}
+                </span>
               </button>
             )}
 
@@ -3069,26 +3216,307 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                   <div className="text-xs text-gray-600">
                     Paybill Number: <strong className="font-mono">{paybillDisplayNumber}</strong> (Waiting for M-Pesa callback confirmation)
                   </div>
-                  <p className="text-xs text-emerald-700 font-bold">
-                    Enter your M-Pesa PIN on your phone ({renewTimer}s remaining)
-                  </p>
+                  {renewOffline ? (
+                    <p className="text-xs text-amber-700 font-bold bg-amber-50 border border-amber-200 rounded-lg px-2 py-1">
+                      Internet offline — will automatically verify with Safaricom when reconnected.
+                    </p>
+                  ) : (
+                    <p className="text-xs text-emerald-700 font-bold">
+                      Enter your M-Pesa PIN on your phone ({renewTimer}s remaining)
+                    </p>
+                  )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (renewOrderId) {
-                      updateOrderStatus(renewOrderId, 'cancelled', undefined, 'Renewal STK cancelled by user').catch(() => {});
-                    }
-                    setRenewNotice('❌ Renewal payment has been cancelled by user.');
-                    setRenewStatus('input');
-                    setRenewOrderId(null);
-                  }}
-                  className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-bold text-gray-700 cursor-pointer"
-                >
-                  Cancel &amp; Change Number
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    disabled={renewCheckingSafaricom || !renewOrderId}
+                    onClick={async () => {
+                      if (!renewOrderId) return;
+                      setRenewCheckingSafaricom(true);
+                      try {
+                        const rec = await apiReconcilePayment({
+                          orderId: renewOrderId,
+                          checkoutRequestId: renewCheckoutId || undefined,
+                          mode: 'paybill',
+                        });
+                        if (rec.normalizedStatus === 'completed' && rec.callbackConfirmed && rec.mpesaRef) {
+                          onShowToast(`Payment confirmed by Safaricom (${rec.mpesaRef})!`);
+                        } else if (rec.normalizedStatus === 'insufficient_funds' || rec.normalizedStatus === 'cancelled' || rec.normalizedStatus === 'failed') {
+                          resolvePendingStkCheckout(renewOrderId, renewCheckoutId);
+                          setRenewNotice(rec.failureMessage || 'Payment was not completed on M-Pesa.');
+                          setRenewStatus('input');
+                          setRenewOrderId(null);
+                        } else {
+                          onShowToast('Safaricom still waiting for PIN confirmation.');
+                        }
+                      } catch (err: any) {
+                        onShowToast(err?.message || 'Unable to verify with Safaricom right now.');
+                      } finally {
+                        setRenewCheckingSafaricom(false);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-xl bg-[#0a9f35] hover:bg-emerald-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  >
+                    {renewCheckingSafaricom ? 'Checking Safaricom...' : 'I Have Paid — Verify'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (renewOrderId) {
+                        resolvePendingStkCheckout(renewOrderId, renewCheckoutId);
+                        updateOrderStatus(renewOrderId, 'cancelled', undefined, 'Renewal STK cancelled by user').catch(() => {});
+                      }
+                      setRenewNotice('❌ Renewal payment has been cancelled by user.');
+                      setRenewStatus('input');
+                      setRenewOrderId(null);
+                    }}
+                    className="px-4 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-bold text-gray-700 cursor-pointer"
+                  >
+                    Cancel &amp; Change Number
+                  </button>
+                </div>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* ================= STORE OWNER WALLET & M-PESA WITHDRAWAL MODAL ================= */}
+      {walletModalOpen && (isOwner || isStoreAdmin) && (
+        <div className="fixed inset-0 z-75 flex items-center justify-center p-4 bg-black/65 backdrop-blur-2xs animate-in fade-in">
+          <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-gray-100 space-y-5 text-gray-900">
+            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
+              <div className="flex items-center gap-3">
+                <div className="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#0a9f35]">
+                  <Wallet className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-lg font-black text-gray-900 tracking-tight">
+                    Store Owner Commission Wallet
+                  </h3>
+                  <p className="text-xs text-gray-500">
+                    Weekly commissions credited by Main Store Admin · Minimum withdrawal: <strong>KSh 10</strong>
+                  </p>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={loadMyWallet}
+                  disabled={loadingWallet}
+                  className="p-2 rounded-xl border border-gray-200 text-gray-600 hover:bg-gray-50 cursor-pointer"
+                  title="Refresh wallet balance"
+                >
+                  <RefreshCw className={`w-4 h-4 ${loadingWallet ? 'animate-spin text-[#0a9f35]' : ''}`} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWalletModalOpen(false)}
+                  className="p-1.5 text-gray-400 hover:text-black hover:bg-gray-100 rounded-full cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {withdrawNotice && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900">
+                {withdrawNotice}
+              </div>
+            )}
+
+            {/* Wallet Summary Cards */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
+                <div className="text-[11px] font-bold text-emerald-800">Available to Withdraw</div>
+                <div className="text-xl font-black text-[#0a9f35] mt-0.5">
+                  KSh {Number(myWallet?.availableBalance ?? myWallet?.balance ?? 0).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-gray-50 border border-gray-200">
+                <div className="text-[11px] font-bold text-gray-500">Total Credited</div>
+                <div className="text-xl font-black text-gray-900 mt-0.5">
+                  KSh {Number(myWallet?.totalCredited ?? 0).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
+                <div className="text-[11px] font-bold text-amber-800">Pending Payout</div>
+                <div className="text-xl font-black text-amber-700 mt-0.5">
+                  KSh {Number(myWallet?.pendingWithdrawal ?? 0).toLocaleString()}
+                </div>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-gray-50 border border-gray-200">
+                <div className="text-[11px] font-bold text-gray-500">Total Withdrawn</div>
+                <div className="text-xl font-black text-gray-900 mt-0.5">
+                  KSh {Number(myWallet?.totalWithdrawn ?? 0).toLocaleString()}
+                </div>
+              </div>
+            </div>
+
+            {/* M-Pesa Withdrawal Form */}
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                setWithdrawNotice(null);
+                const amt = Number(withdrawAmount);
+                const available = Number(myWallet?.availableBalance ?? myWallet?.balance ?? 0);
+                if (!Number.isFinite(amt) || amt < 10) {
+                  setWithdrawNotice('Minimum withdrawal amount is KSh 10.');
+                  return;
+                }
+                if (amt > available) {
+                  setWithdrawNotice(`Amount exceeds available wallet balance (KSh ${available.toLocaleString()}).`);
+                  return;
+                }
+                if (!withdrawPhone.trim()) {
+                  setWithdrawNotice('Enter a valid Safaricom M-Pesa phone number to receive the payout.');
+                  return;
+                }
+                setSubmittingWithdraw(true);
+                try {
+                  const res = await apiRequestWalletWithdrawal({
+                    amount: amt,
+                    phone: withdrawPhone.trim(),
+                    note: withdrawNote.trim() || undefined,
+                  });
+                  onShowToast(res.message || `Withdrawal request for KSh ${amt.toLocaleString()} submitted!`);
+                  setWithdrawAmount('');
+                  setWithdrawNote('');
+                  await loadMyWallet();
+                } catch (err: any) {
+                  setWithdrawNotice(err?.message || 'Withdrawal request could not be submitted.');
+                } finally {
+                  setSubmittingWithdraw(false);
+                }
+              }}
+              className="p-4 rounded-2xl bg-gray-50 border border-gray-200 space-y-3"
+            >
+              <div className="flex items-center justify-between">
+                <h4 className="text-xs font-black uppercase tracking-wider text-gray-700 flex items-center gap-1.5">
+                  <ArrowUpRight className="w-4 h-4 text-[#0a9f35]" />
+                  <span>Withdraw Commission to M-Pesa</span>
+                </h4>
+                <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
+                  Min: KSh 10
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                    Amount to Withdraw (KSh)
+                  </label>
+                  <input
+                    type="number"
+                    min={10}
+                    step="any"
+                    required
+                    value={withdrawAmount}
+                    onChange={(e) => setWithdrawAmount(e.target.value)}
+                    placeholder="Minimum 10"
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-sm font-black"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-700 mb-1">
+                    M-Pesa Receiving Phone Number
+                  </label>
+                  <input
+                    type="tel"
+                    required
+                    value={withdrawPhone}
+                    onChange={(e) => setWithdrawPhone(e.target.value)}
+                    placeholder="07... or 2547..."
+                    className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-sm font-mono font-bold"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <input
+                  type="text"
+                  value={withdrawNote}
+                  onChange={(e) => setWithdrawNote(e.target.value)}
+                  placeholder="Optional note (e.g. Week payout)"
+                  className="flex-1 px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={submittingWithdraw || Number(myWallet?.availableBalance ?? myWallet?.balance ?? 0) < 10}
+                  className="px-5 py-2.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  {submittingWithdraw ? 'Submitting Request...' : 'Request Withdrawal'}
+                </button>
+              </div>
+            </form>
+
+            {/* Wallet Ledger History */}
+            <div className="space-y-2">
+              <h4 className="text-xs font-black uppercase tracking-wider text-gray-600">
+                Wallet History (Weekly Commissions &amp; Withdrawals)
+              </h4>
+              {walletTxs.length === 0 ? (
+                <div className="p-6 rounded-2xl border border-dashed border-gray-200 text-center text-xs text-gray-500">
+                  No commission credits or withdrawal requests yet. When the Main Store Admin adds your weekly commission, it will appear here immediately.
+                </div>
+              ) : (
+                <div className="divide-y divide-gray-100 border border-gray-200 rounded-2xl overflow-hidden">
+                  {walletTxs.map((tx) => (
+                    <div key={tx.id} className="p-3 bg-white flex items-center justify-between gap-3 text-xs">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <div
+                          className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
+                            tx.type === 'commission_credit'
+                              ? 'bg-emerald-50 text-[#0a9f35]'
+                              : 'bg-sky-50 text-sky-600'
+                          }`}
+                        >
+                          {tx.type === 'commission_credit' ? (
+                            <ArrowDownCircle className="w-4 h-4" />
+                          ) : (
+                            <ArrowUpRight className="w-4 h-4" />
+                          )}
+                        </div>
+                        <div className="min-w-0">
+                          <div className="font-extrabold text-gray-900 truncate">
+                            {tx.type === 'commission_credit'
+                              ? `Weekly Commission${tx.weekLabel ? ` · ${tx.weekLabel}` : ''}`
+                              : `M-Pesa Withdrawal (${tx.phone || 'Phone'})`}
+                          </div>
+                          {tx.note && <div className="text-[11px] text-gray-500 truncate">{tx.note}</div>}
+                          {tx.mpesaReceipt && (
+                            <div className="text-[10px] font-mono text-emerald-700 font-bold">
+                              Receipt: {tx.mpesaReceipt}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div
+                          className={`font-black ${
+                            tx.type === 'commission_credit' ? 'text-[#0a9f35]' : 'text-gray-900'
+                          }`}
+                        >
+                          {tx.type === 'commission_credit' ? '+' : '-'}KSh {Number(tx.amount || 0).toLocaleString()}
+                        </div>
+                        <span
+                          className={`inline-block text-[10px] font-black uppercase px-2 py-0.5 rounded-full mt-0.5 ${
+                            tx.status === 'paid' || tx.status === 'completed'
+                              ? 'bg-emerald-100 text-emerald-800'
+                              : tx.status === 'pending'
+                              ? 'bg-amber-100 text-amber-800'
+                              : 'bg-red-100 text-red-700'
+                          }`}
+                        >
+                          {tx.status}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         </div>
       )}

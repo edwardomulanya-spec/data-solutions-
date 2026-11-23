@@ -11,7 +11,7 @@ async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
 
-  app.use('/api/v1', async (req, res) => {
+  app.use('/api', async (req, res) => {
     const rawUrl = req.originalUrl || req.url || '/api/v1/health';
     const [pathname, queryString] = rawUrl.split('?');
     try {

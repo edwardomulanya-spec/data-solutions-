@@ -18,6 +18,9 @@ import {
   Store as StoreIcon,
   X,
   Smartphone,
+  MessageCircle,
+  Users,
+  ExternalLink,
 } from 'lucide-react';
 import { BundleReviewsModal } from './BundleReviewsModal';
 import { getStoreTheme } from '../lib/storeThemes';
@@ -37,6 +40,7 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
   const {
     bundles,
     stores,
+    siteSettings,
     setActiveStoreSlug,
     getBundleRatingSummary,
     currentStore,
@@ -157,8 +161,93 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
     );
   }
 
+  const normalizedMainWaChannel = siteSettings?.whatsappChannelLink?.trim()
+    ? (siteSettings.whatsappChannelLink.trim().startsWith('http')
+        ? siteSettings.whatsappChannelLink.trim()
+        : `https://${siteSettings.whatsappChannelLink.trim()}`)
+    : '';
+  const cleanMainWaNumber = (siteSettings?.supportWhatsApp || '')
+    .replace(/[^0-9]/g, '')
+    .replace(/^0([71])/, '254$1');
+  const showMainIdentityBar =
+    !currentStore &&
+    Boolean(
+      siteSettings?.storeLogoUrl ||
+      normalizedMainWaChannel ||
+      cleanMainWaNumber ||
+      (siteSettings?.showAnnouncement && siteSettings?.announcement)
+    );
+
   return (
     <section id="bundles-section" className="scroll-mt-16 mb-8 mt-4">
+      {/* Main Store Identity, Badge/Logo & WhatsApp Channel Card */}
+      {showMainIdentityBar && (
+        <div className="mb-4 bg-gradient-to-r from-emerald-50/90 via-white to-teal-50/80 rounded-2xl border border-emerald-200/80 p-3.5 sm:p-4 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            {siteSettings.storeLogoUrl ? (
+              <img
+                src={siteSettings.storeLogoUrl}
+                alt={siteSettings.title || 'Main Store Logo'}
+                className="w-12 h-12 rounded-xl object-cover border border-emerald-200 bg-white shadow-xs shrink-0"
+              />
+            ) : (
+              <div className="w-12 h-12 rounded-xl bg-[#0a9f35] text-white flex items-center justify-center font-black text-lg shadow-xs shrink-0">
+                {(siteSettings.title || 'B').trim().charAt(0).toUpperCase() || 'B'}
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm sm:text-base font-black text-gray-900 truncate">
+                  {siteSettings.title || 'Bingwa Data Solutions'}
+                </h2>
+                {siteSettings.badge && (
+                  <span className="text-[10px] font-black uppercase tracking-wide px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    {siteSettings.badge}
+                  </span>
+                )}
+              </div>
+              {siteSettings.showAnnouncement && siteSettings.announcement ? (
+                <p className="text-xs font-semibold text-emerald-800 mt-0.5 line-clamp-2">
+                  {siteSettings.announcement}
+                </p>
+              ) : (
+                <p className="text-[11px] text-gray-600 mt-0.5 line-clamp-1">
+                  {siteSettings.subtitle || 'Instant M-Pesa data bundles, minutes, SMS & airtime'}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {(normalizedMainWaChannel || cleanMainWaNumber) && (
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {normalizedMainWaChannel && (
+                <a
+                  href={normalizedMainWaChannel}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#075e54] hover:bg-[#128C7E] text-white text-xs font-black shadow-xs transition-colors"
+                >
+                  <Users className="w-3.5 h-3.5" />
+                  <span>Join Our WhatsApp Channel / Group</span>
+                  <ExternalLink className="w-3 h-3 opacity-80" />
+                </a>
+              )}
+              {cleanMainWaNumber && (
+                <a
+                  href={`https://wa.me/${cleanMainWaNumber}?text=${encodeURIComponent(`Hello ${siteSettings.title || 'Bingwa Data Solutions'}, I would like assistance.`)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#25D366] hover:bg-[#1ebe5b] text-white text-xs font-black shadow-xs transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5 fill-white" />
+                  <span>Chat on WhatsApp</span>
+                </a>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Organized 7 Offer Categories Filter Toolbar & Search */}
       {baseStoreBundles.length > 0 && (
         <div className="mb-5 bg-white rounded-2xl border border-gray-200 shadow-2xs p-2 sm:p-2.5">

@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Bundle, OrderStatus } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { apiGetOrder, getBackendAuthHeaders } from '../lib/backendApi';
+import { apiCreateManualPayment, apiGetOrder, getBackendAuthHeaders } from '../lib/backendApi';
 import {
   X,
   Smartphone,
@@ -82,8 +82,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   );
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Order stages: input, stk_waiting (3 minutes countdown), insufficient_funds, cancelled, completed, timeout
-  const [orderStage, setOrderStage] = useState<'input' | 'stk_waiting' | 'insufficient_funds' | 'cancelled' | 'completed' | 'timeout'>('input');
+  // Order stages: input, stk_waiting (3 minutes countdown), manual_pending, insufficient_funds, cancelled, completed, timeout
+  const [orderStage, setOrderStage] = useState<
+    'input' | 'stk_waiting' | 'manual_pending' | 'insufficient_funds' | 'cancelled' | 'completed' | 'timeout'
+  >('input');
   const [createdOrderId, setCreatedOrderId] = useState<string | null>(null);
   const [mpesaReceiptNo, setMpesaReceiptNo] = useState<string>('');
   const [failureDetail, setFailureDetail] = useState<string>('');
@@ -93,6 +95,15 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const [activeAccountReference, setActiveAccountReference] = useState<string>('');
   const [tillDisplayNumber, setTillDisplayNumber] = useState<string>('4979027');
   const [paybillDisplayNumber, setPaybillDisplayNumber] = useState<string>('1446558');
+  const [manualPaymentInfo, setManualPaymentInfo] = useState<{
+    paymentId: string;
+    paymentMethod: string;
+    paybillNumber: string | null;
+    tillNumber: string | null;
+    accountReference: string | null;
+    exactAmount: number;
+    instructions: string[];
+  } | null>(null);
 
   // 3 Minutes (180 seconds) countdown timer
   const TOTAL_WAIT_SECONDS = 180;
@@ -178,9 +189,9 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     return () => clearInterval(interval);
   }, [orderStage, createdOrderId]);
 
-  // Real-time Payment Status Polling (Callback-Authoritative: Backend/Firestore -> Frontend)
+  // Real-time Payment Status Polling (Callback-Authoritative: Backend/SQLite -> Frontend)
   useEffect(() => {
-    if (orderStage !== 'stk_waiting' || !createdOrderId) return;
+    if ((orderStage !== 'stk_waiting' && orderStage !== 'manual_pending') || !createdOrderId) return;
 
     let isMounted = true;
     let pollCount = 0;
@@ -507,6 +518,78 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     }
   };
 
+  const handleManualPaybill = async () => {
+    if (!bundle) return;
+    const availability = checkProductAvailability(bundle);
+    if (!availability.isAvailable) {
+      onShowToast(availability.reason || 'This product is no longer available.');
+      return;
+    }
+
+    let targetRecipient = '';
+    let targetPayer = '';
+    if (purchaseType === 'self') {
+      targetRecipient = cleanKenyanPhone(selfPhone);
+      targetPayer = targetRecipient;
+      if (!isSafaricomPhone(targetRecipient)) {
+        onShowToast('Enter a valid Safaricom number first (e.g. 0712345678).');
+        return;
+      }
+    } else {
+      targetRecipient = cleanKenyanPhone(recipientPhone);
+      targetPayer = cleanKenyanPhone(payerPhone);
+      if (!isValidKenyanPhone(targetRecipient) || !isSafaricomPhone(targetPayer)) {
+        onShowToast('Enter valid recipient and Safaricom payment phone numbers first.');
+        return;
+      }
+    }
+
+    setIsSubmitting(true);
+    try {
+      let ordId = createdOrderId;
+      const mode: 'till' | 'paybill' = purchaseType === 'other' ? 'paybill' : 'till';
+      const accRef = mode === 'paybill' ? targetRecipient : null;
+      if (!ordId) {
+        ordId = await createOrder({
+          customerType: user ? 'registered' : 'guest',
+          userId: user?.uid || null,
+          userEmail: user?.email || null,
+          purchaseType,
+          recipientPhone: targetRecipient,
+          payerPhone: targetPayer,
+          paymentMethodType: mode,
+          accountReference: accRef,
+          bundleId: bundle.id,
+          bundleName: bundle.name,
+          network: bundle.networkName || bundle.offerCategory || 'offer',
+          category: bundle.category,
+          amount: finalPrice,
+          referralCode: null,
+          discountAmount: 0,
+          storeId: bundle.storeId || currentStore?.id || null,
+          storeName: bundle.storeId ? (currentStore?.name || null) : null,
+        });
+        setCreatedOrderId(ordId);
+      }
+      setActivePayerPhone(targetPayer);
+      setActivePaymentMethodType(mode);
+
+      const manualRes = await apiCreateManualPayment({
+        orderId: ordId,
+        paymentMethod: mode,
+        payerPhone: targetPayer,
+      });
+      setManualPaymentInfo(manualRes);
+      setActiveAccountReference(manualRes.accountReference || accRef || '');
+      setOrderStage('manual_pending');
+      onShowToast('Manual payment instructions generated. Order remains pending until Safaricom verification.');
+    } catch (err: any) {
+      onShowToast(err?.message || 'Unable to generate manual payment reference.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
   const copyToClipboard = (text: string) => {
     navigator.clipboard.writeText(text);
     onShowToast('Copied to clipboard!');
@@ -803,7 +886,106 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
               ? 'Pay for Self is Safaricom Only'
               : isSubmitting ? 'Requesting STK Push...' : 'Request STK Push'}
           </button>
+
+          <button
+            type="button"
+            onClick={handleManualPaybill}
+            disabled={
+              isSubmitting ||
+              (purchaseType === 'self' && !bundleSupportsSelfSafaricom) ||
+              (!!bundle && !checkProductAvailability(bundle).isAvailable)
+            }
+            className="w-full py-2 px-3 rounded-[6px] border border-gray-300 bg-gray-50 hover:bg-gray-100 text-gray-700 font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
+          >
+            Or Pay Manually via M-Pesa {purchaseType === 'other' ? 'Paybill' : 'Till'}
+          </button>
             </form>
+          </div>
+        )}
+
+        {/* STAGE 1B: MANUAL PAYBILL / TILL PENDING VERIFICATION */}
+        {orderStage === 'manual_pending' && manualPaymentInfo && (
+          <div className="space-y-3.5 py-1 animate-in zoom-in-95">
+            <div className="text-center">
+              <div className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 mb-1.5">
+                <Clock className="w-3.5 h-3.5" />
+                <span>Pending Payment Verification</span>
+              </div>
+              <h4 className="text-base font-bold text-gray-900">Manual M-Pesa Payment Instructions</h4>
+              <p className="text-[11px] text-gray-500 mt-0.5">
+                Order <span className="font-mono font-bold text-gray-800">{createdOrderId}</span> awaits confirmed M-Pesa settlement.
+              </p>
+            </div>
+
+            <div className="bg-gray-50 border border-gray-200 rounded-[8px] p-3 text-xs space-y-2">
+              {manualPaymentInfo.paybillNumber && (
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-600 font-medium">Paybill Business No:</span>
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(manualPaymentInfo.paybillNumber!)}
+                    className="font-mono font-bold text-gray-900 bg-white border border-gray-200 px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>{manualPaymentInfo.paybillNumber}</span>
+                    <Copy className="w-3 h-3 text-gray-400" />
+                  </button>
+                </div>
+              )}
+              {manualPaymentInfo.tillNumber && (
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-600 font-medium">Buy Goods Till No:</span>
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(manualPaymentInfo.tillNumber!)}
+                    className="font-mono font-bold text-gray-900 bg-white border border-gray-200 px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>{manualPaymentInfo.tillNumber}</span>
+                    <Copy className="w-3 h-3 text-gray-400" />
+                  </button>
+                </div>
+              )}
+              {manualPaymentInfo.accountReference && (
+                <div className="flex items-center justify-between">
+                  <span className="text-gray-600 font-medium">Account / Reference:</span>
+                  <button
+                    type="button"
+                    onClick={() => copyToClipboard(manualPaymentInfo.accountReference!)}
+                    className="font-mono font-bold text-sky-800 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>{manualPaymentInfo.accountReference}</span>
+                    <Copy className="w-3 h-3 text-sky-600" />
+                  </button>
+                </div>
+              )}
+              <div className="flex items-center justify-between pt-1 border-t border-gray-200">
+                <span className="text-gray-600 font-medium">Exact Amount:</span>
+                <span className="font-black text-[#4CAF50]">KES {manualPaymentInfo.exactAmount.toLocaleString()}</span>
+              </div>
+            </div>
+
+            <ol className="text-[11px] text-gray-700 space-y-1 bg-emerald-50/70 border border-emerald-200 rounded-[8px] p-3 list-decimal list-inside">
+              {manualPaymentInfo.instructions.map((step, idx) => (
+                <li key={idx}>{step}</li>
+              ))}
+            </ol>
+
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={handleRetrySTK}
+                disabled={isSubmitting}
+                className="w-full py-2.5 px-3 rounded-[6px] bg-[#4CAF50] hover:bg-[#43a047] text-white font-bold text-xs cursor-pointer"
+              >
+                Send Instant M-Pesa STK Push Instead
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-full py-2 px-3 rounded-[6px] bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold text-xs cursor-pointer"
+              >
+                Keep Order Pending &amp; Close
+              </button>
+            </div>
           </div>
         )}
 

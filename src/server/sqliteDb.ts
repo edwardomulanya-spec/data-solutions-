@@ -1,0 +1,977 @@
+import Database from 'better-sqlite3';
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+
+let dbInstance: Database.Database | null = null;
+let schemaInitialized = false;
+
+export function getSqliteDbPath(): string {
+  const configured = (process.env.SQLITE_DB_PATH || '').trim();
+  if (configured) {
+    return path.isAbsolute(configured) ? configured : path.resolve(process.cwd(), configured);
+  }
+  return path.resolve(process.cwd(), 'data', 'vidziko.db');
+}
+
+export function getSqliteDb(): Database.Database {
+  if (dbInstance && schemaInitialized) {
+    return dbInstance;
+  }
+
+  const dbPath = getSqliteDbPath();
+  const dir = path.dirname(dbPath);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+
+  const db = new Database(dbPath);
+  db.pragma('journal_mode = WAL');
+  db.pragma('synchronous = NORMAL');
+  db.pragma('busy_timeout = 10000');
+  db.pragma('cache_size = -64000');
+  db.pragma('temp_store = MEMORY');
+  db.pragma('mmap_size = 268435456');
+  db.pragma('foreign_keys = ON');
+
+  initializeSchema(db);
+  runInitialMigrationsAndSeed(db);
+
+  dbInstance = db;
+  schemaInitialized = true;
+  return db;
+}
+
+export function isSqliteConnected(): boolean {
+  try {
+    const db = getSqliteDb();
+    const row = db.prepare('SELECT 1 AS ok').get() as { ok?: number } | undefined;
+    return row?.ok === 1;
+  } catch {
+    return false;
+  }
+}
+
+export function closeSqliteDb(): void {
+  if (dbInstance) {
+    try {
+      dbInstance.close();
+    } catch {
+      // Ignore close error
+    }
+    dbInstance = null;
+    schemaInitialized = false;
+  }
+}
+
+function initializeSchema(db: Database.Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS schema_migrations (
+      key TEXT PRIMARY KEY,
+      applied_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS users (
+      uid TEXT PRIMARY KEY,
+      internal_id TEXT UNIQUE NOT NULL,
+      email TEXT NOT NULL,
+      auth_email TEXT,
+      display_name TEXT NOT NULL,
+      phone TEXT,
+      photo_url TEXT,
+      auth_provider TEXT NOT NULL DEFAULT 'password',
+      status TEXT NOT NULL DEFAULT 'approved',
+      role TEXT NOT NULL DEFAULT 'user',
+      account_intent TEXT NOT NULL DEFAULT 'customer',
+      referral_code TEXT,
+      store_id TEXT,
+      store_slug TEXT,
+      store_number TEXT,
+      email_verified INTEGER NOT NULL DEFAULT 0,
+      last_login_at TEXT,
+      approved_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_users_email ON users(email);
+    CREATE INDEX IF NOT EXISTS idx_users_phone ON users(phone);
+    CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+    CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
+    CREATE INDEX IF NOT EXISTS idx_users_store_id ON users(store_id);
+
+    CREATE TABLE IF NOT EXISTS admins (
+      uid TEXT PRIMARY KEY,
+      email TEXT,
+      role TEXT NOT NULL DEFAULT 'admin',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS deleted_accounts (
+      uid TEXT PRIMARY KEY,
+      deleted_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS stores (
+      id TEXT PRIMARY KEY,
+      slug TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      store_number TEXT,
+      owner_uid TEXT NOT NULL,
+      owner_email TEXT NOT NULL,
+      contact_email TEXT,
+      contact_phone TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      verified INTEGER NOT NULL DEFAULT 0,
+      total_sales REAL NOT NULL DEFAULT 0,
+      today_sales REAL NOT NULL DEFAULT 0,
+      orders_count INTEGER NOT NULL DEFAULT 0,
+      subscription_plan TEXT,
+      subscription_status TEXT DEFAULT 'pending_payment',
+      subscription_duration_days INTEGER DEFAULT 30,
+      subscription_activated_at TEXT,
+      subscription_expires_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_stores_owner_uid ON stores(owner_uid);
+    CREATE INDEX IF NOT EXISTS idx_stores_owner_email ON stores(owner_email);
+    CREATE INDEX IF NOT EXISTS idx_stores_slug ON stores(slug);
+    CREATE INDEX IF NOT EXISTS idx_stores_active ON stores(active);
+
+    CREATE TABLE IF NOT EXISTS offers (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT,
+      network TEXT NOT NULL DEFAULT 'saf',
+      network_name TEXT NOT NULL DEFAULT 'Safaricom',
+      category TEXT NOT NULL DEFAULT 'data',
+      offer_category TEXT DEFAULT 'bingwa',
+      data_quantity TEXT,
+      validity TEXT NOT NULL,
+      price REAL NOT NULL,
+      original_price REAL,
+      image_url TEXT,
+      tag TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      featured INTEGER NOT NULL DEFAULT 0,
+      sort_order INTEGER NOT NULL DEFAULT 99,
+      store_id TEXT,
+      store_owner_uid TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_offers_store_id ON offers(store_id);
+    CREATE INDEX IF NOT EXISTS idx_offers_network ON offers(network);
+    CREATE INDEX IF NOT EXISTS idx_offers_category ON offers(category);
+    CREATE INDEX IF NOT EXISTS idx_offers_active ON offers(active);
+    CREATE INDEX IF NOT EXISTS idx_offers_store_active ON offers(store_id, active);
+
+    CREATE TABLE IF NOT EXISTS orders (
+      id TEXT PRIMARY KEY,
+      customer_type TEXT NOT NULL DEFAULT 'guest',
+      user_id TEXT,
+      user_email TEXT,
+      offer_id TEXT,
+      bundle_name TEXT NOT NULL,
+      network TEXT NOT NULL,
+      category TEXT NOT NULL,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      unit_price REAL NOT NULL DEFAULT 0,
+      amount REAL NOT NULL,
+      discount_amount REAL NOT NULL DEFAULT 0,
+      referral_code TEXT,
+      purchase_type TEXT NOT NULL DEFAULT 'self',
+      recipient_phone TEXT NOT NULL,
+      payer_phone TEXT NOT NULL,
+      payment_method_type TEXT DEFAULT 'till',
+      shortcode_used TEXT,
+      account_reference TEXT,
+      checkout_request_id TEXT,
+      mpesa_ref TEXT,
+      callback_confirmed INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending',
+      payment_status TEXT NOT NULL DEFAULT 'PENDING_PAYMENT',
+      fulfilment_status TEXT NOT NULL DEFAULT 'PENDING',
+      store_id TEXT,
+      store_name TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_orders_user_id ON orders(user_id);
+    CREATE INDEX IF NOT EXISTS idx_orders_store_id ON orders(store_id);
+    CREATE INDEX IF NOT EXISTS idx_orders_status ON orders(status);
+    CREATE INDEX IF NOT EXISTS idx_orders_checkout_id ON orders(checkout_request_id);
+    CREATE INDEX IF NOT EXISTS idx_orders_created_at ON orders(created_at);
+    CREATE INDEX IF NOT EXISTS idx_orders_store_created ON orders(store_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_orders_user_created ON orders(user_id, created_at);
+
+    CREATE TABLE IF NOT EXISTS payments (
+      id TEXT PRIMARY KEY,
+      order_id TEXT,
+      user_id TEXT,
+      payment_method TEXT NOT NULL,
+      amount REAL NOT NULL,
+      mpesa_code TEXT,
+      checkout_request_id TEXT UNIQUE,
+      merchant_request_id TEXT,
+      receipt_number TEXT,
+      payer_phone TEXT,
+      paybill_or_till TEXT,
+      account_reference TEXT,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      callback_response TEXT,
+      transaction_date TEXT,
+      verified_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_payments_order_id ON payments(order_id);
+    CREATE INDEX IF NOT EXISTS idx_payments_user_id ON payments(user_id);
+    CREATE INDEX IF NOT EXISTS idx_payments_mpesa_code ON payments(mpesa_code);
+    CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status);
+
+    CREATE TABLE IF NOT EXISTS payment_callbacks (
+      checkout_request_id TEXT PRIMARY KEY,
+      merchant_request_id TEXT,
+      order_id TEXT,
+      original_order_id TEXT,
+      status TEXT NOT NULL DEFAULT 'pending',
+      callback_confirmed INTEGER NOT NULL DEFAULT 0,
+      result_code INTEGER,
+      result_desc TEXT,
+      mpesa_ref TEXT,
+      paid_amount REAL,
+      callback_phone TEXT,
+      transaction_date TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_callbacks_order_id ON payment_callbacks(order_id);
+
+    CREATE TABLE IF NOT EXISTS order_status_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      order_id TEXT NOT NULL,
+      previous_status TEXT,
+      new_status TEXT NOT NULL,
+      payment_status TEXT,
+      fulfilment_status TEXT,
+      note TEXT,
+      actor_uid TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_order_history_order_id ON order_status_history(order_id);
+
+    CREATE TABLE IF NOT EXISTS referral_codes (
+      id TEXT PRIMARY KEY,
+      code TEXT UNIQUE NOT NULL,
+      assigned_user_id TEXT,
+      discount_amount REAL NOT NULL DEFAULT 0,
+      discount_percent REAL NOT NULL DEFAULT 0,
+      commission_percent REAL NOT NULL DEFAULT 0,
+      usage_count INTEGER NOT NULL DEFAULT 0,
+      total_earnings REAL NOT NULL DEFAULT 0,
+      active INTEGER NOT NULL DEFAULT 1,
+      expires_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_referrals_code ON referral_codes(code);
+
+    CREATE TABLE IF NOT EXISTS reviews (
+      id TEXT PRIMARY KEY,
+      bundle_id TEXT NOT NULL,
+      user_id TEXT,
+      rating INTEGER NOT NULL,
+      hidden INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_reviews_bundle_id ON reviews(bundle_id);
+
+    CREATE TABLE IF NOT EXISTS subscription_plans (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      price REAL NOT NULL,
+      duration_days INTEGER NOT NULL DEFAULT 30,
+      active INTEGER NOT NULL DEFAULT 1,
+      sort_order INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS roles (
+      id TEXT PRIMARY KEY,
+      role_id TEXT UNIQUE NOT NULL,
+      name TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS site_settings (
+      id TEXT PRIMARY KEY,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS account_lookups (
+      id TEXT PRIMARY KEY,
+      type TEXT NOT NULL,
+      uid TEXT NOT NULL,
+      auth_email TEXT,
+      active INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_lookups_uid ON account_lookups(uid);
+
+    CREATE TABLE IF NOT EXISTS account_change_requests (
+      id TEXT PRIMARY KEY,
+      uid TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_change_req_uid ON account_change_requests(uid);
+
+    CREATE TABLE IF NOT EXISTS api_keys (
+      id TEXT PRIMARY KEY,
+      updated_by TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS admin_activity_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      actor_uid TEXT,
+      actor_email TEXT,
+      action TEXT NOT NULL,
+      target_type TEXT,
+      target_id TEXT,
+      details_json TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_admin_logs_created ON admin_activity_logs(created_at);
+
+    CREATE TABLE IF NOT EXISTS notifications (
+      id TEXT PRIMARY KEY,
+      user_id TEXT,
+      title TEXT NOT NULL,
+      message TEXT NOT NULL,
+      type TEXT NOT NULL DEFAULT 'info',
+      is_read INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_notifications_user_id ON notifications(user_id);
+
+    CREATE TABLE IF NOT EXISTS voucher_codes (
+      id TEXT PRIMARY KEY,
+      code TEXT UNIQUE NOT NULL,
+      discount_amount REAL NOT NULL DEFAULT 0,
+      active INTEGER NOT NULL DEFAULT 1,
+      expires_at TEXT,
+      created_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS store_wallets (
+      uid TEXT PRIMARY KEY,
+      store_id TEXT,
+      store_name TEXT,
+      store_slug TEXT,
+      owner_email TEXT,
+      owner_name TEXT,
+      phone TEXT,
+      balance REAL NOT NULL DEFAULT 0,
+      total_credited REAL NOT NULL DEFAULT 0,
+      total_withdrawn REAL NOT NULL DEFAULT 0,
+      pending_withdrawal REAL NOT NULL DEFAULT 0,
+      available_balance REAL NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_store_wallets_store_id ON store_wallets(store_id);
+
+    CREATE TABLE IF NOT EXISTS wallet_transactions (
+      id TEXT PRIMARY KEY,
+      uid TEXT NOT NULL,
+      store_id TEXT,
+      type TEXT NOT NULL DEFAULT 'commission_credit',
+      amount REAL NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      phone TEXT,
+      mpesa_receipt TEXT,
+      week_label TEXT,
+      note TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_wallet_tx_uid ON wallet_transactions(uid);
+    CREATE INDEX IF NOT EXISTS idx_wallet_tx_status ON wallet_transactions(status);
+
+    CREATE TABLE IF NOT EXISTS store_subscriptions (
+      id TEXT PRIMARY KEY,
+      store_id TEXT NOT NULL,
+      store_name TEXT,
+      store_slug TEXT,
+      owner_uid TEXT NOT NULL,
+      owner_email TEXT,
+      plan_id TEXT NOT NULL,
+      plan_name TEXT NOT NULL,
+      amount REAL NOT NULL DEFAULT 0,
+      duration_days INTEGER NOT NULL DEFAULT 30,
+      status TEXT NOT NULL DEFAULT 'active',
+      mpesa_receipt TEXT,
+      order_id TEXT,
+      activated_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_store_subs_store ON store_subscriptions(store_id, status, expires_at);
+    CREATE INDEX IF NOT EXISTS idx_store_subs_owner ON store_subscriptions(owner_uid, created_at);
+
+    CREATE TABLE IF NOT EXISTS kv_docs (
+      collection_name TEXT NOT NULL,
+      doc_id TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      data_json TEXT NOT NULL,
+      PRIMARY KEY (collection_name, doc_id)
+    );
+  `);
+
+  // Safe forward-compatible column migrations for existing databases
+  const storeCols = new Set(
+    (db.prepare('PRAGMA table_info(stores)').all() as Array<{ name: string }>).map((c) => c.name)
+  );
+  const alterStoreCols: Array<[string, string]> = [
+    ['subscription_plan', 'TEXT'],
+    ['subscription_status', "TEXT DEFAULT 'pending_payment'"],
+    ['subscription_duration_days', 'INTEGER DEFAULT 30'],
+    ['subscription_activated_at', 'TEXT'],
+    ['subscription_expires_at', 'TEXT'],
+  ];
+  for (const [colName, colDef] of alterStoreCols) {
+    if (!storeCols.has(colName)) {
+      db.exec(`ALTER TABLE stores ADD COLUMN ${colName} ${colDef}`);
+    }
+  }
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_stores_sub_status_exp ON stores(subscription_status, subscription_expires_at)`);
+}
+
+function toTimestampObj(iso: string): { seconds: number; nanoseconds: number } {
+  const ms = Date.parse(iso);
+  const safeMs = Number.isNaN(ms) ? Date.now() : ms;
+  return {
+    seconds: Math.floor(safeMs / 1000),
+    nanoseconds: (safeMs % 1000) * 1_000_000,
+  };
+}
+
+function runInitialMigrationsAndSeed(db: Database.Database): void {
+  const seedKey = 'v1_initial_seed';
+  const existing = db.prepare('SELECT key FROM schema_migrations WHERE key = ?').get(seedKey) as { key?: string } | undefined;
+  if (existing?.key) {
+    return;
+  }
+
+  const nowIso = new Date().toISOString();
+  const nowTs = toTimestampObj(nowIso);
+
+  const tx = db.transaction(() => {
+    const defaultRoles = [
+      {
+        id: 'super_admin',
+        roleId: 'super_admin',
+        name: 'Super Administrator',
+        description: 'Full uninhibited access across all modules, settings, RBAC, and financials.',
+        permissions: {
+          manage_bundles: true,
+          manage_orders: true,
+          approve_users: true,
+          manage_referrals: true,
+          manage_site_content: true,
+          manage_roles_permissions: true,
+          view_analytics: true,
+        },
+        isSystem: true,
+      },
+      {
+        id: 'admin',
+        roleId: 'admin',
+        name: 'Store Administrator',
+        description: 'Manage products, fulfill orders, review user approvals, and update site content.',
+        permissions: {
+          manage_bundles: true,
+          manage_orders: true,
+          approve_users: true,
+          manage_referrals: true,
+          manage_site_content: true,
+          manage_roles_permissions: false,
+          view_analytics: true,
+        },
+        isSystem: true,
+      },
+      {
+        id: 'manager',
+        roleId: 'manager',
+        name: 'Operations Manager',
+        description: 'Review orders, approve pending members, and generate referral codes.',
+        permissions: {
+          manage_bundles: true,
+          manage_orders: true,
+          approve_users: true,
+          manage_referrals: true,
+          manage_site_content: false,
+          manage_roles_permissions: false,
+          view_analytics: true,
+        },
+      },
+      {
+        id: 'support',
+        roleId: 'support',
+        name: 'Support Agent',
+        description: 'Track orders, assist customers, and view bundle inventories.',
+        permissions: {
+          manage_bundles: false,
+          manage_orders: true,
+          approve_users: false,
+          manage_referrals: false,
+          manage_site_content: false,
+          manage_roles_permissions: false,
+          view_analytics: false,
+        },
+      },
+      {
+        id: 'agent',
+        roleId: 'agent',
+        name: 'Referral Agent',
+        description: 'Approved affiliate agent managing personal promo codes and referral statistics.',
+        permissions: {
+          manage_bundles: false,
+          manage_orders: false,
+          approve_users: false,
+          manage_referrals: false,
+          manage_site_content: false,
+          manage_roles_permissions: false,
+          view_analytics: true,
+        },
+      },
+    ];
+
+    const insertRole = db.prepare(`
+      INSERT OR IGNORE INTO roles (id, role_id, name, created_at, updated_at, data_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `);
+    const rolesMap: Record<string, any> = {};
+    for (const r of defaultRoles) {
+      rolesMap[r.roleId] = r;
+      insertRole.run(r.roleId, r.roleId, r.name, nowIso, nowIso, JSON.stringify(r));
+    }
+
+    const defaultGeneralSettings = {
+      title: 'Bingwa Data Solutions',
+      subtitle: 'Safaricom, Airtel & Telkom data bundles with instant automated M-Pesa STK delivery.',
+      badge: 'BINGWA DATA SOLUTIONS',
+      supportPhone: '0114429864',
+      supportWhatsApp: '0114429864',
+      supportEmail: 'bingwadatasolutions@gmail.com',
+      paybillNumber: process.env.short_code || '1446558',
+      accountName: 'BINGWA DATA',
+      announcement: '',
+      showAnnouncement: false,
+      allowGuestPurchases: true,
+      defaultReferralDiscount: 5,
+    };
+
+    const insertSetting = db.prepare(`
+      INSERT OR IGNORE INTO site_settings (id, created_at, updated_at, data_json)
+      VALUES (?, ?, ?, ?)
+    `);
+    insertSetting.run('general', nowIso, nowIso, JSON.stringify(defaultGeneralSettings));
+    insertSetting.run('roles_map', nowIso, nowIso, JSON.stringify(rolesMap));
+
+    const defaultPlans = [
+      {
+        id: 'starter',
+        name: 'Starter Store',
+        price: 1000,
+        period: 'per month',
+        durationDays: 30,
+        features: ['Custom Store URL link', 'Up to 25 custom products', 'Central M-Pesa processing', 'Standard analytics'],
+        active: true,
+        order: 1,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      },
+      {
+        id: 'pro',
+        name: 'Professional Store',
+        price: 2500,
+        period: 'per month',
+        durationDays: 30,
+        features: ['Unlimited custom products', 'Custom Paybill / Till badge', 'Priority order dispatch', 'Live daily ledger & sales stats'],
+        active: true,
+        order: 2,
+        popular: true,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      },
+      {
+        id: 'enterprise',
+        name: 'Enterprise Franchise',
+        price: 5000,
+        period: 'per month',
+        durationDays: 30,
+        features: ['Multi-agent team linking', 'Zero platform fees', 'Dedicated carrier routing', '24/7 VIP technical account manager'],
+        active: true,
+        order: 3,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      },
+    ];
+
+    const insertPlan = db.prepare(`
+      INSERT OR IGNORE INTO subscription_plans (id, name, price, duration_days, active, sort_order, created_at, updated_at, data_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const p of defaultPlans) {
+      insertPlan.run(p.id, p.name, p.price, p.durationDays, 1, p.order, nowIso, nowIso, JSON.stringify(p));
+    }
+
+    const promo = {
+      code: 'VIDZIKO-KENYA',
+      assignedUserId: null,
+      assignedUserName: 'Official Marketplace Promo',
+      discountType: 'fixed',
+      discountAmount: 10,
+      applicableScope: 'all',
+      eligibleBundleIds: [],
+      bundleDiscounts: {},
+      discountPercent: 5,
+      commissionPercent: 2,
+      usageCount: 0,
+      totalEarnings: 0,
+      active: true,
+      createdAt: nowTs,
+    };
+    db.prepare(`
+      INSERT OR IGNORE INTO referral_codes
+      (id, code, assigned_user_id, discount_amount, discount_percent, commission_percent, usage_count, total_earnings, active, expires_at, created_at, updated_at, data_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      promo.code,
+      promo.code,
+      null,
+      promo.discountAmount,
+      promo.discountPercent,
+      promo.commissionPercent,
+      promo.usageCount,
+      promo.totalEarnings,
+      1,
+      null,
+      nowIso,
+      nowIso,
+      JSON.stringify(promo)
+    );
+
+    const superUid = 'fgCRw7s42WVIbOQ7p2GnJTbrVHe2';
+    const superAdminUser = {
+      uid: superUid,
+      internalId: `USR-${crypto.createHash('sha1').update(superUid).digest('hex').slice(0, 10).toUpperCase()}`,
+      email: 'omulanyaedward@gmail.com',
+      authEmail: 'omulanyaedward@gmail.com',
+      displayName: 'Vidziko Super Admin',
+      photoURL: null,
+      authProvider: 'google.com',
+      status: 'approved',
+      role: 'super_admin',
+      accountIntent: 'customer',
+      referralCode: 'VIDZ-SUPER-01',
+      emailVerified: true,
+      approvedAt: nowTs,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    };
+    db.prepare(`
+      INSERT OR IGNORE INTO users
+      (uid, internal_id, email, auth_email, display_name, phone, photo_url, auth_provider, status, role, account_intent, referral_code, store_id, store_slug, store_number, email_verified, last_login_at, approved_at, created_at, updated_at, data_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      superUid,
+      superAdminUser.internalId,
+      superAdminUser.email,
+      superAdminUser.authEmail,
+      superAdminUser.displayName,
+      null,
+      null,
+      superAdminUser.authProvider,
+      superAdminUser.status,
+      superAdminUser.role,
+      superAdminUser.accountIntent,
+      superAdminUser.referralCode,
+      null,
+      null,
+      null,
+      1,
+      nowIso,
+      nowIso,
+      nowIso,
+      nowIso,
+      JSON.stringify(superAdminUser)
+    );
+    db.prepare(`
+      INSERT OR IGNORE INTO admins (uid, email, role, created_at, updated_at, data_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(superUid, superAdminUser.email, 'super_admin', nowIso, nowIso, JSON.stringify({
+      uid: superUid,
+      email: superAdminUser.email,
+      role: 'super_admin',
+      updatedAt: nowTs,
+    }));
+
+    const starterOffers = [
+      {
+        id: 'offer_saf_1gb_daily',
+        name: '1GB Daily Turbo',
+        description: 'Fast 4G Safaricom 1GB data bundle valid for 24 hours.',
+        category: 'data',
+        offerCategory: 'bingwa',
+        network: 'saf',
+        networkName: 'Safaricom',
+        dataQuantity: '1GB',
+        validity: '24 hours',
+        price: 99,
+        originalPrice: 120,
+        tag: 'Bingwa offers',
+        active: true,
+        featured: true,
+        order: 1,
+        storeId: null,
+        storeOwnerUid: null,
+        availabilityType: 'always',
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      },
+      {
+        id: 'offer_saf_5gb_weekly',
+        name: '5GB Weekly Super',
+        description: 'Reliable 5GB weekly Safaricom bundle valid for 7 days.',
+        category: 'data',
+        offerCategory: 'weekly',
+        network: 'saf',
+        networkName: 'Safaricom',
+        dataQuantity: '5GB',
+        validity: '7 days',
+        price: 250,
+        originalPrice: 300,
+        tag: 'Weekly Deals',
+        active: true,
+        featured: true,
+        order: 2,
+        storeId: null,
+        storeOwnerUid: null,
+        availabilityType: 'always',
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      },
+      {
+        id: 'offer_air_150_mins',
+        name: '150 All-Net Minutes',
+        description: '150 cross-network minutes for Airtel Kenya subscribers.',
+        category: 'minutes',
+        offerCategory: 'minutes',
+        network: 'air',
+        networkName: 'Airtel',
+        dataQuantity: '150 Mins',
+        validity: '7 days',
+        price: 100,
+        originalPrice: 150,
+        tag: 'Minutes Offers',
+        active: true,
+        featured: false,
+        order: 3,
+        storeId: null,
+        storeOwnerUid: null,
+        availabilityType: 'always',
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      },
+      {
+        id: 'offer_tel_500_sms',
+        name: '500 SMS Monthly',
+        description: '500 local SMS bundle for Telkom subscribers valid 30 days.',
+        category: 'sms',
+        offerCategory: 'sms',
+        network: 'tel',
+        networkName: 'Telkom',
+        dataQuantity: '500 SMS',
+        validity: '30 days',
+        price: 50,
+        originalPrice: 75,
+        tag: 'SMS Deals',
+        active: true,
+        featured: false,
+        order: 4,
+        storeId: null,
+        storeOwnerUid: null,
+        availabilityType: 'always',
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      },
+    ];
+
+    const insertOffer = db.prepare(`
+      INSERT OR IGNORE INTO offers
+      (id, name, description, network, network_name, category, offer_category, data_quantity, validity, price, original_price, image_url, tag, active, featured, sort_order, store_id, store_owner_uid, created_at, updated_at, data_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    for (const o of starterOffers) {
+      insertOffer.run(
+        o.id,
+        o.name,
+        o.description,
+        o.network,
+        o.networkName,
+        o.category,
+        o.offerCategory,
+        o.dataQuantity,
+        o.validity,
+        o.price,
+        o.originalPrice,
+        null,
+        o.tag,
+        1,
+        o.featured ? 1 : 0,
+        o.order,
+        null,
+        null,
+        nowIso,
+        nowIso,
+        JSON.stringify(o)
+      );
+    }
+
+    db.prepare('INSERT INTO schema_migrations (key, applied_at) VALUES (?, ?)').run(seedKey, nowIso);
+  });
+
+  tx();
+
+  // v2 migration: backfill store subscription columns & ledger from existing stores JSON
+  const v2Key = 'v2_store_subscriptions_upgrade';
+  const v2Done = db.prepare('SELECT key FROM schema_migrations WHERE key = ?').get(v2Key);
+  if (!v2Done) {
+    const v2Tx = db.transaction(() => {
+      const nowIso = new Date().toISOString();
+      const rows = db.prepare('SELECT id, owner_uid, owner_email, slug, name, created_at, data_json FROM stores').all() as Array<{
+        id: string;
+        owner_uid: string;
+        owner_email: string;
+        slug: string;
+        name: string;
+        created_at: string;
+        data_json: string;
+      }>;
+      for (const r of rows) {
+        try {
+          const data = JSON.parse(r.data_json || '{}');
+          const sub = data.subscription || {};
+          const subPlan = sub.plan || 'starter';
+          const subStatus = sub.status || (data.active ? 'active' : 'pending_payment');
+          const durDays = Number(sub.durationDays || 30);
+          const actAt =
+            typeof sub.activatedAt === 'string'
+              ? sub.activatedAt
+              : typeof sub.paidAt === 'string'
+              ? sub.paidAt
+              : r.created_at || nowIso;
+          const expAt = typeof sub.expiresAt === 'string' ? sub.expiresAt : null;
+
+          db.prepare(`
+            UPDATE stores
+            SET subscription_plan = ?,
+                subscription_status = ?,
+                subscription_duration_days = ?,
+                subscription_activated_at = ?,
+                subscription_expires_at = ?
+            WHERE id = ?
+          `).run(subPlan, subStatus, durDays, actAt, expAt, r.id);
+
+          if (expAt) {
+            const subId = `SUB-MIG-${r.id}`;
+            const existsSub = db.prepare('SELECT id FROM store_subscriptions WHERE store_id = ? LIMIT 1').get(r.id);
+            if (!existsSub) {
+              const subDoc = {
+                id: subId,
+                storeId: r.id,
+                storeName: r.name,
+                storeSlug: r.slug,
+                ownerUid: r.owner_uid,
+                ownerEmail: r.owner_email,
+                planId: subPlan,
+                planName: sub.planName || subPlan,
+                amount: Number(sub.monthlyFee ?? sub.price ?? 1000),
+                durationDays: durDays,
+                status: subStatus,
+                mpesaReceipt: sub.mpesaReceipt || null,
+                orderId: null,
+                activatedAt: actAt,
+                expiresAt: expAt,
+                createdAt: r.created_at || nowIso,
+                updatedAt: nowIso,
+              };
+              db.prepare(`
+                INSERT OR IGNORE INTO store_subscriptions
+                (id, store_id, store_name, store_slug, owner_uid, owner_email, plan_id, plan_name, amount, duration_days, status, mpesa_receipt, order_id, activated_at, expires_at, created_at, updated_at, data_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+              `).run(
+                subId,
+                r.id,
+                r.name,
+                r.slug,
+                r.owner_uid,
+                r.owner_email,
+                subPlan,
+                subDoc.planName,
+                subDoc.amount,
+                durDays,
+                subStatus,
+                subDoc.mpesaReceipt,
+                null,
+                actAt,
+                expAt,
+                r.created_at || nowIso,
+                nowIso,
+                JSON.stringify(subDoc)
+              );
+            }
+          }
+        } catch {
+          // Skip malformed legacy row
+        }
+      }
+      db.prepare('INSERT INTO schema_migrations (key, applied_at) VALUES (?, ?)').run(v2Key, nowIso);
+    });
+    v2Tx();
+  }
+}

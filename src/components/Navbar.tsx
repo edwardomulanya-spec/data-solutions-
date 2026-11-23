@@ -34,7 +34,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   isAirtimeActive = false,
 }) => {
   const { user, userProfile, isAdmin, isApproved, isPending, logout } = useAuth();
-  const { siteSettings, stores, setActiveStoreSlug } = useData();
+  const { siteSettings, stores, currentStore, setActiveStoreSlug } = useData();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const isSuper = isSuperAdminIdentity(user);
@@ -56,17 +56,31 @@ export const Navbar: React.FC<NavbarProps> = ({
         <div
           onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
           className="flex items-center gap-3 group cursor-pointer select-none"
-          title="Bingwa Data Solutions"
+          title={siteSettings.title || 'Bingwa Data Solutions'}
         >
-          <div className="h-9 w-9 rounded-xl bg-[#0a9f35] flex items-center justify-center text-white font-black text-lg shadow-xs">
-            <span>B</span>
-          </div>
+          {!currentStore && siteSettings.storeLogoUrl ? (
+            <img
+              src={siteSettings.storeLogoUrl}
+              alt={siteSettings.title || 'Main Store Logo'}
+              className="h-9 w-9 rounded-xl object-cover border border-emerald-200 bg-white shadow-xs shrink-0"
+            />
+          ) : (
+            <div className="h-9 w-9 rounded-xl bg-[#0a9f35] flex items-center justify-center text-white font-black text-lg shadow-xs shrink-0">
+              <span>{(siteSettings.title || 'B').trim().charAt(0).toUpperCase() || 'B'}</span>
+            </div>
+          )}
           <div className="flex flex-col">
             <span className="text-lg sm:text-xl font-black tracking-tight text-gray-900 leading-none">
-              Bingwa <span className="text-[#0a9f35]">Data</span> Solutions
+              {!siteSettings.title || siteSettings.title === 'Bingwa Data Solutions' ? (
+                <>
+                  Bingwa <span className="text-[#0a9f35]">Data</span> Solutions
+                </>
+              ) : (
+                siteSettings.title
+              )}
             </span>
-            <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mt-0.5">
-              Telecom Packages Kenya
+            <span className="text-[10px] font-bold text-gray-400 uppercase tracking-widest mt-0.5 truncate max-w-[200px] sm:max-w-[280px]">
+              {siteSettings.badge || 'Telecom Packages Kenya'}
             </span>
           </div>
         </div>

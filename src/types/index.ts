@@ -424,6 +424,8 @@ export interface SiteSettings {
   title: string;
   subtitle: string;
   badge: string;
+  storeLogoUrl?: string | null;
+  whatsappChannelLink?: string | null;
   supportPhone: string;
   supportWhatsApp: string;
   supportEmail: string;
@@ -436,6 +438,48 @@ export interface SiteSettings {
   externalSync?: ExternalSyncConfig;
   checkoutGuide?: CheckoutGuideConfig;
   termsAndConditions?: string;
+}
+
+export interface StoreWallet {
+  uid: string;
+  storeId?: string | null;
+  storeName?: string | null;
+  storeSlug?: string | null;
+  ownerEmail?: string | null;
+  ownerName?: string | null;
+  phone?: string | null;
+  balance: number;
+  totalCredited: number;
+  totalWithdrawn: number;
+  pendingWithdrawal?: number;
+  availableBalance?: number;
+  lastWeekLabel?: string | null;
+  lastCreditedAt?: any;
+  createdAt?: any;
+  updatedAt?: any;
+}
+
+export type WalletTransactionType = 'commission_credit' | 'withdrawal_request';
+export type WalletTransactionStatus = 'completed' | 'pending' | 'paid' | 'rejected';
+
+export interface WalletTransaction {
+  id: string;
+  uid: string;
+  storeId?: string | null;
+  storeName?: string | null;
+  ownerEmail?: string | null;
+  type: WalletTransactionType;
+  amount: number;
+  status: WalletTransactionStatus;
+  weekLabel?: string | null;
+  phone?: string | null;
+  mpesaReceipt?: string | null;
+  note?: string | null;
+  createdBy?: string | null;
+  processedBy?: string | null;
+  processedAt?: any;
+  createdAt?: any;
+  updatedAt?: any;
 }
 
 export interface RoleDefinition {

@@ -20,16 +20,22 @@ export function sanitizeNotificationMessage(msg: string): string {
   if (
     lower.includes('invalid-credential') ||
     lower.includes('invalid credential') ||
+    lower.includes('invalid login credentials') ||
+    lower.includes('invalid_credentials') ||
     lower.includes('auth/invalid-credential') ||
     lower.includes('auth/wrong-password') ||
     lower.includes('error (auth/')
   ) {
     return 'Invalid credentials entered. Please check your email and password and try again.';
   }
-  if (lower.includes('firebase') || lower.includes('auth/')) {
+  if (lower.includes('email not confirmed')) {
+    return 'Please confirm your email address via the link sent to your inbox before signing in.';
+  }
+  if (lower.includes('firebase') || lower.includes('auth/') || lower.includes('authapierror')) {
     const clean = msg
       .replace(/FirebaseError:\s*/gi, '')
       .replace(/Firebase:\s*/gi, '')
+      .replace(/AuthApiError:\s*/gi, '')
       .replace(/Error\s*\(auth\/[a-zA-Z0-9-]+\)\.?/gi, '')
       .replace(/\(auth\/[a-zA-Z0-9-]+\)/gi, '')
       .replace(/auth\/[a-zA-Z0-9-]+/gi, '')

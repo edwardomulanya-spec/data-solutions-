@@ -27,6 +27,7 @@ import {
 import { isValidEmailFormat, isValidPhoneFormat, normalizeEmail, normalizePhone } from '../lib/identityUtils';
 import { maskPhoneNumber } from '../lib/maskUtils';
 import { validateHarshPassword } from '../lib/passwordPolicy';
+import { apiGetMyPayments, apiUpdateCurrentUser } from '../lib/backendApi';
 
 interface MemberDashboardProps {
   isOpen: boolean;
@@ -93,6 +94,22 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
       setPwdError(null);
     }
   }, [isOpen, initialTab]);
+
+  const [myPayments, setMyPayments] = useState<Array<Record<string, any>>>([]);
+  const [loadingPayments, setLoadingPayments] = useState(false);
+  const [profileNameInput, setProfileNameInput] = useState('');
+  const [savingProfileName, setSavingProfileName] = useState(false);
+
+  useEffect(() => {
+    if (isOpen && user) {
+      setProfileNameInput(userProfile?.displayName || user.displayName || '');
+      setLoadingPayments(true);
+      apiGetMyPayments()
+        .then((rows) => setMyPayments(rows))
+        .catch(() => setMyPayments([]))
+        .finally(() => setLoadingPayments(false));
+    }
+  }, [isOpen, user?.uid, userProfile?.displayName]);
 
   useEffect(() => {
     if (!formError) return;
@@ -980,56 +997,167 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
               )}
 
               {activeTab === 'orders' && (
-                <div className="space-y-3">
-                  {orders.length === 0 ? (
-                    <div className="py-12 text-center text-gray-400 text-sm">
-                      No purchase orders placed yet with this account.
+                <div className="space-y-5">
+                  {/* SQLite Order Metrics Summary */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                    <div className="bg-gray-50 rounded-xl p-3 border border-gray-200">
+                      <div className="text-[10px] font-bold uppercase text-gray-400">Total Orders</div>
+                      <div className="text-xl font-black text-gray-900 mt-0.5 tabular-nums">{orders.length}</div>
                     </div>
-                  ) : (
-                    orders.map((ord) => (
-                      <div
-                        key={ord.id}
-                        className="p-4 rounded-2xl border border-gray-200 bg-gray-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
-                      >
-                        <div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-extrabold text-sm text-gray-900">
-                              {ord.bundleName}
-                            </span>
-                            <span className="font-semibold text-gray-500">
-                              ({ord.network} • {ord.category})
-                            </span>
-                          </div>
-                          <div className="text-gray-500 mt-0.5 font-mono">
-                            To: {maskPhoneNumber(ord.recipientPhone)} • M-Pesa: {ord.mpesaRef || 'Pending STK'}
-                          </div>
-                        </div>
-
-                        <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center">
-                          <span className="font-black text-sm text-gray-900 tabular-nums">
-                            KSh {ord.amount.toLocaleString()}
-                          </span>
-                          <span
-                            className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md mt-1 ${
-                              ord.status === 'completed'
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : ord.status === 'processing'
-                                ? 'bg-blue-100 text-blue-800'
-                                : ord.status === 'failed'
-                                ? 'bg-red-100 text-red-800'
-                                : 'bg-amber-100 text-amber-800'
-                            }`}
-                          >
-                            {ord.status}
-                          </span>
-                        </div>
+                    <div className="bg-emerald-50/70 rounded-xl p-3 border border-emerald-200">
+                      <div className="text-[10px] font-bold uppercase text-emerald-700">Successful</div>
+                      <div className="text-xl font-black text-emerald-900 mt-0.5 tabular-nums">
+                        {orders.filter((o) => o.status === 'completed').length}
                       </div>
-                    ))
-                  )}
+                    </div>
+                    <div className="bg-amber-50/70 rounded-xl p-3 border border-amber-200">
+                      <div className="text-[10px] font-bold uppercase text-amber-700">Pending</div>
+                      <div className="text-xl font-black text-amber-900 mt-0.5 tabular-nums">
+                        {orders.filter((o) => o.status === 'pending' || o.status === 'processing').length}
+                      </div>
+                    </div>
+                    <div className="bg-red-50/70 rounded-xl p-3 border border-red-200">
+                      <div className="text-[10px] font-bold uppercase text-red-700">Failed / Cancelled</div>
+                      <div className="text-xl font-black text-red-900 mt-0.5 tabular-nums">
+                        {orders.filter((o) => o.status === 'failed' || o.status === 'cancelled' || o.status === 'insufficient_funds').length}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="space-y-3">
+                    {orders.length === 0 ? (
+                      <div className="py-10 text-center text-gray-400 text-sm">
+                        No purchase orders placed yet with this account.
+                      </div>
+                    ) : (
+                      orders.map((ord) => (
+                        <div
+                          key={ord.id}
+                          className="p-4 rounded-2xl border border-gray-200 bg-gray-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+                        >
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-extrabold text-sm text-gray-900">
+                                {ord.bundleName}
+                              </span>
+                              <span className="font-semibold text-gray-500">
+                                ({ord.network} • {ord.category})
+                              </span>
+                            </div>
+                            <div className="text-gray-500 mt-0.5 font-mono">
+                              To: {maskPhoneNumber(ord.recipientPhone)} • M-Pesa: {ord.mpesaRef || 'Pending STK'}
+                            </div>
+                          </div>
+
+                          <div className="flex sm:flex-col items-center sm:items-end justify-between sm:justify-center">
+                            <span className="font-black text-sm text-gray-900 tabular-nums">
+                              KSh {ord.amount.toLocaleString()}
+                            </span>
+                            <span
+                              className={`text-[10px] font-extrabold uppercase px-2 py-0.5 rounded-md mt-1 ${
+                                ord.status === 'completed'
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : ord.status === 'processing'
+                                  ? 'bg-blue-100 text-blue-800'
+                                  : ord.status === 'failed'
+                                  ? 'bg-red-100 text-red-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {ord.status}
+                            </span>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {/* SQLite Payment History */}
+                  <div className="pt-3 border-t border-gray-200 space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <h5 className="text-xs font-extrabold uppercase tracking-wider text-gray-500">
+                        Payment Transactions ({myPayments.length})
+                      </h5>
+                      {loadingPayments && <span className="text-[11px] text-gray-400">Syncing...</span>}
+                    </div>
+                    {myPayments.length === 0 ? (
+                      <div className="p-4 text-center rounded-xl border border-dashed border-gray-200 text-xs text-gray-400">
+                        No M-Pesa payment transactions recorded on this account yet.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {myPayments.map((pay) => (
+                          <div
+                            key={pay.id}
+                            className="p-3 rounded-xl border border-gray-200 bg-white flex items-center justify-between gap-3 text-xs"
+                          >
+                            <div>
+                              <div className="font-mono font-bold text-gray-900">
+                                {pay.mpesaCode || pay.accountReference || pay.id}
+                              </div>
+                              <div className="text-[11px] text-gray-500">
+                                Order: {pay.orderId} • Method: {String(pay.paymentMethod || 'mpesa').toUpperCase()}
+                              </div>
+                            </div>
+                            <div className="text-right">
+                              <div className="font-black text-gray-900 tabular-nums">
+                                KSh {Number(pay.amount || 0).toLocaleString()}
+                              </div>
+                              <span
+                                className={`inline-block text-[10px] font-extrabold uppercase px-2 py-0.5 rounded mt-0.5 ${
+                                  pay.status === 'SUCCESSFUL'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : pay.status === 'FAILED' || pay.status === 'CANCELLED'
+                                    ? 'bg-red-100 text-red-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {pay.status || 'PENDING'}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 </div>
               )}
 
-              {activeTab === 'account' && renderAccountChangeSection()}
+              {activeTab === 'account' && (
+                <div className="space-y-5">
+                  <div className="bg-white border border-gray-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-end gap-3 text-xs">
+                    <div className="flex-1">
+                      <label className="block font-bold text-gray-700 mb-1">Display Name (SQLite Profile)</label>
+                      <input
+                        type="text"
+                        value={profileNameInput}
+                        onChange={(e) => setProfileNameInput(e.target.value)}
+                        placeholder="Your full or display name"
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 text-xs focus:outline-none focus:border-[#0a9f35]"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      disabled={savingProfileName || !profileNameInput.trim()}
+                      onClick={async () => {
+                        setSavingProfileName(true);
+                        try {
+                          await apiUpdateCurrentUser({ displayName: profileNameInput.trim() });
+                          onShowToast('Profile name updated in database!');
+                        } catch (err: any) {
+                          onShowToast(err?.message || 'Unable to update display name.');
+                        } finally {
+                          setSavingProfileName(false);
+                        }
+                      }}
+                      className="px-4 py-2 rounded-xl bg-gray-900 hover:bg-black text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      {savingProfileName ? 'Saving...' : 'Save Name'}
+                    </button>
+                  </div>
+                  {renderAccountChangeSection()}
+                </div>
+              )}
             </div>
           </div>
         )}

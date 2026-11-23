@@ -69,7 +69,7 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
 
 /**
  * Recursively cleans any undefined values from an object before sending
- * through the backend gateway to Firestore.
+ * through the backend gateway to SQLite.
  */
 export function cleanFirestoreData<T extends Record<string, any>>(obj: T): T {
   if (obj === null || typeof obj !== 'object') {

@@ -247,6 +247,48 @@ service cloud.firestore {
         && data.status in ['active', 'revoked'];
     }
 
+    function isValidStoreWallet(data) {
+      return data.keys().hasAll(['uid', 'balance', 'totalCredited', 'totalWithdrawn'])
+        && data.keys().hasOnly([
+          'uid', 'storeId', 'storeName', 'storeSlug', 'ownerEmail',
+          'ownerName', 'phone', 'balance', 'totalCredited', 'totalWithdrawn',
+          'lastWeekLabel', 'lastCreditedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.balance is number && data.balance >= 0
+        && data.totalCredited is number && data.totalCredited >= 0
+        && data.totalWithdrawn is number && data.totalWithdrawn >= 0
+        && (!('storeId' in data) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
+        && (!('storeName' in data) || data.storeName == null || (data.storeName is string && data.storeName.size() <= 150))
+        && (!('storeSlug' in data) || data.storeSlug == null || (data.storeSlug is string && data.storeSlug.size() <= 128))
+        && (!('ownerEmail' in data) || data.ownerEmail == null || (data.ownerEmail is string && data.ownerEmail.size() <= 128))
+        && (!('ownerName' in data) || data.ownerName == null || (data.ownerName is string && data.ownerName.size() <= 128))
+        && (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30))
+        && (!('lastWeekLabel' in data) || data.lastWeekLabel == null || (data.lastWeekLabel is string && data.lastWeekLabel.size() <= 100));
+    }
+
+    function isValidWalletTransaction(data) {
+      return data.keys().hasAll(['uid', 'type', 'amount', 'status'])
+        && data.keys().hasOnly([
+          'uid', 'storeId', 'storeName', 'ownerEmail', 'type', 'amount',
+          'status', 'weekLabel', 'phone', 'mpesaReceipt', 'note',
+          'createdBy', 'processedBy', 'processedAt', 'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.type in ['commission_credit', 'withdrawal_request']
+        && data.amount is number && data.amount > 0
+        && data.status in ['completed', 'pending', 'paid', 'rejected']
+        && (!('storeId' in data) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
+        && (!('storeName' in data) || data.storeName == null || (data.storeName is string && data.storeName.size() <= 150))
+        && (!('ownerEmail' in data) || data.ownerEmail == null || (data.ownerEmail is string && data.ownerEmail.size() <= 128))
+        && (!('weekLabel' in data) || data.weekLabel == null || (data.weekLabel is string && data.weekLabel.size() <= 100))
+        && (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30))
+        && (!('mpesaReceipt' in data) || data.mpesaReceipt == null || (data.mpesaReceipt is string && data.mpesaReceipt.size() <= 64))
+        && (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 300))
+        && (!('createdBy' in data) || data.createdBy == null || (data.createdBy is string && data.createdBy.size() <= 128))
+        && (!('processedBy' in data) || data.processedBy == null || (data.processedBy is string && data.processedBy.size() <= 128));
+    }
+
     // Bundles: Public read, Admin or Store Owner write (add, remove, edit)
     match /bundles/{bundleId} {
       allow get, list: if true;
@@ -284,7 +326,10 @@ service cloud.firestore {
       allow delete: if isValidId(orderId) && (
         isAdmin() ||
         (
-          resource.data.status == 'pending' &&
+          (
+            resource.data.status in ['pending', 'cancelled', 'failed', 'insufficient_funds'] ||
+            orderId.matches('^STK-.*')
+          ) &&
           'checkoutRequestId' in resource.data &&
           resource.data.checkoutRequestId is string &&
           exists(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)) &&
@@ -292,6 +337,7 @@ service cloud.firestore {
           get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.status == 'completed' &&
           'mpesaRef' in get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data &&
           get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.mpesaRef is string &&
+          get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.mpesaRef != orderId &&
           exists(/databases/$(database)/documents/orders/$(get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.mpesaRef))
         )
       );
@@ -456,6 +502,34 @@ service cloud.firestore {
         )
       );
       allow delete: if isAdmin() && isValidId(checkoutId);
+    }
+
+    // Store Owner Wallets: Owner can view own wallet; Admin can manage & credit weekly commissions
+    match /store_wallets/{walletId} {
+      allow get: if isValidId(walletId) && (isAdmin() || (isSignedIn() && request.auth.uid == walletId));
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(walletId) && isValidStoreWallet(incoming());
+      allow delete: if isAdmin() && isValidId(walletId);
+    }
+
+    // Store Owner Wallet Transactions: Owner can read own history and request withdrawal >= KSh 10 against balance; Admin processes & credits
+    match /wallet_transactions/{txId} {
+      allow get: if isValidId(txId) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(txId) && isValidWalletTransaction(incoming()) && (
+        isAdmin() ||
+        (
+          isSignedIn() &&
+          incoming().uid == request.auth.uid &&
+          incoming().type == 'withdrawal_request' &&
+          incoming().status == 'pending' &&
+          incoming().amount >= 10 &&
+          exists(/databases/$(database)/documents/store_wallets/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/store_wallets/$(request.auth.uid)).data.balance >= incoming().amount
+        )
+      );
+      allow update: if isAdmin() && isValidId(txId) && isValidWalletTransaction(incoming());
+      allow delete: if isAdmin() && isValidId(txId);
     }
   }
 }

@@ -329,6 +329,16 @@
           "description": "Hero top badge",
           "maxLength": 100
         },
+        "storeLogoUrl": {
+          "type": "string",
+          "description": "Main store badge or logo image URL or compressed data URI",
+          "maxLength": 250000
+        },
+        "whatsappChannelLink": {
+          "type": "string",
+          "description": "Main store WhatsApp channel or group invite link",
+          "maxLength": 500
+        },
         "supportPhone": {
           "type": "string",
           "description": "Customer support phone",
@@ -638,6 +648,46 @@
         "airtimeDispatchedAmount": { "type": "number" }
       },
       "required": ["checkoutRequestId", "status", "callbackConfirmed"]
+    },
+    "StoreWallet": {
+      "title": "StoreWallet",
+      "description": "Store owner commission wallet storing balance, weekly commission credits, and total withdrawn amount.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "storeName": { "type": "string", "maxLength": 150 },
+        "storeSlug": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "maxLength": 128 },
+        "ownerName": { "type": "string", "maxLength": 128 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "balance": { "type": "number" },
+        "totalCredited": { "type": "number" },
+        "totalWithdrawn": { "type": "number" },
+        "lastWeekLabel": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["uid", "balance", "totalCredited", "totalWithdrawn"]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "Store owner weekly commission credit or M-Pesa withdrawal request ledger entry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "storeName": { "type": "string", "maxLength": 150 },
+        "ownerEmail": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["commission_credit", "withdrawal_request"] },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["completed", "pending", "paid", "rejected"] },
+        "weekLabel": { "type": "string", "maxLength": 100 },
+        "phone": { "type": "string", "maxLength": 30 },
+        "mpesaReceipt": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 300 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "processedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["uid", "type", "amount", "status"]
     }
   },
   "firestore": {
@@ -703,6 +753,14 @@
     "/payment_callbacks/{checkoutId}": {
       "schema": { "$ref": "#/entities/PaymentCallback" },
       "description": "Safaricom Daraja STK callback persistence keyed by CheckoutRequestID for stateless serverless sync"
+    },
+    "/store_wallets/{walletId}": {
+      "schema": { "$ref": "#/entities/StoreWallet" },
+      "description": "Store owner commission wallets keyed by owner UID"
+    },
+    "/wallet_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Store owner weekly commission credits and M-Pesa withdrawal requests"
     }
   }
 }

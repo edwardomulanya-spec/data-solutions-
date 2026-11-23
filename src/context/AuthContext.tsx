@@ -18,10 +18,14 @@ import {
 import { auth, googleProvider, handleFirestoreError, OperationType, cleanFirestoreData } from '../lib/firebase';
 import {
   apiDeleteDoc,
+  apiFetchMySession,
   apiGetDoc,
   apiQueryCollection,
   apiSetDoc,
+  apiSyncCurrentUser,
   apiValidatePasswordServer,
+  clearBackendSessionToken,
+  getBackendSessionToken,
   SERVER_TIMESTAMP_SENTINEL,
 } from '../lib/backendApi';
 import { validateHarshPassword } from '../lib/passwordPolicy';
@@ -93,6 +97,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
   const [rolesMap, setRolesMap] = useState<Record<string, RoleDefinition>>({});
   const pendingProvisionPromiseRef = useRef<Promise<void> | null>(null);
+  const activeUidRef = useRef<string | null>(null);
 
   const runWithAuthProvisionLock = async <T,>(fn: () => Promise<T>): Promise<T> => {
     let releaseLock: () => void = () => {};
@@ -265,7 +270,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await pendingProvisionPromiseRef.current;
         } catch (_) {}
         if (!currentUser || !auth.currentUser || auth.currentUser.uid !== currentUser.uid) {
-          if (!auth.currentUser) {
+          if (!auth.currentUser && !getBackendSessionToken()) {
+            activeUidRef.current = null;
             setUser(null);
             setUserProfile(null);
             setLoading(false);
@@ -274,12 +280,51 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      setUser(currentUser);
+      // If Firebase Auth emits null due to quota limits/token failure, fall back to verified SQLite session token
       if (!currentUser) {
+        const storedToken = getBackendSessionToken();
+        if (storedToken) {
+          try {
+            const sessionRes = await apiFetchMySession();
+            if (isDisposed) return;
+            if (sessionRes?.user) {
+              const p = sessionRes.user;
+              activeUidRef.current = p.uid;
+              setUser({
+                uid: p.uid,
+                email: p.email,
+                displayName: p.displayName,
+                photoURL: p.photoURL || null,
+                emailVerified: true,
+                providerData: [{ providerId: 'password' }],
+                getIdToken: async () => getBackendSessionToken() || storedToken,
+              } as unknown as User);
+              setUserProfile(p);
+              setLoading(false);
+              profileTimer = setInterval(async () => {
+                if (isDisposed || auth.currentUser || !getBackendSessionToken()) return;
+                try {
+                  const snap = await apiGetDoc<UserProfile>('users', p.uid);
+                  if (!isDisposed && snap.exists && snap.data) setUserProfile(snap.data);
+                } catch {}
+              }, 20000);
+              return;
+            }
+          } catch (sessErr: any) {
+            if (sessErr?.status === 401 || sessErr?.status === 403 || sessErr?.code === 'ACCOUNT_DELETED') {
+              clearBackendSessionToken();
+            }
+          }
+        }
+        activeUidRef.current = null;
+        setUser(null);
         setUserProfile(null);
         setLoading(false);
         return;
       }
+
+      activeUidRef.current = currentUser.uid;
+      setUser(currentUser);
 
       try {
         const isSuperAdmin = isSuperAdminIdentity(currentUser);
@@ -331,29 +376,47 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           } catch (e) {
             console.warn('Admin doc creation notice:', e);
           }
+
+          try {
+            await apiSyncCurrentUser({
+              email: currentUser.email,
+              displayName: currentUser.displayName,
+            });
+          } catch (_) {}
         } else {
           try {
-            const [snap, delSnap] = await Promise.all([
-              apiGetDoc<UserProfile>('users', currentUser.uid),
-              apiGetDoc('deleted_accounts', currentUser.uid),
-            ]);
-            if (!snap.exists || delSnap.exists) {
+            const syncRes = await apiSyncCurrentUser({
+              email: currentUser.email,
+              displayName: currentUser.displayName,
+            });
+            if (syncRes?.user && !isDisposed && activeUidRef.current === currentUser.uid) {
+              setUserProfile(syncRes.user);
+              upsertAccountLookup({
+                uid: syncRes.user.uid || currentUser.uid,
+                email: syncRes.user.email,
+                authEmail: syncRes.user.authEmail || currentUser.email,
+                phone: syncRes.user.phone || null,
+              }).catch(() => {});
+            }
+          } catch (regUserErr: any) {
+            if (regUserErr?.status === 403 || regUserErr?.code === 'ACCOUNT_DELETED') {
+              clearBackendSessionToken();
               await signOut(auth);
+              activeUidRef.current = null;
               setUser(null);
               setUserProfile(null);
               setLoading(false);
               return;
             }
-          } catch (regUserErr) {
-            console.warn('Regular user doc check notice:', regUserErr);
+            console.warn('Regular user SQLite sync notice:', regUserErr);
           }
         }
 
         const syncProfileFromBackend = async () => {
-          if (isDisposed || !auth.currentUser || auth.currentUser.uid !== currentUser.uid) return;
+          if (isDisposed || activeUidRef.current !== currentUser.uid) return;
           try {
             const docSnap = await apiGetDoc<UserProfile>('users', currentUser.uid);
-            if (isDisposed || !auth.currentUser || auth.currentUser.uid !== currentUser.uid) return;
+            if (isDisposed || activeUidRef.current !== currentUser.uid) return;
             if (docSnap.exists && docSnap.data) {
               const prof = docSnap.data;
               setUserProfile(prof);
@@ -364,11 +427,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 phone: prof.phone || null,
               }).catch(() => {});
             } else if (!isSuperAdmin) {
-              setUserProfile(null);
-              signOut(auth).catch(() => {});
+              const resync = await apiSyncCurrentUser({
+                email: currentUser.email,
+                displayName: currentUser.displayName,
+              }).catch((err: any) => {
+                if (err?.status === 403 || err?.code === 'ACCOUNT_DELETED') {
+                  clearBackendSessionToken();
+                  setUserProfile(null);
+                  signOut(auth).catch(() => {});
+                }
+                return null;
+              });
+              if (resync?.user && !isDisposed) {
+                setUserProfile(resync.user);
+              }
             }
           } catch (err) {
-            if (!auth.currentUser || auth.currentUser.uid !== currentUser.uid) return;
+            if (activeUidRef.current !== currentUser.uid) return;
             console.warn('Profile sync notice:', err);
           } finally {
             if (!isDisposed) setLoading(false);
@@ -765,6 +840,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         try {
           const cred = await createUserWithEmailAndPassword(auth, cleanEmail, pass);
           if (cred.user) {
+            sendEmailVerification(cred.user).catch(() => {});
             await provisionFreshUserProfile(cred.user, {
               email: cleanEmail,
               displayName: name || cleanEmail.split('@')[0],
@@ -1075,7 +1151,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const logout = async () => {
-    await signOut(auth);
+    clearBackendSessionToken();
+    activeUidRef.current = null;
+    await signOut(auth).catch(() => {});
     setUser(null);
     setUserProfile(null);
   };

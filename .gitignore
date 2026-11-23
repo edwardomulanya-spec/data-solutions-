@@ -7,3 +7,8 @@ coverage/
 .env*
 !.env.example
 .instalipa-runtime.json
+data/
+*.db
+*.db-wal
+*.db-shm
+

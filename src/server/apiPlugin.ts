@@ -6,7 +6,7 @@ function attachApiMiddleware(middlewares: {
 }) {
   middlewares.use(async (req, res, next) => {
     const url = req.url || '';
-    if (!url.startsWith('/api/v1')) {
+    if (!url.startsWith('/api/') && url !== '/api') {
       return next();
     }
     const [pathname, queryString] = url.split('?');

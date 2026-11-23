@@ -26,7 +26,7 @@ import {
 import { ManualPaymentType, StoreSubscriptionPlan, SubscriptionPlanItem, DEFAULT_SUBSCRIPTION_PLANS } from '../types';
 import { apiDeleteDoc, apiGetOrder, apiQueryCollection, apiSetDoc, getBackendAuthHeaders, SERVER_TIMESTAMP_SENTINEL } from '../lib/backendApi';
 import { validateHarshPassword } from '../lib/passwordPolicy';
-import { auth, cleanFirestoreData } from '../lib/firebase';
+import { cleanFirestoreData } from '../lib/firebase';
 import { getAccountLookup, normalizeEmail, upsertAccountLookup } from '../lib/identityUtils';
 import {
   generatePaymentReceiptPdf,
@@ -36,6 +36,11 @@ import {
   StoreDetailsData
 } from '../lib/pdfGenerator';
 import { maskPhoneNumber } from '../lib/maskUtils';
+import {
+  trackPendingStkCheckout,
+  resolvePendingStkCheckout,
+  apiReconcilePayment,
+} from '../lib/pendingReconciliation';
 
 interface AuthModalProps {
   isOpen: boolean;
@@ -61,12 +66,20 @@ export const sanitizeDisplayError = (msg: string | null): string => {
   if (
     lower.includes('invalid-credential') ||
     lower.includes('invalid credential') ||
+    lower.includes('invalid login credentials') ||
+    lower.includes('invalid_credentials') ||
     lower.includes('wrong-password') ||
     lower.includes('auth/invalid-credential') ||
     lower.includes('auth/wrong-password') ||
     lower.includes('error (auth/')
   ) {
     return 'Invalid credentials entered. Please check your email and password and try again.';
+  }
+  if (lower.includes('email not confirmed')) {
+    return 'Please confirm your email address via the activation link sent to your inbox before signing in.';
+  }
+  if (lower.includes('already registered') || lower.includes('already exists')) {
+    return 'This email address is already registered. Please sign in or reset your password.';
   }
   if (lower.includes('email_overwritten') || lower.includes('replaced on your account')) {
     return 'This email address has been replaced on your account. Please log in using your updated email address.';
@@ -243,6 +256,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     return () => clearTimeout(timer);
   }, [loginNotice]);
 
+  const [subOffline, setSubOffline] = useState<boolean>(
+    typeof navigator !== 'undefined' ? navigator.onLine === false : false
+  );
+  const [subCheckingSafaricom, setSubCheckingSafaricom] = useState(false);
+
   // Countdown & real-time M-Pesa STK polling for paid store subscription
   useEffect(() => {
     if (subPaymentStatus !== 'waiting' || !subOrderId) return;
@@ -250,17 +268,42 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     let isMounted = true;
     let pollCount = 0;
     let settled = false;
+    setSubOffline(typeof navigator !== 'undefined' ? navigator.onLine === false : false);
 
     const timerInterval = setInterval(() => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return;
+      }
       setSubTimer((prev) => {
         if (prev <= 1) {
           clearInterval(timerInterval);
           if (!settled && isMounted) {
-            settled = true;
-            updateOrderStatus(subOrderId, 'cancelled', undefined, 'Subscription STK push timed out after 3 minutes').catch(() => {});
-            setError('M-Pesa subscription payment timed out after 3 minutes. Please try again.');
-            setSubPaymentStatus('idle');
-            setSubOrderId(null);
+            apiReconcilePayment({
+              orderId: subOrderId,
+              checkoutRequestId: subCheckoutRequestId || undefined,
+              mode: 'paybill',
+              markDefinitiveFailure: true,
+            })
+              .then(async (rec) => {
+                if (!isMounted || settled) return;
+                if (rec.normalizedStatus === 'completed' && rec.callbackConfirmed && rec.mpesaRef) {
+                  await completePaidProvisioning(rec.mpesaRef, rec.orderId);
+                  return;
+                }
+                settled = true;
+                resolvePendingStkCheckout(subOrderId, subCheckoutRequestId);
+                updateOrderStatus(subOrderId, 'cancelled', undefined, rec.failureMessage || 'Subscription STK push timed out after 3 minutes').catch(() => {});
+                setError(rec.failureMessage || 'M-Pesa subscription payment timed out after 3 minutes. If money was deducted, click Check Safaricom or wait for reconnection.');
+                setSubPaymentStatus('idle');
+                setSubOrderId(null);
+              })
+              .catch(() => {
+                if (!isMounted || settled) return;
+                settled = true;
+                setError('Could not confirm payment status before timeout. Reconnect internet and try again or verify from your orders.');
+                setSubPaymentStatus('idle');
+                setSubOrderId(null);
+              });
           }
           return 0;
         }
@@ -271,6 +314,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     const completePaidProvisioning = async (confirmedReceipt: string, resolvedOrderId?: string) => {
       if (settled) return;
       settled = true;
+      resolvePendingStkCheckout(subOrderId, subCheckoutRequestId);
       if (subOrderId && (resolvedOrderId || confirmedReceipt)) {
         promoteOrderId(subOrderId, resolvedOrderId || confirmedReceipt, {
           mpesaRef: confirmedReceipt,
@@ -531,6 +575,33 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       }
     };
 
+    const handleSubOnline = () => {
+      if (!isMounted || settled) return;
+      setSubOffline(false);
+      apiReconcilePayment({
+        orderId: subOrderId,
+        checkoutRequestId: subCheckoutRequestId || undefined,
+        mode: 'paybill',
+      })
+        .then(async (rec) => {
+          if (!isMounted || settled) return;
+          if (rec.normalizedStatus === 'completed' && rec.callbackConfirmed && rec.mpesaRef) {
+            await completePaidProvisioning(rec.mpesaRef, rec.orderId);
+          } else {
+            pollSubscriptionStatus();
+          }
+        })
+        .catch(() => {
+          pollSubscriptionStatus();
+        });
+    };
+    const handleSubOffline = () => {
+      if (isMounted) setSubOffline(true);
+    };
+
+    window.addEventListener('online', handleSubOnline);
+    window.addEventListener('offline', handleSubOffline);
+
     pollSubscriptionStatus();
     const pollInterval = setInterval(pollSubscriptionStatus, 2000);
 
@@ -538,8 +609,44 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       isMounted = false;
       clearInterval(timerInterval);
       clearInterval(pollInterval);
+      window.removeEventListener('online', handleSubOnline);
+      window.removeEventListener('offline', handleSubOffline);
     };
   }, [subPaymentStatus, subOrderId, subLiveGateway, subCheckoutRequestId]);
+
+  const handleManualVerifySubSafaricom = async () => {
+    if (!subOrderId || subCheckingSafaricom) return;
+    setSubCheckingSafaricom(true);
+    try {
+      const rec = await apiReconcilePayment({
+        orderId: subOrderId,
+        checkoutRequestId: subCheckoutRequestId || undefined,
+        mode: 'paybill',
+      });
+      if (rec.normalizedStatus === 'completed' && rec.callbackConfirmed && rec.mpesaRef) {
+        onShowToast(`Payment confirmed by Safaricom (${rec.mpesaRef})! Activating store...`);
+        // Immediate poll/getOrder will pick up completed status via API/Firestore, or reload page data
+        const hdrs = await getBackendAuthHeaders();
+        await fetch(`/api/v1/payments/status/${encodeURIComponent(rec.orderId || subOrderId)}`, { headers: hdrs }).catch(() => {});
+      } else if (rec.normalizedStatus === 'insufficient_funds') {
+        resolvePendingStkCheckout(subOrderId, subCheckoutRequestId);
+        setError(`Insufficient balance on ${maskPhoneNumber(subPhone)}. Top up and try again.`);
+        setSubPaymentStatus('idle');
+        setSubOrderId(null);
+      } else if (rec.normalizedStatus === 'cancelled' || rec.normalizedStatus === 'failed') {
+        resolvePendingStkCheckout(subOrderId, subCheckoutRequestId);
+        setError(rec.failureMessage || 'Payment was not completed on M-Pesa.');
+        setSubPaymentStatus('idle');
+        setSubOrderId(null);
+      } else {
+        onShowToast('Safaricom still shows payment awaiting PIN entry. Keep waiting or finish entering PIN.');
+      }
+    } catch (err: any) {
+      onShowToast(err?.message || 'Unable to reach Safaricom right now. Check internet connection.');
+    } finally {
+      setSubCheckingSafaricom(false);
+    }
+  };
 
   if (!isOpen) return null;
 
@@ -659,10 +766,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
 
   // Allow login to an email's existing active store instead of throwing a duplicate-store error
   const handleExistingStoreAccess = async (existingStore: any, cleanEmail: string) => {
-    const activeSignedInEmail = normalizeEmail(userProfile?.email || auth.currentUser?.email);
+    const activeSignedInEmail = normalizeEmail(userProfile?.email || user?.email);
     const currentMatchesStore =
-      auth.currentUser &&
-      (auth.currentUser.uid === existingStore.ownerUid ||
+      user &&
+      (user.uid === existingStore.ownerUid ||
         activeSignedInEmail === cleanEmail);
 
     if (currentMatchesStore) {
@@ -999,11 +1106,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       // 1. Reuse signed-in user if email matches active profile email, or run unified signUpWithEmail
       let createdUser: any = null;
       const currentAuthMatches =
-        auth.currentUser &&
-        normalizeEmail(userProfile?.email || auth.currentUser.email) === cleanEmail;
+        user &&
+        normalizeEmail(userProfile?.email || user.email) === cleanEmail;
 
-      if (currentAuthMatches && auth.currentUser) {
-        createdUser = auth.currentUser;
+      if (currentAuthMatches && user) {
+        createdUser = user;
         try {
           await apiDeleteDoc('deleted_accounts', createdUser.uid);
         } catch (_) {}
@@ -1229,6 +1336,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       setSubOrderId(orderId);
       setSubCheckoutRequestId(stkData.checkoutRequestId || '');
       setSubLiveGateway(Boolean(stkData.liveGateway));
+      if (stkData.checkoutRequestId) {
+        trackPendingStkCheckout({
+          orderId,
+          checkoutRequestId: stkData.checkoutRequestId,
+          mode: 'paybill',
+          category: 'subscription',
+          label: `${planInfo.name} Store Plan`,
+          amount: planFee,
+        });
+      }
       setSubTimer(180);
       setSubPaymentStatus('waiting');
       onShowToast(stkData.customerMessage || `STK push prompt sent to ${maskPhoneNumber(cleanSubPhone)} for KSh ${planFee.toLocaleString()}.`);
@@ -2284,23 +2401,38 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                 )}
 
                 {subPaymentStatus === 'waiting' && (
-                  <div style={{ padding: '12px', background: '#ecfdf5', border: '1px solid #6ee7b7', borderRadius: '8px', textAlign: 'center', marginBottom: '12px', fontSize: '12px', color: '#065f46' }}>
+                  <div style={{ padding: '12px', background: subOffline ? '#fffbeb' : '#ecfdf5', border: `1px solid ${subOffline ? '#fcd34d' : '#6ee7b7'}`, borderRadius: '8px', textAlign: 'center', marginBottom: '12px', fontSize: '12px', color: subOffline ? '#92400e' : '#065f46' }}>
                     <div style={{ fontWeight: 'bold' }}>M-Pesa Paybill STK Push Sent to {maskPhoneNumber(subPhone)}</div>
                     <div style={{ marginTop: '3px' }}>Paybill Number: <strong style={{ fontFamily: 'monospace' }}>{paybillDisplayNumber}</strong> • Account: <strong style={{ fontFamily: 'monospace' }}>Subscription</strong></div>
-                    <div style={{ marginTop: '3px' }}>Please enter your M-Pesa PIN on your phone to complete activation ({subTimer}s)</div>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (subOrderId) {
-                          updateOrderStatus(subOrderId, 'cancelled', undefined, 'Subscription STK push cancelled by user').catch(() => {});
-                        }
-                        setSubPaymentStatus('idle');
-                        setSubOrderId(null);
-                      }}
-                      style={{ marginTop: '8px', padding: '5px 12px', borderRadius: '6px', background: '#fff', border: '1px solid #d1d5db', color: '#374151', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
-                    >
-                      Cancel Payment Request
-                    </button>
+                    {subOffline ? (
+                      <div style={{ marginTop: '4px', fontWeight: 700 }}>Internet paused — waiting to reconnect &amp; verify with Safaricom automatically.</div>
+                    ) : (
+                      <div style={{ marginTop: '3px' }}>Please enter your M-Pesa PIN on your phone to complete activation ({subTimer}s)</div>
+                    )}
+                    <div style={{ display: 'flex', justifyContent: 'center', gap: '8px', marginTop: '8px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={handleManualVerifySubSafaricom}
+                        disabled={subCheckingSafaricom}
+                        style={{ padding: '5px 12px', borderRadius: '6px', background: '#059669', border: 'none', color: '#ffffff', fontSize: '11px', fontWeight: 700, cursor: 'pointer', opacity: subCheckingSafaricom ? 0.6 : 1 }}
+                      >
+                        {subCheckingSafaricom ? 'Checking Safaricom...' : 'I Have Paid — Verify'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (subOrderId) {
+                            resolvePendingStkCheckout(subOrderId, subCheckoutRequestId);
+                            updateOrderStatus(subOrderId, 'cancelled', undefined, 'Subscription STK push cancelled by user').catch(() => {});
+                          }
+                          setSubPaymentStatus('idle');
+                          setSubOrderId(null);
+                        }}
+                        style={{ padding: '5px 12px', borderRadius: '6px', background: '#fff', border: '1px solid #d1d5db', color: '#374151', fontSize: '11px', fontWeight: 700, cursor: 'pointer' }}
+                      >
+                        Cancel Payment Request
+                      </button>
+                    </div>
                   </div>
                 )}
 

@@ -200,6 +200,70 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLicenseCard }) => {
           </div>
         )}
 
+        {/* Main Store Logo/Badge & WhatsApp Channel / Group Bar */}
+        {!currentStore && (siteSettings.whatsappChannelLink || siteSettings.supportWhatsApp || siteSettings.storeLogoUrl) && (
+          <div className="mb-6 pb-6 border-b border-gray-200 flex flex-col md:flex-row md:items-center justify-between gap-4 bg-emerald-50/50 p-4 sm:p-5 rounded-2xl border border-emerald-200 shadow-xs">
+            <div className="flex items-center gap-3">
+              {siteSettings.storeLogoUrl ? (
+                <img
+                  src={siteSettings.storeLogoUrl}
+                  alt={activeStoreName}
+                  className="w-11 h-11 rounded-xl object-cover border border-emerald-200 bg-white shrink-0 shadow-2xs"
+                />
+              ) : (
+                <div className="w-11 h-11 rounded-xl bg-[#0a9f35] text-white flex items-center justify-center font-black text-lg shrink-0 shadow-2xs">
+                  {(activeStoreName || 'B').trim().charAt(0).toUpperCase() || 'B'}
+                </div>
+              )}
+              <div>
+                <div className="font-extrabold text-sm sm:text-base text-gray-900 leading-tight flex flex-wrap items-center gap-2">
+                  <span>{activeStoreName}</span>
+                  {siteSettings.badge && (
+                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200">
+                      {siteSettings.badge}
+                    </span>
+                  )}
+                </div>
+                <div className="text-[11px] text-gray-600 mt-0.5">
+                  Official main store community updates &amp; customer WhatsApp support
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2.5">
+              {siteSettings.supportWhatsApp && formatWhatsAppNumber(siteSettings.supportWhatsApp) && (
+                <a
+                  href={`https://wa.me/${formatWhatsAppNumber(siteSettings.supportWhatsApp)}?text=${encodeURIComponent(`Hello ${activeStoreName}, I would like to make an inquiry.`)}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#25D366] hover:bg-[#1ebe5b] text-white text-xs font-black shadow-sm transition-all cursor-pointer"
+                  title="Chat directly on WhatsApp"
+                >
+                  <MessageCircle className="w-4 h-4 text-white fill-white" />
+                  <span>Chat on WhatsApp</span>
+                </a>
+              )}
+
+              {siteSettings.whatsappChannelLink && (
+                <a
+                  href={
+                    siteSettings.whatsappChannelLink.trim().startsWith('http')
+                      ? siteSettings.whatsappChannelLink.trim()
+                      : `https://${siteSettings.whatsappChannelLink.trim()}`
+                  }
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#075e54] hover:bg-[#128C7E] text-white text-xs font-black shadow-sm transition-all cursor-pointer"
+                  title="Join our WhatsApp channel or group"
+                >
+                  <Users className="w-4 h-4 text-white" />
+                  <span>Join our WhatsApp channel or group</span>
+                </a>
+              )}
+            </div>
+          </div>
+        )}
+
         {/* Store Verification Bar: Official Store QR Code & Operating License (Shown on both Main Store & Vendor Stores) */}
         <div className="mb-6 pb-6 border-b border-gray-200 flex flex-col lg:flex-row lg:items-center justify-between gap-4 bg-emerald-50/70 p-4 sm:p-5 rounded-2xl border border-emerald-200 shadow-2xs">
           <div className="flex items-center gap-3">

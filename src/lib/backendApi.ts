@@ -15,19 +15,60 @@ export interface BackendQueryOptions {
   limitCount?: number;
 }
 
+const SESSION_TOKEN_STORAGE_KEY = 'vidziko_sqlite_session_token';
+
+export function getBackendSessionToken(): string | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(SESSION_TOKEN_STORAGE_KEY);
+    return raw && raw.startsWith('vzk1.') ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function setBackendSessionToken(token: string | null | undefined): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    if (token && token.startsWith('vzk1.')) {
+      window.localStorage.setItem(SESSION_TOKEN_STORAGE_KEY, token);
+    } else {
+      window.localStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage errors in restricted iframes
+  }
+}
+
+export function clearBackendSessionToken(): void {
+  setBackendSessionToken(null);
+}
+
 export async function getBackendAuthHeaders(includeToken = true): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
-  if (includeToken && auth.currentUser) {
+  if (!includeToken) return headers;
+
+  const sqliteSessionToken = getBackendSessionToken();
+  if (sqliteSessionToken) {
+    headers['X-Session-Token'] = sqliteSessionToken;
+  }
+
+  if (auth.currentUser) {
     try {
       const token = await auth.currentUser.getIdToken();
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
+        return headers;
       }
     } catch {
-      // Ignore if session is transitioning
+      // Fallback seamlessly to SQLite session token if Firebase token refresh/quota fails
     }
+  }
+
+  if (sqliteSessionToken) {
+    headers['Authorization'] = `Bearer ${sqliteSessionToken}`;
   }
   return headers;
 }
@@ -271,7 +312,7 @@ export async function apiGetOffers<T = Record<string, any>>(
   const res = await requestJson<{ offers?: Array<T & { id: string }>; bundles?: Array<T & { id: string }> }>(
     `/api/v1/offers${qs ? `?${qs}` : ''}`,
     { method: 'GET' },
-    Boolean(auth.currentUser)
+    Boolean(auth.currentUser || getBackendSessionToken())
   );
   if (Array.isArray(res.offers)) return res.offers;
   if (Array.isArray(res.bundles)) return res.bundles;
@@ -448,3 +489,287 @@ export async function apiDispatchAirtime(orderId: string): Promise<{
     true
   );
 }
+
+export async function apiSyncCurrentUser(payload: {
+  email?: string | null;
+  displayName?: string | null;
+  phone?: string | null;
+  accountIntent?: 'store_owner' | 'agent' | 'customer';
+  storeId?: string | null;
+  storeSlug?: string | null;
+  storeNumber?: string | null;
+  statusOverride?: string;
+} = {}): Promise<{ success: boolean; created: boolean; user: import('../types').UserProfile; sessionToken?: string }> {
+  const res = await requestJson<{
+    success: boolean;
+    created: boolean;
+    user: import('../types').UserProfile;
+    sessionToken?: string;
+  }>(
+    '/api/v1/users/me',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+  if (res?.sessionToken) {
+    setBackendSessionToken(res.sessionToken);
+  }
+  return res;
+}
+
+export async function apiFetchMySession(): Promise<{
+  success: boolean;
+  created: boolean;
+  user: import('../types').UserProfile;
+  sessionToken?: string;
+}> {
+  const res = await requestJson<{
+    success: boolean;
+    created: boolean;
+    user: import('../types').UserProfile;
+    sessionToken?: string;
+  }>('/api/v1/users/me', { method: 'GET' }, true);
+  if (res?.sessionToken) {
+    setBackendSessionToken(res.sessionToken);
+  }
+  return res;
+}
+
+export async function apiUpdateCurrentUser(updates: {
+  displayName?: string;
+  phone?: string | null;
+  photoURL?: string | null;
+}): Promise<{ success: boolean; user: import('../types').UserProfile }> {
+  return requestJson(
+    '/api/v1/users/me',
+    {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+    },
+    true
+  );
+}
+
+export async function apiGetMyOrders<T = Record<string, any>>(): Promise<Array<T & { id: string }>> {
+  const res = await requestJson<{ orders?: Array<T & { id: string }> }>(
+    '/api/v1/users/me/orders',
+    { method: 'GET' },
+    true
+  );
+  return Array.isArray(res.orders) ? res.orders : [];
+}
+
+export async function apiGetMyPayments<T = Record<string, any>>(): Promise<Array<T & { id: string }>> {
+  const res = await requestJson<{ payments?: Array<T & { id: string }> }>(
+    '/api/v1/users/me/payments',
+    { method: 'GET' },
+    true
+  );
+  return Array.isArray(res.payments) ? res.payments : [];
+}
+
+export async function apiCreateManualPayment(payload: {
+  orderId: string;
+  paymentMethod?: 'paybill' | 'till';
+  payerPhone?: string;
+  mpesaCode?: string;
+}): Promise<{
+  success: boolean;
+  paymentId: string;
+  orderId: string;
+  status: string;
+  verified: boolean;
+  paymentMethod: string;
+  paybillNumber: string | null;
+  tillNumber: string | null;
+  accountReference: string | null;
+  exactAmount: number;
+  instructions: string[];
+}> {
+  return requestJson(
+    '/api/v1/payments/manual',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    Boolean(auth.currentUser || getBackendSessionToken())
+  );
+}
+
+export async function apiGetPayment<T = Record<string, any>>(paymentId: string): Promise<{
+  success: boolean;
+  payment: (T & { id: string }) | null;
+}> {
+  return requestJson(
+    `/api/v1/payments/${encodeURIComponent(paymentId)}`,
+    { method: 'GET' },
+    true
+  );
+}
+
+export async function apiVerifyStore(
+  storeSlugOrId: string,
+  token?: string
+): Promise<{ success: boolean; store?: import('../types').Store; message: string }> {
+  return requestJson(
+    '/api/v1/stores/verify',
+    {
+      method: 'POST',
+      body: JSON.stringify({ storeSlugOrId, token }),
+    },
+    Boolean(auth.currentUser || getBackendSessionToken())
+  );
+}
+
+export async function apiAdminGetDashboardStats(): Promise<{
+  totalUsers: number;
+  totalOffers: number;
+  activeOffers: number;
+  totalStores: number;
+  totalOrders: number;
+  completedOrders: number;
+  pendingOrders: number;
+  failedOrders: number;
+  totalRevenue: number;
+  successfulPayments: number;
+  pendingPayments: number;
+  failedPayments: number;
+}> {
+  const res = await requestJson<{ stats: any }>(
+    '/api/v1/admin/dashboard',
+    { method: 'GET' },
+    true
+  );
+  return res.stats;
+}
+
+export async function apiAdminGetPayments(params?: { status?: string; search?: string }): Promise<{
+  payments: Array<Record<string, any>>;
+  callbacks: Array<Record<string, any>>;
+}> {
+  const qs = new URLSearchParams();
+  if (params?.status) qs.set('status', params.status);
+  if (params?.search) qs.set('search', params.search);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  const res = await requestJson<{ payments?: any[]; callbacks?: any[] }>(
+    `/api/v1/admin/payments${query}`,
+    { method: 'GET' },
+    true
+  );
+  return {
+    payments: Array.isArray(res.payments) ? res.payments : [],
+    callbacks: Array.isArray(res.callbacks) ? res.callbacks : [],
+  };
+}
+
+export async function apiAdminReconcilePayment(
+  paymentId: string,
+  payload: { mpesaCode: string; paidAmount?: number }
+): Promise<{ success: boolean; paymentId: string; orderId: string; mpesaCode: string; message: string }> {
+  return requestJson(
+    `/api/v1/admin/payments/${encodeURIComponent(paymentId)}/reconcile`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+}
+
+export async function apiAdminGetActivities(): Promise<Array<Record<string, any>>> {
+  const res = await requestJson<{ activities?: any[] }>(
+    '/api/v1/admin/activities',
+    { method: 'GET' },
+    true
+  );
+  return Array.isArray(res.activities) ? res.activities : [];
+}
+
+export async function apiGetMyWallet(): Promise<{
+  wallet: import('../types').StoreWallet;
+  transactions: import('../types').WalletTransaction[];
+}> {
+  const res = await requestJson<{
+    wallet: import('../types').StoreWallet;
+    transactions?: import('../types').WalletTransaction[];
+  }>('/api/v1/wallets/me', { method: 'GET' }, true);
+  return {
+    wallet: res.wallet,
+    transactions: Array.isArray(res.transactions) ? res.transactions : [],
+  };
+}
+
+export async function apiRequestWalletWithdrawal(payload: {
+  amount: number;
+  phone: string;
+  note?: string;
+}): Promise<{
+  success: boolean;
+  transaction: import('../types').WalletTransaction;
+  wallet: import('../types').StoreWallet;
+  message?: string;
+}> {
+  return requestJson(
+    '/api/v1/wallets/withdraw',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+}
+
+export async function apiGetStoreSubscriptions(storeId: string): Promise<{
+  success: boolean;
+  store: import('../types').Store;
+  activeSubscription: Record<string, any> | null;
+  isActiveWithinPeriod: boolean;
+  remainingMs: number;
+  remainingDays: number;
+  subscriptions: Array<Record<string, any>>;
+}> {
+  return requestJson(
+    `/api/v1/stores/${encodeURIComponent(storeId)}/subscriptions`,
+    { method: 'GET' },
+    true
+  );
+}
+
+export async function apiActivateStoreSubscription(
+  storeId: string,
+  payload: {
+    planId?: string;
+    plan?: string;
+    planName?: string;
+    monthlyFee?: number;
+    amount?: number;
+    durationDays?: number;
+    mpesaReceipt?: string;
+    orderId?: string;
+  }
+): Promise<{
+  success: boolean;
+  store: import('../types').Store;
+  subscriptionRecord: Record<string, any>;
+  message?: string;
+}> {
+  return requestJson(
+    `/api/v1/stores/${encodeURIComponent(storeId)}/subscriptions/activate`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+}
+
+export async function apiAdminGetSubscriptions(): Promise<{
+  success: boolean;
+  summary: { total: number; active: number; expired: number; superseded: number };
+  subscriptions: Array<Record<string, any>>;
+}> {
+  return requestJson('/api/v1/admin/subscriptions', { method: 'GET' }, true);
+}
+

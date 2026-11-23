@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { auth, handleFirestoreError, isTransientNetworkFailure, OperationType, cleanFirestoreData } from '../lib/firebase';
 import {
+  apiActivateStoreSubscription,
   apiAddDoc,
   apiAdminCreateUser,
   apiAdminDeleteUser,
@@ -13,12 +14,14 @@ import {
   apiDeleteDoc,
   apiDeleteOffer,
   apiGetDoc,
+  apiGetMyOrders,
   apiGetOffers,
   apiQueryCollection,
   apiSetDoc,
   apiUpdateDoc,
   apiUpdateOffer,
   apiUpdateOrderStatus,
+  apiVerifyStore,
   getBackendAuthHeaders,
   SERVER_TIMESTAMP_SENTINEL,
 } from '../lib/backendApi';
@@ -340,19 +343,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
               });
               setOrders(docs.map((d) => ({ ...d.data, id: d.id } as Order)));
             } else {
-              const effectiveEmail = normalizeEmail(userProfile?.email || user.email);
-              const ownedStore = effectiveStores.find(
-                (s) => s.ownerUid === user.uid || (effectiveEmail && normalizeEmail(s.ownerEmail) === effectiveEmail)
-              );
-              const docs = await apiQueryCollection<Order>(
-                'orders',
-                ownedStore
-                  ? { filters: [{ field: 'storeId', op: '==', value: ownedStore.id }], limitCount: 150 }
-                  : { filters: [{ field: 'userId', op: '==', value: user.uid }], limitCount: 50 }
-              );
-              const loaded = docs.map((d) => ({ ...d.data, id: d.id } as Order));
-              loaded.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
-              setOrders(loaded);
+              const myOrders = await apiGetMyOrders<Order>();
+              setOrders(myOrders);
             }
           } catch (err) {
             console.warn('Orders backend sync notice:', err);
@@ -2149,40 +2141,30 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const activateStoreSubscription = async (storeId: string, subscription: StoreSubscription) => {
     try {
-      const planObj = subscriptionPlans.find((p) => p.id === subscription.plan);
-      const monthlyFee = subscription.monthlyFee ?? planObj?.price ?? 1000;
+      const planId = String(subscription.plan || subscription.planId || 'starter');
+      const planObj = subscriptionPlans.find((p) => p.id === planId);
+      const monthlyFee = subscription.monthlyFee ?? subscription.amount ?? planObj?.price ?? 1000;
       const durationDays = subscription.durationDays ?? planObj?.durationDays ?? 30;
       const planName = subscription.planName ?? planObj?.name ?? 'Store Subscription';
 
-      const enrichedSub: StoreSubscription = {
-        ...subscription,
+      const res = await apiActivateStoreSubscription(storeId, {
+        planId,
+        plan: planId,
         planName,
         monthlyFee,
-        price: monthlyFee,
+        amount: monthlyFee,
         durationDays,
-        status: 'active',
-      };
-
-      await apiUpdateDoc('stores', storeId, {
-        subscription: enrichedSub,
-        active: true,
-        verified: true,
-        verifiedAt: SERVER_TIMESTAMP_SENTINEL,
-        updatedAt: SERVER_TIMESTAMP_SENTINEL,
+        mpesaReceipt: subscription.mpesaReceipt || subscription.mpesaRef || undefined,
       });
 
-      setStores((prev) =>
-        prev.map((s) =>
-          s.id === storeId || s.slug === storeId
-            ? {
-                ...s,
-                subscription: { ...s.subscription, ...enrichedSub, status: 'active' },
-                active: true,
-                verified: true,
-              }
-            : s
-        )
-      );
+      if (res?.store) {
+        setStores((prev) =>
+          prev.some((s) => s.id === res.store.id || s.slug === res.store.slug)
+            ? prev.map((s) => (s.id === res.store.id || s.slug === res.store.slug ? res.store : s))
+            : [...prev, res.store]
+        );
+      }
+      syncPublicData().catch(() => {});
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `stores/${storeId}`);
       throw err;
@@ -2203,64 +2185,28 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const planId = customPlanId || targetStore.subscription?.plan || 'starter';
       const planObj = subscriptionPlans.find((p) => p.id === planId) || DEFAULT_SUBSCRIPTION_PLANS[0];
       const durationDays = customDurationDays || planObj?.durationDays || 30;
-      const now = new Date();
-      const expiresAt = new Date(Date.now() + durationDays * 24 * 60 * 60 * 1000).toISOString();
-      const mpesaReceipt = 'ADMIN-ACTIVATED-' + Math.random().toString(36).substring(2, 8).toUpperCase();
 
-      const subscriptionUpdate: StoreSubscription = {
-        plan: planId as StoreSubscriptionPlan,
+      const res = await apiActivateStoreSubscription(targetStore.id, {
+        planId,
+        plan: planId,
         planName: planObj?.name || 'Starter Store (Admin Activated)',
-        status: 'active',
         monthlyFee: planObj?.price ?? 1000,
-        price: planObj?.price ?? 1000,
-        billingCycle: 'monthly',
+        amount: planObj?.price ?? 1000,
         durationDays,
-        activatedAt: now.toISOString(),
-        paidAt: now.toISOString(),
-        expiresAt,
-        mpesaReceipt,
-      };
+      });
 
-      await apiUpdateDoc(
-        'stores',
-        targetStore.id,
-        cleanFirestoreData({
-          active: true,
-          verified: true,
-          verifiedAt: SERVER_TIMESTAMP_SENTINEL,
-          subscription: subscriptionUpdate,
-          updatedAt: SERVER_TIMESTAMP_SENTINEL,
-        })
-      );
-
-      if (targetStore.ownerUid) {
-        try {
-          await apiUpdateDoc('users', targetStore.ownerUid, {
-            status: 'approved',
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          });
-        } catch (uErr) {
-          console.warn('Owner account approval notice during admin activate:', uErr);
-        }
+      if (res?.store) {
+        setStores((prev) =>
+          prev.map((s) => (s.id === targetStore.id ? res.store : s))
+        );
       }
-
-      setStores((prev) =>
-        prev.map((s) =>
-          s.id === targetStore.id
-            ? {
-                ...s,
-                active: true,
-                verified: true,
-                verifiedAt: now.toISOString(),
-                subscription: subscriptionUpdate,
-              }
-            : s
-        )
-      );
+      syncPublicData().catch(() => {});
 
       return {
         success: true,
-        message: `Store "${targetStore.name}" is now live and accessible to everyone at /?store=${targetStore.slug}`,
+        message:
+          res?.message ||
+          `Store "${targetStore.name}" is now live and accessible to everyone at /?store=${targetStore.slug}`,
       };
     } catch (err: any) {
       handleFirestoreError(err, OperationType.UPDATE, `stores/${storeId}`);
@@ -2273,89 +2219,16 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     token?: string
   ): Promise<{ success: boolean; store?: Store; message: string }> => {
     try {
-      const cleanTarget = storeSlugOrId.toLowerCase().trim();
-      let targetStore = stores.find(
-        (s) => s.slug?.toLowerCase() === cleanTarget || s.id === cleanTarget || (token && s.id === token)
-      );
-
-      if (!targetStore) {
-        const snap = await apiQueryCollection<Store>('stores', {
-          filters: [{ field: 'slug', op: '==', value: cleanTarget }],
-          limitCount: 1,
-        });
-        if (snap.length > 0) {
-          targetStore = { ...snap[0].data, id: snap[0].id } as Store;
-        } else if (token) {
-          const docSnap = await apiGetDoc<Store>('stores', token);
-          if (docSnap.exists && docSnap.data) {
-            targetStore = { ...docSnap.data, id: docSnap.id } as Store;
-          }
-        }
+      const res = await apiVerifyStore(storeSlugOrId, token);
+      if (res.success && res.store) {
+        const verifiedStore = res.store;
+        setStores((prev) =>
+          prev.some((s) => s.id === verifiedStore.id)
+            ? prev.map((s) => (s.id === verifiedStore.id ? verifiedStore : s))
+            : [...prev, verifiedStore]
+        );
       }
-
-      if (!targetStore) {
-        return { success: false, message: 'Store not found or has been removed.' };
-      }
-
-      await apiUpdateDoc(
-        'stores',
-        targetStore.id,
-        cleanFirestoreData({
-          verified: true,
-          active: true,
-          'subscription.status': 'active',
-          verifiedAt: SERVER_TIMESTAMP_SENTINEL,
-          updatedAt: SERVER_TIMESTAMP_SENTINEL,
-        })
-      );
-
-      if (targetStore.ownerUid) {
-        try {
-          await apiUpdateDoc(
-            'users',
-            targetStore.ownerUid,
-            cleanFirestoreData({
-              status: 'approved',
-              emailVerified: true,
-              updatedAt: SERVER_TIMESTAMP_SENTINEL,
-            })
-          );
-        } catch (uErr) {
-          console.warn('Owner status update notice:', uErr);
-        }
-      }
-
-      setStores((prev) =>
-        prev.map((s) =>
-          s.id === targetStore!.id
-            ? {
-                ...s,
-                verified: true,
-                active: true,
-                subscription: {
-                  ...s.subscription,
-                  status: 'active',
-                },
-              }
-            : s
-        )
-      );
-
-      const updatedStore: Store = {
-        ...targetStore,
-        verified: true,
-        active: true,
-        subscription: {
-          ...targetStore.subscription,
-          status: 'active',
-        },
-      };
-
-      return {
-        success: true,
-        store: updatedStore,
-        message: `Store "${targetStore.name}" is now verified & active!`,
-      };
+      return res;
     } catch (err: any) {
       console.warn('verifyStore notice:', err);
       return { success: false, message: err?.message || 'Verification failed.' };
