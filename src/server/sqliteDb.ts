@@ -1,14 +1,231 @@
-import Database from 'better-sqlite3';
+import type Database from 'better-sqlite3';
 import crypto from 'crypto';
 import fs from 'fs';
+import { createRequire } from 'module';
 import os from 'os';
 import path from 'path';
+import { pathToFileURL } from 'url';
 
-export const SQLITE_DATA_ENV_KEY = 'SQLITE_DATA_PATH';
-export const DEFAULT_SQLITE_DATA_KEY = 'DAT_SQLITE3';
+export const SQLITE_DATA_ENV_KEY = 'sqlite_data_path';
+export const DEFAULT_SQLITE_DATA_KEY = 'dat_sqlite3';
 
 let dbInstance: Database.Database | null = null;
 let schemaInitialized = false;
+let activeSqliteDriver: 'better-sqlite3' | 'node:sqlite' | 'uninitialized' = 'uninitialized';
+
+function getSafeRequire(): NodeRequire {
+  try {
+    const metaUrl =
+      typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url
+        ? import.meta.url
+        : pathToFileURL(path.join(process.cwd(), 'package.json')).href;
+    return createRequire(metaUrl);
+  } catch {
+    if (typeof require === 'function') {
+      return require;
+    }
+    throw new Error('Module loader require() is unavailable in this runtime.');
+  }
+}
+
+function findPrebuiltBetterSqliteBinding(): string | null {
+  const isMusl = (() => {
+    if (process.platform !== 'linux') return false;
+    try {
+      const maps = fs.readFileSync('/proc/self/maps', 'latin1');
+      if (/\/ld-musl-[^/\s]*\.so/.test(maps)) return true;
+      if (/\/(?:ld-linux[^/\s]*|libc)\.so\.\d/.test(maps)) return false;
+    } catch {
+      // Ignore probe error
+    }
+    return false;
+  })();
+
+  const target = `${isMusl ? 'linuxmusl' : process.platform}-${process.arch}`;
+  const candidateRelPaths = [
+    path.join('node_modules', 'better-sqlite3', 'prebuilds', `${target}.node`),
+    path.join('node_modules', 'better-sqlite3', 'build', 'Release', 'better_sqlite3.node'),
+  ];
+
+  const baseDirs = new Set<string>([process.cwd()]);
+  try {
+    if (typeof import.meta !== 'undefined' && typeof import.meta.url === 'string' && import.meta.url) {
+      let dir = path.dirname(new URL(import.meta.url).pathname);
+      for (let i = 0; i < 6; i++) {
+        baseDirs.add(dir);
+        const parent = path.dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
+      }
+    }
+  } catch {
+    // Ignore URL resolution error
+  }
+
+  for (const base of baseDirs) {
+    for (const rel of candidateRelPaths) {
+      const full = path.join(base, rel);
+      if (fs.existsSync(full)) {
+        return full;
+      }
+    }
+  }
+  return null;
+}
+
+function normalizeSqliteBindValue(val: unknown): any {
+  if (val === undefined || val === null) return null;
+  if (typeof val === 'boolean') return val ? 1 : 0;
+  if (val instanceof Date) return val.toISOString();
+  if (typeof val === 'number' || typeof val === 'string' || typeof val === 'bigint' || Buffer.isBuffer(val) || val instanceof Uint8Array) {
+    return val;
+  }
+  return String(val);
+}
+
+function normalizeSqliteBindArgs(args: any[]): any[] {
+  if (args.length === 1 && Array.isArray(args[0])) {
+    return args[0].map(normalizeSqliteBindValue);
+  }
+  return args.map(normalizeSqliteBindValue);
+}
+
+function openNodeSqliteCompat(dbPath: string, options?: { readonly?: boolean }): Database.Database {
+  const req = getSafeRequire();
+  const nodeSqlite = req('node:sqlite') as { DatabaseSync: new (path: string, opts?: { readOnly?: boolean }) => any };
+  const rawDb = options?.readonly
+    ? new nodeSqlite.DatabaseSync(dbPath, { readOnly: true })
+    : new nodeSqlite.DatabaseSync(dbPath);
+  let txDepth = 0;
+
+  const compat: any = {
+    open: true,
+    readonly: Boolean(options?.readonly),
+    name: dbPath,
+    inTransaction: false,
+    prepare(sql: string) {
+      const stmt = rawDb.prepare(sql);
+      return {
+        run(...args: any[]) {
+          const bound = normalizeSqliteBindArgs(args);
+          const res = stmt.run(...bound);
+          return {
+            changes: Number(res?.changes ?? 0),
+            lastInsertRowid: res?.lastInsertRowid ?? 0,
+          };
+        },
+        get(...args: any[]) {
+          const bound = normalizeSqliteBindArgs(args);
+          const row = stmt.get(...bound);
+          return row && typeof row === 'object' ? { ...row } : row;
+        },
+        all(...args: any[]) {
+          const bound = normalizeSqliteBindArgs(args);
+          const rows = stmt.all(...bound);
+          return Array.isArray(rows) ? rows.map((r) => (r && typeof r === 'object' ? { ...r } : r)) : [];
+        },
+      };
+    },
+    exec(sql: string) {
+      rawDb.exec(sql);
+      return compat;
+    },
+    pragma(pragmaSql: string, pragmaOpts?: { simple?: boolean }) {
+      const clean = String(pragmaSql || '').trim();
+      if (!clean) return undefined;
+      if (clean.includes('=')) {
+        rawDb.exec(`PRAGMA ${clean}`);
+        return undefined;
+      }
+      const rows = compat.prepare(`PRAGMA ${clean}`).all();
+      if (pragmaOpts?.simple) {
+        const first = rows[0];
+        if (first && typeof first === 'object') {
+          return Object.values(first)[0];
+        }
+        return first;
+      }
+      return rows;
+    },
+    transaction<T extends (...args: any[]) => any>(fn: T) {
+      const runTx = (...args: Parameters<T>): ReturnType<T> => {
+        const isRoot = txDepth === 0;
+        const spName = `vzk_sp_${txDepth}`;
+        txDepth += 1;
+        compat.inTransaction = true;
+        rawDb.exec(isRoot ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${spName}`);
+        try {
+          const result = fn(...args);
+          rawDb.exec(isRoot ? 'COMMIT' : `RELEASE SAVEPOINT ${spName}`);
+          return result;
+        } catch (err) {
+          try {
+            if (isRoot) {
+              rawDb.exec('ROLLBACK');
+            } else {
+              rawDb.exec(`ROLLBACK TO SAVEPOINT ${spName}; RELEASE SAVEPOINT ${spName};`);
+            }
+          } catch {
+            // Ignore rollback error
+          }
+          throw err;
+        } finally {
+          txDepth = Math.max(0, txDepth - 1);
+          compat.inTransaction = txDepth > 0;
+        }
+      };
+      const wrapped = runTx as any;
+      wrapped.default = runTx;
+      wrapped.deferred = runTx;
+      wrapped.immediate = runTx;
+      wrapped.exclusive = runTx;
+      return wrapped;
+    },
+    close() {
+      compat.open = false;
+      rawDb.close();
+      return compat;
+    },
+  };
+
+  activeSqliteDriver = 'node:sqlite';
+  return compat as Database.Database;
+}
+
+function openSqliteDatabase(dbPath: string, options?: { readonly?: boolean }): Database.Database {
+  let betterErr: unknown = null;
+  try {
+    const req = getSafeRequire();
+    const BetterSqlite = req('better-sqlite3') as typeof Database;
+    try {
+      const instance = new BetterSqlite(dbPath, options as any);
+      activeSqliteDriver = 'better-sqlite3';
+      return instance;
+    } catch (firstOpenErr) {
+      const nativeBinding = findPrebuiltBetterSqliteBinding();
+      if (nativeBinding) {
+        const instance = new BetterSqlite(dbPath, { ...(options || {}), nativeBinding } as any);
+        activeSqliteDriver = 'better-sqlite3';
+        return instance;
+      }
+      throw firstOpenErr;
+    }
+  } catch (err) {
+    betterErr = err;
+  }
+
+  try {
+    return openNodeSqliteCompat(dbPath, options);
+  } catch (nodeSqliteErr: any) {
+    const bMsg = betterErr instanceof Error ? betterErr.message : String(betterErr || '');
+    const nMsg = nodeSqliteErr instanceof Error ? nodeSqliteErr.message : String(nodeSqliteErr || '');
+    throw new Error(`Unable to initialize SQLite driver (better-sqlite3: ${bMsg}; node:sqlite: ${nMsg}).`);
+  }
+}
+
+export function getActiveSqliteDriverName(): 'better-sqlite3' | 'node:sqlite' | 'uninitialized' {
+  return activeSqliteDriver;
+}
 
 function isDirWritable(dirPath: string): boolean {
   try {
@@ -36,8 +253,8 @@ function resolveConfiguredPath(rawValue: string): string {
     return path.isAbsolute(clean) ? clean : path.resolve(process.cwd(), clean);
   }
 
-  // Literal storage key such as DAT_SQLITE3 -> data/DAT_SQLITE3.db
-  return path.resolve(process.cwd(), 'data', `${clean}.db`);
+  // Literal storage key such as dat_sqlite3 -> data/dat_sqlite3.db
+  return path.resolve(process.cwd(), 'data', `${clean.toLowerCase()}.db`);
 }
 
 function migrateLegacyDbIfNeeded(targetDbPath: string): void {
@@ -45,6 +262,7 @@ function migrateLegacyDbIfNeeded(targetDbPath: string): void {
 
   const candidates = [
     path.resolve(process.cwd(), 'data', `${DEFAULT_SQLITE_DATA_KEY}.db`),
+    path.resolve(process.cwd(), 'data', 'DAT_SQLITE3.db'),
     path.resolve(process.cwd(), 'data', 'vidziko.db'),
   ].filter((p) => path.resolve(p) !== path.resolve(targetDbPath) && fs.existsSync(p));
 
@@ -54,7 +272,7 @@ function migrateLegacyDbIfNeeded(targetDbPath: string): void {
   try {
     // Checkpoint any WAL frames into the primary file before copying so zero data is lost
     try {
-      const legacy = new Database(sourcePath);
+      const legacy = openSqliteDatabase(sourcePath, { readonly: false });
       legacy.pragma('wal_checkpoint(TRUNCATE)');
       legacy.close();
     } catch {
@@ -72,12 +290,26 @@ function migrateLegacyDbIfNeeded(targetDbPath: string): void {
   }
 }
 
+function readEnvAnyCase(keys: string[]): string {
+  for (const key of keys) {
+    const lower = key.toLowerCase();
+    for (const [k, v] of Object.entries(process.env)) {
+      if (k.toLowerCase() === lower && typeof v === 'string' && v.trim() !== '') {
+        return v.trim();
+      }
+    }
+  }
+  return '';
+}
+
 export function getSqliteDataKey(): string {
-  return (
-    process.env.SQLITE_DATA_PATH ||
-    process.env.SQLITE_DB_PATH ||
-    DEFAULT_SQLITE_DATA_KEY
-  ).trim() || DEFAULT_SQLITE_DATA_KEY;
+  const raw = readEnvAnyCase(['sqlite_data_path', 'sqlite_db_path']) || DEFAULT_SQLITE_DATA_KEY;
+  const looksLikeFilePath =
+    raw.includes('/') ||
+    raw.includes('\\') ||
+    raw.startsWith('.') ||
+    /\.(db|sqlite|sqlite3)$/i.test(raw);
+  return looksLikeFilePath ? raw : raw.toLowerCase();
 }
 
 export function getSqliteDbPath(): string {
@@ -106,14 +338,22 @@ export function getSqliteDb(): Database.Database {
 
   migrateLegacyDbIfNeeded(dbPath);
 
-  const db = new Database(dbPath);
-  db.pragma('journal_mode = WAL');
-  db.pragma('synchronous = NORMAL');
-  db.pragma('busy_timeout = 10000');
-  db.pragma('cache_size = -64000');
-  db.pragma('temp_store = MEMORY');
-  db.pragma('mmap_size = 268435456');
-  db.pragma('foreign_keys = ON');
+  const db = openSqliteDatabase(dbPath);
+  for (const pragmaSql of [
+    'journal_mode = WAL',
+    'synchronous = NORMAL',
+    'busy_timeout = 10000',
+    'cache_size = -64000',
+    'temp_store = MEMORY',
+    'mmap_size = 268435456',
+    'foreign_keys = ON',
+  ]) {
+    try {
+      db.pragma(pragmaSql);
+    } catch {
+      // Serverless /tmp filesystems may reject mmap_size or WAL; continue safely
+    }
+  }
 
   initializeSchema(db);
   runInitialMigrationsAndSeed(db);
@@ -236,6 +476,7 @@ function initializeSchema(db: Database.Database): void {
       validity TEXT NOT NULL,
       price REAL NOT NULL,
       original_price REAL,
+      commission REAL NOT NULL DEFAULT 0,
       image_url TEXT,
       tag TEXT,
       active INTEGER NOT NULL DEFAULT 1,
@@ -558,6 +799,13 @@ function initializeSchema(db: Database.Database): void {
     }
   }
   db.exec(`CREATE INDEX IF NOT EXISTS idx_stores_sub_status_exp ON stores(subscription_status, subscription_expires_at)`);
+
+  const offerCols = new Set(
+    (db.prepare('PRAGMA table_info(offers)').all() as Array<{ name: string }>).map((c) => c.name)
+  );
+  if (!offerCols.has('commission')) {
+    db.exec('ALTER TABLE offers ADD COLUMN commission REAL NOT NULL DEFAULT 0');
+  }
 }
 
 function toTimestampObj(iso: string): { seconds: number; nanoseconds: number } {
@@ -572,14 +820,12 @@ function toTimestampObj(iso: string): { seconds: number; nanoseconds: number } {
 function runInitialMigrationsAndSeed(db: Database.Database): void {
   const seedKey = 'v1_initial_seed';
   const existing = db.prepare('SELECT key FROM schema_migrations WHERE key = ?').get(seedKey) as { key?: string } | undefined;
-  if (existing?.key) {
-    return;
-  }
 
-  const nowIso = new Date().toISOString();
-  const nowTs = toTimestampObj(nowIso);
+  if (!existing?.key) {
+    const nowIso = new Date().toISOString();
+    const nowTs = toTimestampObj(nowIso);
 
-  const tx = db.transaction(() => {
+    const tx = db.transaction(() => {
     const defaultRoles = [
       {
         id: 'super_admin',
@@ -677,7 +923,7 @@ function runInitialMigrationsAndSeed(db: Database.Database): void {
       supportPhone: '0114429864',
       supportWhatsApp: '0114429864',
       supportEmail: 'bingwadatasolutions@gmail.com',
-      paybillNumber: process.env.short_code || '1446558',
+      paybillNumber: readEnvAnyCase(['short_code']) || '1446558',
       accountName: 'BINGWA DATA',
       announcement: '',
       showAnnouncement: false,
@@ -694,12 +940,34 @@ function runInitialMigrationsAndSeed(db: Database.Database): void {
 
     const defaultPlans = [
       {
+        id: 'free',
+        name: 'Free Store Plan',
+        price: 0,
+        period: 'per month',
+        durationDays: 30,
+        features: [
+          'Free KSh 0 store activation',
+          'Earns 50% (half) of product commission',
+          'Custom Store URL link',
+          'Direct M-Pesa STK processing',
+        ],
+        active: true,
+        order: 0,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      },
+      {
         id: 'starter',
         name: 'Starter Store',
         price: 1000,
         period: 'per month',
         durationDays: 30,
-        features: ['Custom Store URL link', 'Up to 25 custom products', 'Central M-Pesa processing', 'Standard analytics'],
+        features: [
+          'Earns 100% full product commission',
+          'Custom Store URL link',
+          'Up to 25 custom products',
+          'Central M-Pesa processing',
+        ],
         active: true,
         order: 1,
         createdAt: nowTs,
@@ -711,7 +979,12 @@ function runInitialMigrationsAndSeed(db: Database.Database): void {
         price: 2500,
         period: 'per month',
         durationDays: 30,
-        features: ['Unlimited custom products', 'Custom Paybill / Till badge', 'Priority order dispatch', 'Live daily ledger & sales stats'],
+        features: [
+          'Earns 100% full product commission',
+          'Unlimited custom products',
+          'Custom Paybill / Till badge',
+          'Live daily ledger & sales stats',
+        ],
         active: true,
         order: 2,
         popular: true,
@@ -724,7 +997,12 @@ function runInitialMigrationsAndSeed(db: Database.Database): void {
         price: 5000,
         period: 'per month',
         durationDays: 30,
-        features: ['Multi-agent team linking', 'Zero platform fees', 'Dedicated carrier routing', '24/7 VIP technical account manager'],
+        features: [
+          'Earns 100% full product commission',
+          'Multi-agent team linking',
+          'Dedicated carrier routing',
+          '24/7 VIP technical account manager',
+        ],
         active: true,
         order: 3,
         createdAt: nowTs,
@@ -954,9 +1232,10 @@ function runInitialMigrationsAndSeed(db: Database.Database): void {
     }
 
     db.prepare('INSERT INTO schema_migrations (key, applied_at) VALUES (?, ?)').run(seedKey, nowIso);
-  });
+    });
 
-  tx();
+    tx();
+  }
 
   // v2 migration: backfill store subscription columns & ledger from existing stores JSON
   const v2Key = 'v2_store_subscriptions_upgrade';
@@ -1054,5 +1333,45 @@ function runInitialMigrationsAndSeed(db: Database.Database): void {
       db.prepare('INSERT INTO schema_migrations (key, applied_at) VALUES (?, ?)').run(v2Key, nowIso);
     });
     v2Tx();
+  }
+
+  // v3 migration: ensure KSh 0 Free Store Plan exists on existing databases
+  const v3Key = 'v3_free_plan_and_offer_commission';
+  const v3Done = db.prepare('SELECT key FROM schema_migrations WHERE key = ?').get(v3Key);
+  if (!v3Done) {
+    const v3Tx = db.transaction(() => {
+      const nowIso = new Date().toISOString();
+      const nowTs = {
+        seconds: Math.floor(Date.now() / 1000),
+        nanoseconds: 0,
+      };
+      const existingFree = db.prepare('SELECT id FROM subscription_plans WHERE price <= 0 LIMIT 1').get();
+      if (!existingFree) {
+        const freePlan = {
+          id: 'free',
+          name: 'Free Store Plan',
+          price: 0,
+          period: 'per month',
+          durationDays: 30,
+          features: [
+            'Free KSh 0 store activation',
+            'Earns 50% (half) of product commission',
+            'Custom Store URL link',
+            'Direct M-Pesa STK processing',
+          ],
+          active: true,
+          order: 0,
+          createdAt: nowTs,
+          updatedAt: nowTs,
+        };
+        db.prepare(`
+          INSERT OR IGNORE INTO subscription_plans
+          (id, name, price, duration_days, active, sort_order, created_at, updated_at, data_json)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(freePlan.id, freePlan.name, 0, 30, 1, 0, nowIso, nowIso, JSON.stringify(freePlan));
+      }
+      db.prepare('INSERT INTO schema_migrations (key, applied_at) VALUES (?, ?)').run(v3Key, nowIso);
+    });
+    v3Tx();
   }
 }

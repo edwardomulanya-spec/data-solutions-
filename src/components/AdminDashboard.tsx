@@ -20,6 +20,8 @@ import {
   SubscriptionPlanItem,
   AccountChangeRequest,
   InstalipaConfigSummary,
+  StoreWallet,
+  WalletTransaction,
 } from '../types';
 import {
   DEFAULT_CHECKOUT_GUIDE,
@@ -36,6 +38,10 @@ import {
   apiAdminGetPayments,
   apiAdminReconcilePayment,
   apiAdminGetActivities,
+  apiAdminGetWallets,
+  apiAdminCreditStoreWallet,
+  apiAdminProcessWalletWithdrawal,
+  apiAdminSetOfferCommission,
   resolveApiUrl,
 } from '../lib/backendApi';
 import {
@@ -106,7 +112,8 @@ import {
   BarChart3,
   AlertTriangle,
   UserCog,
-  ArrowLeft
+  ArrowLeft,
+  Wallet
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -128,7 +135,7 @@ interface AdminDashboardProps {
   onOpenLicenseCard?: (target: string) => void;
 }
 
-type AdminTab = 'users' | 'roles' | 'bundles' | 'referrals' | 'stores' | 'sales' | 'reviews' | 'orders' | 'content' | 'mpesa' | 'analytics';
+type AdminTab = 'users' | 'roles' | 'bundles' | 'referrals' | 'stores' | 'wallets' | 'sales' | 'reviews' | 'orders' | 'content' | 'mpesa' | 'analytics';
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose, onShowToast, onOpenLicenseCard }) => {
   const { user, userProfile, isAdmin, hasPermission } = useAuth();
@@ -266,6 +273,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
   // Store Subscription Management State
   const [editingStoreSub, setEditingStoreSub] = useState<Store | null>(null);
+
+  // Store Wallets & Per-Product Commission Modal State
+  const [adminWallets, setAdminWallets] = useState<StoreWallet[]>([]);
+  const [adminWalletTxs, setAdminWalletTxs] = useState<WalletTransaction[]>([]);
+  const [loadingWallets, setLoadingWallets] = useState(false);
+  const [creditUid, setCreditUid] = useState('');
+  const [creditAmount, setCreditAmount] = useState('');
+  const [creditNote, setCreditNote] = useState('');
+  const [creditingWallet, setCreditingWallet] = useState(false);
+  const [processingWithdrawalId, setProcessingWithdrawalId] = useState<string | null>(null);
+  const [withdrawalReceiptMap, setWithdrawalReceiptMap] = useState<Record<string, string>>({});
+  const [commissionModalStore, setCommissionModalStore] = useState<Store | null>(null);
+  const [commissionDraftMap, setCommissionDraftMap] = useState<Record<string, string>>({});
+  const [savingOfferCommissionId, setSavingOfferCommissionId] = useState<string | null>(null);
 
   // Super Admin: Resend Store Activation Notification Email State
   const [resendingStoreNotification, setResendingStoreNotification] = useState<Store | null>(null);
@@ -407,7 +428,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     callbackUrl: string;
     vercelEnvKeys: Array<{
       key: string;
-      group: 'shared' | 'till' | 'paybill';
+      group: 'shared' | 'till' | 'paybill' | 'instalipa';
       required: boolean;
       isSecret: boolean;
       description: string;
@@ -658,6 +679,100 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     }
   };
 
+  const fetchAdminWalletsLedger = async () => {
+    setLoadingWallets(true);
+    try {
+      const res = await apiAdminGetWallets();
+      setAdminWallets(res.wallets || []);
+      setAdminWalletTxs(res.transactions || []);
+      if (!creditUid && res.wallets.length > 0) {
+        setCreditUid(res.wallets[0].uid);
+      }
+    } catch (err: any) {
+      console.warn('Wallet ledger load notice:', err);
+    } finally {
+      setLoadingWallets(false);
+    }
+  };
+
+  const handleAdminCreditWallet = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const amt = Number(creditAmount);
+    const targetWallet = adminWallets.find((w) => w.uid === creditUid);
+    if (!creditUid || !Number.isFinite(amt) || amt <= 0) {
+      onShowToast('Select a store owner and enter a positive KSh amount.');
+      return;
+    }
+    setCreditingWallet(true);
+    try {
+      await apiAdminCreditStoreWallet({
+        uid: creditUid,
+        amount: amt,
+        storeId: targetWallet?.storeId || null,
+        storeName: targetWallet?.storeName || null,
+        storeSlug: targetWallet?.storeSlug || null,
+        ownerEmail: targetWallet?.ownerEmail || null,
+        ownerName: targetWallet?.ownerName || null,
+        phone: targetWallet?.phone || null,
+        note: creditNote.trim() || 'Super Admin manual commission credit',
+      });
+      setCreditAmount('');
+      setCreditNote('');
+      await fetchAdminWalletsLedger();
+      onShowToast(`Credited KSh ${amt.toLocaleString()} to ${targetWallet?.storeName || targetWallet?.ownerEmail || creditUid}.`);
+    } catch (err: any) {
+      onShowToast(err?.message || 'Failed to credit store wallet.');
+    } finally {
+      setCreditingWallet(false);
+    }
+  };
+
+  const handleAdminProcessWithdrawal = async (txId: string, action: 'approve' | 'reject') => {
+    setProcessingWithdrawalId(txId);
+    try {
+      const mpesaReceipt = (withdrawalReceiptMap[txId] || '').trim() || undefined;
+      await apiAdminProcessWalletWithdrawal(txId, { action, mpesaReceipt });
+      await fetchAdminWalletsLedger();
+      onShowToast(action === 'approve' ? 'Withdrawal marked as paid.' : 'Withdrawal request rejected.');
+    } catch (err: any) {
+      onShowToast(err?.message || 'Failed to process withdrawal.');
+    } finally {
+      setProcessingWithdrawalId(null);
+    }
+  };
+
+  const openStoreCommissionModal = (store: Store) => {
+    const storeOffers = allBundles.filter((b) => b.storeId === store.id);
+    const drafts: Record<string, string> = {};
+    storeOffers.forEach((b) => {
+      drafts[b.id] = String(b.commission ?? 0);
+    });
+    setCommissionDraftMap(drafts);
+    setCommissionModalStore(store);
+  };
+
+  const handleSaveOfferCommission = async (offerId: string) => {
+    if (!isSuperAdminAccount) {
+      onShowToast('Only Super Admin can set product commissions.');
+      return;
+    }
+    const raw = Number(commissionDraftMap[offerId] ?? 0);
+    if (!Number.isFinite(raw) || raw < 0) {
+      onShowToast('Commission must be KSh 0 or greater.');
+      return;
+    }
+    setSavingOfferCommissionId(offerId);
+    try {
+      const res = await apiAdminSetOfferCommission(offerId, raw);
+      await refreshAdminData();
+      onShowToast(res.message || `Commission updated to KSh ${raw}.`);
+    } catch (err: any) {
+      onShowToast(err?.message || 'Failed to update product commission.');
+    } finally {
+      setSavingOfferCommissionId(null);
+    }
+  };
+
   useEffect(() => {
     if (isOpen && activeTab === 'mpesa') {
       fetchVercelMpesaConfig();
@@ -665,6 +780,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
       if (isSuperAdminAccount) {
         fetchInstalipaConfig();
       }
+    }
+    if (isOpen && activeTab === 'wallets') {
+      fetchAdminWalletsLedger();
     }
     if (isOpen && activeTab === 'analytics') {
       setLoadingHealth(true);
@@ -735,27 +853,38 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
   const handleCopyAllVercelEnvKeys = () => {
     const template = [
-      '# === BUY NOW (TILL NUMBER 4979027 — NO ACCOUNT NUMBER) ===',
+      '# === buy now (till number 4979027 — no account number) ===',
       'till_consumer_key=',
       'till_consumer_secret_key=',
       'till_pass_key=',
       'till_short_code=4979027',
-      '# Set till_store_number to your M-Pesa Store/HO Number from M-Pesa Org Portal if different from 4979027:',
+      '# set till_store_number to your m-pesa store/ho number if different from 4979027:',
       'till_store_number=',
       '',
-      '# === GIFT A FRIEND (PAYBILL NUMBER 1446558 — ACCOUNT NO. = OFFER RECIPIENT) ===',
+      '# === gift a friend (paybill number 1446558 — account no. = offer recipient) ===',
       'consumer_key=',
       'consumer_secret_key=',
       'pass_key=',
       'short_code=1446558',
       '',
-      '# === SHARED DARAJA & SQLITE SETTINGS (VERCEL, CLOUDFLARE & SERVER) ===',
-      'MPESA_ENV=production',
-      'MPESA_CALLBACK_URL=https://your-domain.com/api/v1/payments/callback',
-      'SQLITE_DATA_PATH=DAT_SQLITE3',
+      '# === instalipa / instapay airtime disbursement ===',
+      'instalipa_api_key=',
+      'instalipa_secret_key=',
+      'instalipa_account_id=',
+      'instalipa_airtime_url=https://api.instalipa.co.ke/api/v1/airtime/purchase',
+      'instalipa_env=production',
+      '',
+      '# === shared daraja, sqlite & hosting settings ===',
+      'mpesa_env=production',
+      'mpesa_callback_url=https://your-domain.com/api/v1/payments/callback',
+      'sqlite_data_path=dat_sqlite3',
+      'firebase_project_id=gen-lang-client-0570892458',
+      'vite_api_base_url=',
+      'api_origin=',
+      'cors_allowed_origins=',
     ].join('\n');
     navigator.clipboard.writeText(template);
-    onShowToast('All hosting M-Pesa & SQLite environment variable keys copied!');
+    onShowToast('All lowercase API & environment variable keys copied!');
   };
 
   // External Sync Form State
@@ -1144,6 +1273,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
       await saveBundle({
         ...editingBundle,
         price: Number(editingBundle.price),
+        ...(isSuperAdminAccount && editingBundle.commission !== undefined
+          ? { commission: Math.max(0, Number(editingBundle.commission) || 0) }
+          : {}),
         offerCategory: selectedCatId,
         tag: editingBundle.tag?.trim() || matchedCat.label,
         network: netKey,
@@ -1948,6 +2080,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
           >
             <StoreIcon className="w-4 h-4 text-emerald-400" />
             <span>Stores & Ledger ({stores.length})</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab('wallets')}
+            className={`py-3 px-3.5 text-xs font-bold whitespace-nowrap flex items-center gap-2 transition-all cursor-pointer ${
+              activeTab === 'wallets'
+                ? 'text-[#0a9f35] border-b-2 border-[#0a9f35] bg-white/5'
+                : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            <Wallet className="w-4 h-4 text-emerald-400" />
+            <span>Wallets & Payouts</span>
           </button>
 
           <button
@@ -2913,8 +3057,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                           </span>
                         </div>
 
-                        <div className="text-lg font-black text-[#0a9f35] mt-1">
-                          KSh {b.price.toLocaleString()}
+                        <div className="flex items-center justify-between gap-2 mt-1">
+                          <div className="text-lg font-black text-[#0a9f35] tabular-nums">
+                            KSh {b.price.toLocaleString()}
+                          </div>
+                          {b.storeId && b.storeId !== 'main' && (
+                            <span className="text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 tabular-nums">
+                              Comm: KSh {Number(b.commission ?? 0).toLocaleString()}
+                            </span>
+                          )}
                         </div>
 
                         <div className="mt-1 flex flex-wrap items-center gap-1">
@@ -3424,9 +3575,21 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                                       </span>
                                     )}
                                   </div>
-                                  <div className="text-[10px] text-gray-500">
-                                    {subscriptionPlans.find((p) => p.id === s.subscription?.plan)?.name || s.subscription?.planName || s.subscription?.plan || 'Starter Plan'} • <strong className="text-gray-700">KSh {(subscriptionPlans.find((p) => p.id === s.subscription?.plan)?.price ?? s.subscription?.monthlyFee ?? 1000).toLocaleString()}</strong>
-                                  </div>
+                                  {(() => {
+                                    const planObj = subscriptionPlans.find((p) => p.id === s.subscription?.plan);
+                                    const planFee = Number(planObj?.price ?? s.subscription?.monthlyFee ?? s.subscription?.price ?? 0);
+                                    const isPaidPlan = planFee > 0;
+                                    return (
+                                      <div className="space-y-0.5">
+                                        <div className="text-[10px] text-gray-500">
+                                          {planObj?.name || s.subscription?.planName || s.subscription?.plan || 'Free Store Plan'} • <strong className="text-gray-700 tabular-nums">KSh {planFee.toLocaleString()}</strong>
+                                        </div>
+                                        <span className={`inline-block text-[9px] font-black uppercase px-1.5 py-0.5 rounded ${isPaidPlan ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-amber-50 text-amber-800 border border-amber-200'}`}>
+                                          {isPaidPlan ? '100% Full Commission' : '50% Half Commission (Free KSh 0)'}
+                                        </span>
+                                      </div>
+                                    );
+                                  })()}
                                   {s.subscription?.expiresAt && (
                                     <div className="text-[9px] text-gray-400">
                                       Exp: {new Date(s.subscription.expiresAt).toLocaleDateString()}
@@ -3511,6 +3674,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                                   >
                                     <Settings className="w-3.5 h-3.5" />
                                   </button>
+
+                                  {isSuperAdminAccount && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openStoreCommissionModal(s)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-extrabold text-xs cursor-pointer shadow-2xs transition-colors"
+                                      title={`Set Super Admin per-product commissions for "${s.name}"`}
+                                    >
+                                      <Wallet className="w-3.5 h-3.5 text-emerald-700" />
+                                      <span>Commissions</span>
+                                    </button>
+                                  )}
 
                                   {/* Super Admin Store Inspection Button */}
                                   <button
@@ -5036,7 +5211,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       </span>
                     </div>
                     <p className="text-xs text-gray-600 mt-1 max-w-3xl">
-                      The server reads Safaricom Daraja Till/Paybill credentials and SQLite config (<code className="font-mono bg-gray-100 px-1 rounded">SQLITE_DATA_PATH=DAT_SQLITE3</code>) from Hosting Environment Variables (<code className="font-mono bg-gray-100 px-1 rounded">process.env</code> across Vercel, Cloudflare, Render, Railway, Fly, or VPS) to dispatch STK Push prompts via <code className="font-mono bg-gray-100 px-1 rounded">/api/v1/payments/stk-push</code>.
+                      The server reads Safaricom Daraja Till/Paybill credentials and SQLite config (<code className="font-mono bg-gray-100 px-1 rounded">sqlite_data_path=dat_sqlite3</code>) from Hosting Environment Variables (<code className="font-mono bg-gray-100 px-1 rounded">process.env</code> across Vercel, Cloudflare, Render, Railway, Fly, or VPS) to dispatch STK Push prompts via <code className="font-mono bg-gray-100 px-1 rounded">/api/v1/payments/stk-push</code>.
                     </p>
                   </div>
 
@@ -5147,15 +5322,23 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                             </td>
                             <td className="py-2.5 px-3.5 align-middle whitespace-nowrap">
                               <span
-                                className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
+                                className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
                                   item.group === 'till'
                                     ? 'bg-emerald-100 text-emerald-800'
                                     : item.group === 'paybill'
                                     ? 'bg-sky-100 text-sky-800'
+                                    : item.group === 'instalipa'
+                                    ? 'bg-indigo-100 text-indigo-800'
                                     : 'bg-gray-100 text-gray-700'
                                 }`}
                               >
-                                {item.group === 'till' ? 'Till (Buy Now)' : item.group === 'paybill' ? 'Paybill (Gift/Sub/Airtime)' : 'Shared / SQLite'}
+                                {item.group === 'till'
+                                  ? 'till (buy now)'
+                                  : item.group === 'paybill'
+                                  ? 'paybill (gift/sub/airtime)'
+                                  : item.group === 'instalipa'
+                                  ? 'instalipa airtime'
+                                  : 'shared / sqlite'}
                               </span>
                             </td>
                             <td className="py-2.5 px-3.5 align-middle whitespace-nowrap">
@@ -5983,6 +6166,281 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
               </div>
             </div>
           )}
+
+          {/* TAB: STORE WALLETS, COMMISSIONS & PAYOUTS */}
+          {activeTab === 'wallets' && (
+            <div className="space-y-6">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h3 className="text-xl font-extrabold text-gray-900">Store Wallets, Auto-Commissions &amp; Payouts</h3>
+                  <p className="text-xs text-gray-500">
+                    Paid stores automatically receive 100% of each product&apos;s Super Admin commission upon completed sale; Free (KSh 0) stores automatically receive 50% (half).
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={fetchAdminWalletsLedger}
+                  disabled={loadingWallets}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-gray-300 hover:bg-gray-50 text-xs font-bold text-gray-800 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingWallets ? 'animate-spin text-[#0a9f35]' : ''}`} />
+                  <span>Refresh Wallets</span>
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-xs">
+                  <div className="text-xs font-semibold text-gray-500">Total Available Balances</div>
+                  <div className="text-2xl font-black text-[#0a9f35] mt-1 tabular-nums">
+                    KSh {adminWallets.reduce((sum, w) => sum + Number(w.availableBalance || 0), 0).toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-gray-400 mt-1">{adminWallets.length} store wallets tracked</div>
+                </div>
+                <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-xs">
+                  <div className="text-xs font-semibold text-gray-500">Total Commissions Credited</div>
+                  <div className="text-2xl font-black text-gray-900 mt-1 tabular-nums">
+                    KSh {adminWallets.reduce((sum, w) => sum + Number(w.totalCredited || 0), 0).toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-emerald-600 mt-1">Auto-settled on completed sales</div>
+                </div>
+                <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-xs">
+                  <div className="text-xs font-semibold text-gray-500">Pending Withdrawals</div>
+                  <div className="text-2xl font-black text-amber-600 mt-1 tabular-nums">
+                    KSh {adminWallets.reduce((sum, w) => sum + Number(w.pendingWithdrawal || 0), 0).toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-amber-700 mt-1">
+                    {adminWalletTxs.filter((t) => t.type === 'withdrawal_request' && t.status === 'pending').length} request(s) awaiting payout
+                  </div>
+                </div>
+                <div className="bg-white p-5 rounded-2xl border border-gray-200 shadow-xs">
+                  <div className="text-xs font-semibold text-gray-500">Subscription Commission Split</div>
+                  <div className="text-base font-black text-gray-900 mt-1 tabular-nums">
+                    {adminWallets.filter((w) => (w.commissionSharePercent ?? 50) === 100).length} Paid (100%) / {adminWallets.filter((w) => (w.commissionSharePercent ?? 50) === 50).length} Free (50%)
+                  </div>
+                  <div className="text-[10px] text-gray-400 mt-1">Based on active store plan</div>
+                </div>
+              </div>
+
+              {/* Store Owner Wallets Table */}
+              <div className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
+                <div className="px-5 py-3.5 border-b border-gray-100 flex items-center justify-between">
+                  <h4 className="font-bold text-sm text-gray-900">Store Owner Commission Wallets</h4>
+                  <span className="text-[11px] font-bold text-gray-500">{adminWallets.length} stores</span>
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-gray-50 border-b border-gray-200 text-gray-500 uppercase tracking-wider text-[10px]">
+                        <th className="py-3 px-4">Store &amp; Owner</th>
+                        <th className="py-3 px-4">Subscription &amp; Share</th>
+                        <th className="py-3 px-4">Available</th>
+                        <th className="py-3 px-4">Total Credited</th>
+                        <th className="py-3 px-4">Withdrawn</th>
+                        <th className="py-3 px-4 text-right">Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {adminWallets.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} className="py-8 text-center text-gray-400">
+                            No store wallets found yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        adminWallets.map((w) => {
+                          const linkedStore = stores.find((s) => s.id === w.storeId || s.ownerUid === w.uid);
+                          const isFull = (w.commissionSharePercent ?? 50) === 100;
+                          return (
+                            <tr key={w.uid} className="hover:bg-gray-50/70">
+                              <td className="py-3 px-4">
+                                <div className="font-extrabold text-gray-900">{w.storeName || 'Unlinked Store'}</div>
+                                <div className="text-[11px] text-gray-500">{w.ownerEmail || w.uid}</div>
+                              </td>
+                              <td className="py-3 px-4">
+                                <div className="font-bold text-gray-800">{w.subscriptionPlanName || (isFull ? 'Paid Plan' : 'Free Store Plan')}</div>
+                                <span
+                                  className={`inline-block mt-0.5 text-[10px] font-black px-2 py-0.5 rounded-md ${
+                                    isFull
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-amber-100 text-amber-800'
+                                  }`}
+                                >
+                                  {isFull ? '100% Full Commission' : '50% Half Commission (Free KSh 0)'}
+                                </span>
+                              </td>
+                              <td className="py-3 px-4 font-black text-[#0a9f35] tabular-nums">
+                                KSh {Number(w.availableBalance || 0).toLocaleString()}
+                              </td>
+                              <td className="py-3 px-4 font-bold text-gray-800 tabular-nums">
+                                KSh {Number(w.totalCredited || 0).toLocaleString()}
+                              </td>
+                              <td className="py-3 px-4 font-bold text-gray-600 tabular-nums">
+                                KSh {Number(w.totalWithdrawn || 0).toLocaleString()}
+                              </td>
+                              <td className="py-3 px-4 text-right">
+                                <div className="flex items-center justify-end gap-1.5">
+                                  {isSuperAdminAccount && linkedStore && (
+                                    <button
+                                      type="button"
+                                      onClick={() => openStoreCommissionModal(linkedStore)}
+                                      className="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[11px] cursor-pointer"
+                                    >
+                                      Set Product Commissions
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => setCreditUid(w.uid)}
+                                    className="px-2.5 py-1.5 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-800 font-bold text-[11px] cursor-pointer"
+                                  >
+                                    Select for Credit
+                                  </button>
+                                </div>
+                              </td>
+                            </tr>
+                          );
+                        })
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Pending Withdrawals & Manual Bonus Credit */}
+              <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+                <div className="bg-white rounded-2xl border border-gray-200 p-5 space-y-3 shadow-xs">
+                  <h4 className="font-bold text-sm text-gray-900">Pending Store Withdrawal Requests</h4>
+                  {adminWalletTxs.filter((t) => t.type === 'withdrawal_request' && t.status === 'pending').length === 0 ? (
+                    <p className="text-xs text-gray-400">No pending M-Pesa withdrawal requests.</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {adminWalletTxs
+                        .filter((t) => t.type === 'withdrawal_request' && t.status === 'pending')
+                        .map((tx) => (
+                          <div key={tx.id} className="p-3 rounded-xl border border-amber-200 bg-amber-50/40 space-y-2 text-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-extrabold text-gray-900">{tx.storeName || tx.ownerEmail || tx.uid}</div>
+                                <div className="text-[11px] text-gray-600 font-mono">M-Pesa: {maskPhoneNumber(tx.phone)}</div>
+                              </div>
+                              <div className="text-base font-black text-gray-900 tabular-nums">
+                                KSh {Number(tx.amount || 0).toLocaleString()}
+                              </div>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                placeholder="M-Pesa Receipt (optional)"
+                                value={withdrawalReceiptMap[tx.id] || ''}
+                                onChange={(e) => setWithdrawalReceiptMap((p) => ({ ...p, [tx.id]: e.target.value }))}
+                                className="flex-1 min-w-[140px] px-2.5 py-1.5 rounded-lg border border-gray-300 bg-white font-mono text-[11px]"
+                              />
+                              <button
+                                type="button"
+                                disabled={processingWithdrawalId === tx.id}
+                                onClick={() => handleAdminProcessWithdrawal(tx.id, 'approve')}
+                                className="px-3 py-1.5 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                              >
+                                Approve Paid
+                              </button>
+                              <button
+                                type="button"
+                                disabled={processingWithdrawalId === tx.id}
+                                onClick={() => handleAdminProcessWithdrawal(tx.id, 'reject')}
+                                className="px-3 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 font-bold text-[11px] cursor-pointer disabled:opacity-50"
+                              >
+                                Reject
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                    </div>
+                  )}
+                </div>
+
+                <form onSubmit={handleAdminCreditWallet} className="bg-white rounded-2xl border border-gray-200 p-5 space-y-3 shadow-xs text-xs">
+                  <h4 className="font-bold text-sm text-gray-900">Manual Wallet Adjustment / Bonus Credit</h4>
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Store Owner Wallet</label>
+                    <select
+                      value={creditUid}
+                      onChange={(e) => setCreditUid(e.target.value)}
+                      className="w-full px-3 py-2 rounded-xl border border-gray-300 bg-white font-bold"
+                    >
+                      {adminWallets.map((w) => (
+                        <option key={w.uid} value={w.uid}>
+                          {w.storeName || w.ownerEmail || w.uid} ({w.commissionSharePercent ?? 50}% tier)
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Amount (KSh)</label>
+                      <input
+                        type="number"
+                        min={1}
+                        required
+                        value={creditAmount}
+                        onChange={(e) => setCreditAmount(e.target.value)}
+                        placeholder="e.g. 250"
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300 font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Note</label>
+                      <input
+                        type="text"
+                        value={creditNote}
+                        onChange={(e) => setCreditNote(e.target.value)}
+                        placeholder="Bonus / reconciliation note"
+                        className="w-full px-3 py-2 rounded-xl border border-gray-300"
+                      />
+                    </div>
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={creditingWallet || !creditUid}
+                    className="w-full py-2.5 rounded-xl bg-gray-900 hover:bg-black text-white font-extrabold text-xs cursor-pointer disabled:opacity-50"
+                  >
+                    {creditingWallet ? 'Crediting Wallet...' : 'Credit Store Wallet'}
+                  </button>
+                </form>
+              </div>
+
+              {/* Recent Wallet Ledger */}
+              <div className="bg-white rounded-2xl border border-gray-200 p-5 space-y-3 shadow-xs">
+                <h4 className="font-bold text-sm text-gray-900">Commission &amp; Withdrawal Ledger</h4>
+                {adminWalletTxs.length === 0 ? (
+                  <p className="text-xs text-gray-400">No commission credits or withdrawals recorded yet.</p>
+                ) : (
+                  <div className="divide-y divide-gray-100 max-h-80 overflow-y-auto text-xs">
+                    {adminWalletTxs.slice(0, 50).map((tx) => (
+                      <div key={tx.id} className="py-2.5 flex items-center justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="font-bold text-gray-900 flex flex-wrap items-center gap-1.5">
+                            <span>{tx.storeName || tx.ownerEmail || tx.uid}</span>
+                            {tx.commissionSharePercent && (
+                              <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                {tx.commissionSharePercent}% of KSh {Number(tx.baseCommission ?? 0).toLocaleString()}
+                              </span>
+                            )}
+                            <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-gray-100 text-gray-700">
+                              {tx.status}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-gray-500 truncate">{tx.note || tx.type}</div>
+                        </div>
+                        <div className={`font-black tabular-nums shrink-0 ${tx.type === 'commission_credit' ? 'text-[#0a9f35]' : 'text-gray-900'}`}>
+                          {tx.type === 'commission_credit' ? '+' : '-'}KSh {Number(tx.amount || 0).toLocaleString()}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* MODAL: USER APPROVAL & REFERRAL CODE ISSUANCE */}
@@ -6687,7 +7145,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div>
                     <label className="block font-bold text-gray-700 mb-1">Price (KSh)</label>
                     <input
@@ -6699,6 +7157,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                         setEditingBundle({ ...editingBundle, price: Number(e.target.value) })
                       }
                       className="w-full px-3 py-2 rounded-xl border border-gray-300 font-bold"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">
+                      Store Commission (KSh)
+                    </label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="any"
+                      disabled={!isSuperAdminAccount}
+                      value={editingBundle.commission ?? 0}
+                      onChange={(e) =>
+                        setEditingBundle({
+                          ...editingBundle,
+                          commission: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-emerald-300 bg-emerald-50/40 font-black text-emerald-900 disabled:opacity-60 tabular-nums"
                     />
                   </div>
 
@@ -6716,6 +7194,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                     />
                   </div>
                 </div>
+                <p className="text-[10px] text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2">
+                  Super Admin sets product commission per product. On completed sale: <strong>Paid stores earn 100%</strong> ({Number(editingBundle.commission || 0).toLocaleString()} KSh) • <strong>Free KSh 0 stores earn 50%</strong> ({(Number(editingBundle.commission || 0) * 0.5).toLocaleString()} KSh).
+                </p>
 
                 {/* Offer Category Preset Badges */}
                 <div>
@@ -7924,7 +8405,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                         ownerEmail: viewingStoreQr.ownerEmail || viewingStoreQr.contactEmail,
                         payerPhone: viewingStoreQr.contactPhone || '0700000000',
                         planName: viewingStoreQr.subscription?.planName || viewingStoreQr.subscription?.plan || 'Starter Store',
-                        amount: Number(viewingStoreQr.subscription?.monthlyFee || viewingStoreQr.subscription?.price || 1000),
+                        amount: Number(viewingStoreQr.subscription?.monthlyFee ?? viewingStoreQr.subscription?.price ?? 0),
                         paidAt: paidDate,
                         expiresAt: expDate,
                         storeUrl: `${window.location.origin}/?store=${viewingStoreQr.slug}`,
@@ -8540,6 +9021,118 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       <span>Confirm Clear Sales</span>
                     </>
                   )}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* MODAL: SUPER ADMIN PER-PRODUCT COMMISSION ASSIGNMENT FOR A STORE */}
+        {commissionModalStore && (
+          <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/65 backdrop-blur-2xs animate-in fade-in">
+            <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-gray-100 space-y-4 max-h-[90vh] flex flex-col">
+              <div className="flex items-start justify-between gap-3 pb-3 border-b border-gray-100">
+                <div>
+                  <h4 className="text-lg font-black text-gray-900">
+                    Set Product Commissions — {commissionModalStore.name}
+                  </h4>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Only Super Admin sets product commissions. Store owners see these commissions in their dashboard and automatically earn based on their subscription tier.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setCommissionModalStore(null)}
+                  className="p-1.5 text-gray-400 hover:text-black rounded-lg cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              {(() => {
+                const planObj = subscriptionPlans.find((p) => p.id === commissionModalStore.subscription?.plan);
+                const fee = Number(planObj?.price ?? commissionModalStore.subscription?.monthlyFee ?? commissionModalStore.subscription?.price ?? 0);
+                const isPaid = fee > 0;
+                const sharePct = isPaid ? 100 : 50;
+                const storeProducts = allBundles.filter((b) => b.storeId === commissionModalStore.id);
+
+                return (
+                  <>
+                    <div className={`rounded-2xl px-4 py-3 text-xs border flex flex-wrap items-center justify-between gap-2 ${isPaid ? 'bg-emerald-50 border-emerald-200 text-emerald-950' : 'bg-amber-50 border-amber-200 text-amber-950'}`}>
+                      <div>
+                        <span className="font-black">
+                          {planObj?.name || commissionModalStore.subscription?.planName || (isPaid ? 'Paid Plan' : 'Free Store Plan (KSh 0)')}
+                        </span>
+                        <span className="ml-2 text-[11px] opacity-80">
+                          Subscription Fee: KSh {fee.toLocaleString()}
+                        </span>
+                      </div>
+                      <span className="font-black px-2.5 py-1 rounded-lg bg-white border border-black/10">
+                        Store Auto-Earns {sharePct}% per Sale
+                      </span>
+                    </div>
+
+                    <div className="flex-1 overflow-y-auto divide-y divide-gray-100 border border-gray-200 rounded-2xl">
+                      {storeProducts.length === 0 ? (
+                        <div className="p-8 text-center text-xs text-gray-400">
+                          This store has not added any products yet.
+                        </div>
+                      ) : (
+                        storeProducts.map((item) => {
+                          const draftVal = Number(commissionDraftMap[item.id] ?? item.commission ?? 0);
+                          const ownerShare = Math.round(Math.max(0, draftVal) * (sharePct / 100) * 100) / 100;
+                          return (
+                            <div key={item.id} className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                              <div className="min-w-0 flex-1">
+                                <div className="font-extrabold text-gray-900">{item.name}</div>
+                                <div className="text-[11px] text-gray-500 mt-0.5 tabular-nums">
+                                  Price: KSh {item.price.toLocaleString()} • {item.networkName} • {item.validity}
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                <div className="text-right mr-1">
+                                  <div className="text-[10px] text-gray-500">Store earns ({sharePct}%)</div>
+                                  <div className="font-black text-[#0a9f35] tabular-nums">KSh {ownerShare.toLocaleString()}</div>
+                                </div>
+                                <div className="relative w-28">
+                                  <span className="absolute left-2.5 top-2 text-[10px] font-bold text-gray-400">KSh</span>
+                                  <input
+                                    type="number"
+                                    min={0}
+                                    step="any"
+                                    value={commissionDraftMap[item.id] ?? String(item.commission ?? 0)}
+                                    onChange={(e) =>
+                                      setCommissionDraftMap((prev) => ({ ...prev, [item.id]: e.target.value }))
+                                    }
+                                    className="w-full pl-9 pr-2 py-1.5 rounded-xl border border-gray-300 font-black text-gray-900 tabular-nums"
+                                  />
+                                </div>
+                                <button
+                                  type="button"
+                                  disabled={savingOfferCommissionId === item.id}
+                                  onClick={() => handleSaveOfferCommission(item.id)}
+                                  className="px-3 py-1.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                                >
+                                  {savingOfferCommissionId === item.id ? 'Saving...' : 'Save'}
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </>
+                );
+              })()}
+
+              <div className="flex justify-end pt-2 border-t border-gray-100">
+                <button
+                  type="button"
+                  onClick={() => setCommissionModalStore(null)}
+                  className="px-4 py-2 rounded-xl bg-gray-900 hover:bg-black text-white font-bold text-xs cursor-pointer"
+                >
+                  Done
                 </button>
               </div>
             </div>

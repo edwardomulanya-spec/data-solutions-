@@ -19,7 +19,8 @@ const SESSION_TOKEN_STORAGE_KEY = 'vidziko_sqlite_session_token';
 
 const CONFIGURED_API_BASE = (() => {
   try {
-    const raw = (import.meta as any)?.env?.VITE_API_BASE_URL;
+    const envObj = (import.meta as any)?.env || {};
+    const raw = envObj.vite_api_base_url || envObj.VITE_API_BASE_URL;
     return typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : '';
   } catch {
     return '';
@@ -787,5 +788,80 @@ export async function apiAdminGetSubscriptions(): Promise<{
   subscriptions: Array<Record<string, any>>;
 }> {
   return requestJson('/api/v1/admin/subscriptions', { method: 'GET' }, true);
+}
+
+export async function apiAdminSetOfferCommission(
+  offerId: string,
+  commission: number
+): Promise<{ success: boolean; offerId: string; commission: number; message: string }> {
+  return requestJson(
+    `/api/v1/admin/offers/${encodeURIComponent(offerId)}/commission`,
+    {
+      method: 'POST',
+      body: JSON.stringify({ commission }),
+    },
+    true
+  );
+}
+
+export async function apiAdminGetWallets(): Promise<{
+  success: boolean;
+  wallets: import('../types').StoreWallet[];
+  transactions: import('../types').WalletTransaction[];
+}> {
+  const res = await requestJson<{
+    success: boolean;
+    wallets?: import('../types').StoreWallet[];
+    transactions?: import('../types').WalletTransaction[];
+  }>('/api/v1/admin/wallets', { method: 'GET' }, true);
+  return {
+    success: Boolean(res.success),
+    wallets: Array.isArray(res.wallets) ? res.wallets : [],
+    transactions: Array.isArray(res.transactions) ? res.transactions : [],
+  };
+}
+
+export async function apiAdminCreditStoreWallet(payload: {
+  uid: string;
+  amount: number;
+  storeId?: string | null;
+  storeName?: string | null;
+  storeSlug?: string | null;
+  ownerEmail?: string | null;
+  ownerName?: string | null;
+  phone?: string | null;
+  weekLabel?: string | null;
+  note?: string | null;
+}): Promise<{
+  success: boolean;
+  wallet: import('../types').StoreWallet;
+  transaction: import('../types').WalletTransaction;
+}> {
+  return requestJson(
+    '/api/v1/admin/wallets/credit',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+}
+
+export async function apiAdminProcessWalletWithdrawal(
+  txId: string,
+  payload: { action: 'approve' | 'reject'; mpesaReceipt?: string | null }
+): Promise<{
+  success: boolean;
+  wallet: import('../types').StoreWallet;
+  transaction: import('../types').WalletTransaction;
+}> {
+  return requestJson(
+    `/api/v1/admin/wallets/withdrawals/${encodeURIComponent(txId)}`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
 }
 

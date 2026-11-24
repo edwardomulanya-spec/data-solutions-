@@ -2328,13 +2328,25 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                         }}
                       >
                         <div style={{ paddingRight: '10px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
                             <span style={{ fontWeight: 'bold', fontSize: '14px', color: '#111' }}>{plan.name}</span>
                             {plan.popular && (
                               <span style={{ fontSize: '10px', fontWeight: 'bold', backgroundColor: '#fef3c7', color: '#92400e', padding: '1px 6px', borderRadius: '4px' }}>
                                 Popular
                               </span>
                             )}
+                            <span
+                              style={{
+                                fontSize: '10px',
+                                fontWeight: 800,
+                                backgroundColor: planIsFree ? '#fef3c7' : '#dcfce7',
+                                color: planIsFree ? '#92400e' : '#166534',
+                                padding: '2px 6px',
+                                borderRadius: '4px',
+                              }}
+                            >
+                              {planIsFree ? '50% Commission (Half)' : '100% Full Commission'}
+                            </span>
                           </div>
                           <div style={{ fontSize: '11px', color: '#666', marginTop: '3px', lineHeight: 1.4 }}>
                             {plan.features?.join(' • ')}
@@ -2357,16 +2369,17 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                   <div
                     style={{
                       padding: '10px 12px',
-                      backgroundColor: '#ecfdf5',
-                      border: '1px solid #a7f3d0',
+                      backgroundColor: '#fffbeb',
+                      border: '1px solid #fcd34d',
                       borderRadius: '8px',
                       marginBottom: '15px',
                       fontSize: '12px',
-                      color: '#065f46',
+                      color: '#78350f',
                       fontWeight: 600,
+                      lineHeight: 1.45,
                     }}
                   >
-                    No payment required — click <strong>Create Store</strong> below to create and open your store right away.
+                    Free plan (KSh 0) requires no payment to launch — on every completed product sale, your store wallet automatically receives <strong>50% (half)</strong> of the product&apos;s Super Admin commission. Upgrade anytime to a paid plan to earn <strong>100% full commission</strong>.
                   </div>
                 ) : (
                   <div style={{ marginBottom: '15px' }}>

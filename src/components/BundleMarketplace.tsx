@@ -36,11 +36,12 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
   onOpenAdmin,
   onOpenAirtime,
 }) => {
-  const { user, isAdmin } = useAuth();
+  const { user, userProfile, isAdmin } = useAuth();
   const {
     bundles,
     stores,
     siteSettings,
+    subscriptionPlans,
     setActiveStoreSlug,
     getBundleRatingSummary,
     currentStore,
@@ -66,6 +67,25 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
     : [];
 
   const canAdmin = isAdmin || isSuperAdminIdentity(user);
+  const effectiveUserEmail = (userProfile?.email || user?.email || '').trim().toLowerCase();
+  const isCurrentStoreOwnerOrStaff = Boolean(
+    user &&
+    currentStore &&
+    (user.uid === currentStore.ownerUid ||
+      (effectiveUserEmail && effectiveUserEmail === currentStore.ownerEmail?.toLowerCase()) ||
+      (effectiveUserEmail && effectiveUserEmail === currentStore.contactEmail?.toLowerCase()) ||
+      (currentStore.staff || []).some(
+        (s) => s.id === user.uid || (effectiveUserEmail && s.email?.toLowerCase() === effectiveUserEmail)
+      ))
+  );
+  const canSeeOwnerCommission = Boolean(canAdmin || isCurrentStoreOwnerOrStaff);
+  const matchedSubPlan = currentStore
+    ? subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan)
+    : undefined;
+  const currentStorePlanFee = Number(
+    matchedSubPlan?.price ?? currentStore?.subscription?.monthlyFee ?? currentStore?.subscription?.price ?? 0
+  );
+  const storeCommissionSharePercent = currentStorePlanFee > 0 ? 100 : 50;
 
   // Check store subscription expiry status
   const isStoreSubscriptionExpired = currentStore && (
@@ -471,6 +491,16 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
                       >
                         <Clock className="w-2.5 h-2.5 shrink-0 text-red-600" />
                         <span>{availability.statusLabel}</span>
+                      </span>
+                    </div>
+                  )}
+                  {/* Owner/Admin-only Commission Metadata (hidden from public shoppers) */}
+                  {canSeeOwnerCommission && bundle.storeId && bundle.storeId !== 'main' && (
+                    <div className="mb-2 text-[11px] font-medium text-slate-600 tabular-nums">
+                      <span>Comm: KSh {Number(bundle.commission ?? 0).toLocaleString()}</span>
+                      <span aria-hidden="true" className="mx-1 text-slate-300">·</span>
+                      <span className={storeCommissionSharePercent >= 100 ? 'text-emerald-700 font-semibold' : 'text-amber-700 font-semibold'}>
+                        Earns KSh {(Math.round(((Number(bundle.commission ?? 0) * storeCommissionSharePercent) / 100) * 100) / 100).toLocaleString()} ({storeCommissionSharePercent}%)
                       </span>
                     </div>
                   )}

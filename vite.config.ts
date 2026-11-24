@@ -8,6 +8,7 @@ const rootDir = fileURLToPath(new URL('.', import.meta.url));
 
 export default defineConfig(() => {
   return {
+    envPrefix: ['VITE_', 'vite_'],
     plugins: [react(), tailwindcss()],
     resolve: {
       alias: {

@@ -181,6 +181,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
   // Renewal State (with real M-Pesa STK Push for paid plans)
   const [renewing, setRenewing] = useState(false);
   const [renewModalOpen, setRenewModalOpen] = useState(false);
+  const [renewPlanId, setRenewPlanId] = useState<string>('');
   const [renewPhone, setRenewPhone] = useState('');
   const [renewStatus, setRenewStatus] = useState<'input' | 'waiting'>('input');
   const [renewTimer, setRenewTimer] = useState(180);
@@ -270,8 +271,9 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     let pollCount = 0;
     let settled = false;
 
-    const matchedPlan = subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan) || subscriptionPlans[0];
-    const planFee = Number(matchedPlan?.price ?? currentStore.subscription?.monthlyFee ?? 1000);
+    const targetPlanId = renewPlanId || currentStore.subscription?.plan;
+    const matchedPlan = subscriptionPlans.find((p) => p.id === targetPlanId);
+    const planFee = Number(matchedPlan?.price ?? currentStore.subscription?.monthlyFee ?? currentStore.subscription?.price ?? 0);
     const planDays = Number(matchedPlan?.durationDays ?? currentStore.subscription?.durationDays ?? 30);
     const planName = matchedPlan?.name || currentStore.subscription?.planName || 'Store Plan';
 
@@ -497,7 +499,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
       window.removeEventListener('online', handleRenewOnline);
       window.removeEventListener('offline', handleRenewOffline);
     };
-  }, [renewModalOpen, renewStatus, renewOrderId, renewLiveGateway, renewCheckoutId, currentStore?.id]);
+  }, [renewModalOpen, renewStatus, renewOrderId, renewLiveGateway, renewCheckoutId, renewPlanId, currentStore?.id]);
 
   if (!currentStore) return null;
 
@@ -533,8 +535,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
       ? new Date(currentStore.subscription.expiresAt).toLocaleDateString('en-KE')
       : 'Active (30 Days)';
 
-    const matchedPlan = subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan) || subscriptionPlans[0];
-    const planFee = Number(matchedPlan?.price ?? currentStore.subscription?.monthlyFee ?? currentStore.subscription?.price ?? 1000);
+    const matchedPlan = subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan);
+    const planFee = Number(matchedPlan?.price ?? currentStore.subscription?.monthlyFee ?? currentStore.subscription?.price ?? 0);
 
     const storeUrl = typeof window !== 'undefined' ? `${window.location.origin}/?store=${currentStore.slug}` : `/?store=${currentStore.slug}`;
     let qrUrl = storeQrDataUrl;
@@ -662,6 +664,14 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     currentStore.active === false ||
     (currentStore.subscription?.expiresAt && new Date(currentStore.subscription.expiresAt).getTime() < Date.now());
 
+  const matchedStoreSubPlan = subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan);
+  const currentPlanFee = Number(
+    matchedStoreSubPlan?.price ?? currentStore.subscription?.monthlyFee ?? currentStore.subscription?.price ?? 0
+  );
+  const isPaidSubscriptionPlan = currentPlanFee > 0;
+  const commissionSharePercent = isPaidSubscriptionPlan ? 100 : 50;
+  const currentPlanName = matchedStoreSubPlan?.name || currentStore.subscription?.planName || (isPaidSubscriptionPlan ? 'Paid Plan' : 'Free Plan');
+
   const storeUrl = typeof window !== 'undefined'
     ? `${window.location.origin}/?store=${currentStore.slug}`
     : `/?store=${currentStore.slug}`;
@@ -711,8 +721,9 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
 
     setSaving(true);
     try {
+      const { commission: _strippedCommission, ...safeEditingProduct } = editingProduct;
       await saveBundle({
-        ...editingProduct,
+        ...safeEditingProduct,
         id: editingProduct.id,
         name: editingProduct.name.trim(),
         price: Number(editingProduct.price),
@@ -851,9 +862,23 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     setTimeout(() => setCopiedKey(null), 2500);
   };
 
+  const openUpgradeOrRenewModal = (targetPlanId?: string) => {
+    const defaultPlanId =
+      targetPlanId ||
+      currentStore.subscription?.plan ||
+      subscriptionPlans.find((p) => Number(p.price) > 0)?.id ||
+      'starter';
+    setRenewPlanId(defaultPlanId);
+    setRenewPhone(currentStore.contactPhone || '');
+    setRenewNotice(null);
+    setRenewStatus('input');
+    setRenewOrderId(null);
+    setRenewModalOpen(true);
+  };
+
   const handleRenewSubscription = async () => {
-    const matchedPlan = subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan) || subscriptionPlans[0];
-    const planFee = Number(matchedPlan?.price ?? currentStore.subscription?.monthlyFee ?? 1000);
+    const matchedPlan = subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan);
+    const planFee = Number(matchedPlan?.price ?? currentStore.subscription?.monthlyFee ?? currentStore.subscription?.price ?? 0);
     const planDays = Number(matchedPlan?.durationDays ?? currentStore.subscription?.durationDays ?? 30);
     const planName = matchedPlan?.name || currentStore.subscription?.planName || 'Store Plan';
 
@@ -861,7 +886,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
       setRenewing(true);
       try {
         await activateStoreSubscription(currentStore.id, {
-          plan: (matchedPlan?.id || currentStore.subscription?.plan || 'starter') as any,
+          plan: (matchedPlan?.id || currentStore.subscription?.plan || 'free') as any,
           planName,
           status: 'active',
           monthlyFee: 0,
@@ -871,7 +896,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
           expiresAt: new Date(Date.now() + planDays * 24 * 60 * 60 * 1000).toISOString(),
           mpesaReceipt: `FREE-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
         });
-        onShowToast(`Free subscription renewed! ${currentStore.name} is now active.`);
+        onShowToast(`Free subscription renewed! ${currentStore.name} is now active (50% commission tier).`);
       } catch (err: any) {
         onShowToast('Renewal failed: ' + err.message);
       } finally {
@@ -880,17 +905,40 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
       return;
     }
 
-    setRenewPhone(currentStore.contactPhone || '');
-    setRenewStatus('input');
-    setRenewOrderId(null);
-    setRenewModalOpen(true);
+    openUpgradeOrRenewModal(matchedPlan?.id || currentStore.subscription?.plan);
   };
 
   const handleDispatchRenewalStk = async (e: React.FormEvent) => {
     e.preventDefault();
-    const matchedPlan = subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan) || subscriptionPlans[0];
-    const planFee = Number(matchedPlan?.price ?? currentStore.subscription?.monthlyFee ?? 1000);
+    const targetPlanId = renewPlanId || currentStore.subscription?.plan;
+    const matchedPlan = subscriptionPlans.find((p) => p.id === targetPlanId);
+    const planFee = Number(matchedPlan?.price ?? currentStore.subscription?.monthlyFee ?? currentStore.subscription?.price ?? 0);
+    const planDays = Number(matchedPlan?.durationDays ?? currentStore.subscription?.durationDays ?? 30);
     const planName = matchedPlan?.name || currentStore.subscription?.planName || 'Store Plan';
+
+    if (planFee <= 0) {
+      setRenewing(true);
+      try {
+        await activateStoreSubscription(currentStore.id, {
+          plan: (matchedPlan?.id || targetPlanId || 'free') as any,
+          planName,
+          status: 'active',
+          monthlyFee: 0,
+          price: 0,
+          durationDays: planDays,
+          paidAt: new Date().toISOString(),
+          expiresAt: new Date(Date.now() + planDays * 24 * 60 * 60 * 1000).toISOString(),
+          mpesaReceipt: `FREE-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+        });
+        onShowToast(`Free plan activated for ${currentStore.name} (50% commission payout).`);
+        setRenewModalOpen(false);
+      } catch (err: any) {
+        setRenewNotice('Activation failed: ' + (err?.message || 'Error'));
+      } finally {
+        setRenewing(false);
+      }
+      return;
+    }
 
     const cleanPhone = renewPhone.replace(/\s+/g, '').replace(/-/g, '').replace(/\+/g, '').replace(/^254/, '0');
     if (!/^(07|01)[0-9]{8}$/.test(cleanPhone)) {
@@ -1450,8 +1498,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
 
         {/* Store Owner Quick Sales Stats */}
         {(canViewTransactions || isStoreAdmin) && (
-          <div className="mt-3 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-4 text-emerald-200">
+          <div className="mt-3 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs tabular-nums">
+            <div className="flex flex-wrap items-center gap-4 text-emerald-200">
               <span className="flex items-center gap-1 font-bold">
                 <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
                 <span>Store Administrator Dashboard:</span>
@@ -1465,10 +1513,16 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
               <span>
                 Orders: <strong className="text-white">{storeOrders.length}</strong>
               </span>
+              <span>
+                Commission Tier:{' '}
+                <strong className={isPaidSubscriptionPlan ? 'text-emerald-300' : 'text-amber-300'}>
+                  {commissionSharePercent}% ({isPaidSubscriptionPlan ? 'Full · Paid Plan' : 'Half · Free KSh 0'})
+                </strong>
+              </span>
             </div>
 
-            <div className="text-[11px] text-gray-400">
-              Customer payments route to M-Pesa STK and record directly on your store ledger.
+            <div className="text-[11px] text-gray-300">
+              Completed sales automatically credit {commissionSharePercent}% of Super Admin product commission to your wallet.
             </div>
           </div>
         )}
@@ -1648,6 +1702,29 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                   </div>
                 </div>
               </div>
+
+              {/* Read-only Commission Rate Set by Super Admin */}
+              {editingProduct.id && (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3.5 space-y-1 tabular-nums">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-slate-800">Product Commission (Set by Super Admin)</span>
+                    <span className="font-black text-slate-900">
+                      KSh {Number(editingProduct.commission ?? 0).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between gap-2 text-[11px]">
+                    <span className="text-slate-600">
+                      Your Store Payout ({commissionSharePercent}% · {isPaidSubscriptionPlan ? 'Paid Plan' : 'Free KSh 0 Plan'})
+                    </span>
+                    <span className={`font-extrabold ${isPaidSubscriptionPlan ? 'text-emerald-700' : 'text-amber-700'}`}>
+                      KSh {(Math.round(((Number(editingProduct.commission ?? 0) * commissionSharePercent) / 100) * 100) / 100).toLocaleString()} per sale
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-slate-500">
+                    Only the Super Admin can configure or update product commissions.
+                  </p>
+                </div>
+              )}
 
               {/* Offer Category Preset Badges */}
               <div>
@@ -2061,22 +2138,33 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {storeBundles.map((b) => (
+                  {storeBundles.map((b) => {
+                    const baseCommission = Number(b.commission ?? 0);
+                    const ownerEarning = Math.round(((baseCommission * commissionSharePercent) / 100) * 100) / 100;
+                    return (
                     <div
                       key={b.id}
                       className="flex items-center justify-between p-3 rounded-xl border border-gray-200 bg-gray-50/70"
                     >
                       <div>
                         <div className="font-extrabold text-sm text-gray-900">{b.name}</div>
-                        <div className="flex items-center gap-2 text-xs text-gray-500 mt-0.5">
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-gray-500 mt-0.5 tabular-nums">
                           <span>{b.networkName}</span>
                           <span>•</span>
                           <span>{b.validity}</span>
                           <span>•</span>
-                          <span className="font-bold text-gray-800">KSh {b.price}</span>
+                          <span className="font-bold text-gray-800">KSh {b.price.toLocaleString()}</span>
+                          <span>•</span>
+                          <span className="text-slate-700 font-semibold">
+                            Admin Comm: KSh {baseCommission.toLocaleString()}
+                          </span>
+                          <span>•</span>
+                          <span className={isPaidSubscriptionPlan ? 'font-bold text-emerald-700' : 'font-bold text-amber-700'}>
+                            You Earn: KSh {ownerEarning.toLocaleString()} ({commissionSharePercent}%)
+                          </span>
                           {b.tag && (
-                            <span className="bg-emerald-100 text-emerald-800 text-[10px] font-bold px-1.5 py-0.2 rounded">
-                              {b.tag}
+                            <span className="text-emerald-700 text-[11px] font-semibold">
+                              · {b.tag}
                             </span>
                           )}
                         </div>
@@ -2112,7 +2200,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                         </button>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -3139,7 +3228,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
           <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-gray-100 space-y-4">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
               <div>
-                <h4 className="text-base font-black text-gray-900">Renew Store Subscription</h4>
+                <h4 className="text-base font-black text-gray-900">Renew or Upgrade Store Plan</h4>
                 <p className="text-xs text-gray-500">{currentStore.name} • M-Pesa Paybill STK Push</p>
               </div>
               <button
@@ -3165,47 +3254,80 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                     {renewNotice}
                   </div>
                 )}
-                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between">
-                  <span className="font-bold text-emerald-900">Renewal Fee (Paybill {paybillDisplayNumber}):</span>
-                  <span className="font-black text-base text-emerald-700">
-                    KSh {Number(
-                      (subscriptionPlans.find((p) => p.id === currentStore.subscription?.plan) || subscriptionPlans[0])?.price ??
-                      currentStore.subscription?.monthlyFee ??
-                      1000
-                    ).toLocaleString()}
-                  </span>
-                </div>
+                {subscriptionPlans.length > 0 && (
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Select Subscription Plan</label>
+                    <select
+                      value={renewPlanId || currentStore.subscription?.plan || subscriptionPlans[0]?.id}
+                      onChange={(e) => setRenewPlanId(e.target.value)}
+                      className="w-full px-3 py-2.5 rounded-xl border border-gray-300 bg-white font-bold text-xs focus:outline-none focus:border-[#0a9f35]"
+                    >
+                      {subscriptionPlans.map((pl) => {
+                        const fee = Number(pl.price ?? 0);
+                        return (
+                          <option key={pl.id} value={pl.id}>
+                            {pl.name} — KSh {fee.toLocaleString()} ({fee > 0 ? '100% Full Commission' : '50% Half Commission'})
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
 
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">
-                    M-Pesa Phone Number (Receives Paybill {paybillDisplayNumber} STK Push)
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    value={renewPhone}
-                    onChange={(e) => setRenewPhone(e.target.value)}
-                    placeholder="e.g. 07******78 or 01******45"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-semibold text-sm focus:outline-none focus:border-[#0a9f35]"
-                  />
-                </div>
+                {(() => {
+                  const chosenId = renewPlanId || currentStore.subscription?.plan;
+                  const chosenPlan = subscriptionPlans.find((p) => p.id === chosenId);
+                  const chosenFee = Number(chosenPlan?.price ?? currentStore.subscription?.monthlyFee ?? currentStore.subscription?.price ?? 0);
+                  return (
+                    <>
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between tabular-nums">
+                        <span className="font-bold text-emerald-900">
+                          {chosenFee > 0 ? `Plan Fee (Paybill ${paybillDisplayNumber}):` : 'Free Plan Renewal:'}
+                        </span>
+                        <span className="font-black text-base text-emerald-700">
+                          KSh {chosenFee.toLocaleString()}
+                        </span>
+                      </div>
 
-                <div className="flex gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setRenewModalOpen(false)}
-                    className="flex-1 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={renewing}
-                    className="flex-2 py-2.5 px-4 rounded-xl bg-[#0a9f35] hover:bg-emerald-700 text-white font-black cursor-pointer disabled:opacity-60"
-                  >
-                    {renewing ? 'Sending STK Push...' : 'Request STK Push & Renew'}
-                  </button>
-                </div>
+                      {chosenFee > 0 && (
+                        <div>
+                          <label className="block font-bold text-gray-700 mb-1">
+                            M-Pesa Phone Number (Receives Paybill {paybillDisplayNumber} STK Push)
+                          </label>
+                          <input
+                            type="tel"
+                            required
+                            value={renewPhone}
+                            onChange={(e) => setRenewPhone(e.target.value)}
+                            placeholder="e.g. 07******78 or 01******45"
+                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-semibold text-sm focus:outline-none focus:border-[#0a9f35]"
+                          />
+                        </div>
+                      )}
+
+                      <div className="flex gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setRenewModalOpen(false)}
+                          className="flex-1 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold cursor-pointer"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={renewing}
+                          className="flex-2 py-2.5 px-4 rounded-xl bg-[#0a9f35] hover:bg-emerald-700 text-white font-black cursor-pointer disabled:opacity-60"
+                        >
+                          {renewing
+                            ? 'Processing...'
+                            : chosenFee > 0
+                            ? 'Request STK Push & Activate'
+                            : 'Activate Free Plan'}
+                        </button>
+                      </div>
+                    </>
+                  );
+                })()}
               </form>
             ) : (
               <div className="text-center py-3 space-y-3">
@@ -3295,8 +3417,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                   <h3 className="text-lg font-black text-gray-900 tracking-tight">
                     Store Owner Commission Wallet
                   </h3>
-                  <p className="text-xs text-gray-500">
-                    Weekly commissions credited by Main Store Admin · Minimum withdrawal: <strong>KSh 10</strong>
+                  <p className="text-xs text-gray-500 tabular-nums">
+                    Automatic sales commissions ({myWallet?.commissionSharePercent ?? commissionSharePercent}% payout rate) · Minimum withdrawal: <strong>KSh 10</strong>
                   </p>
                 </div>
               </div>
@@ -3326,8 +3448,51 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
               </div>
             )}
 
+            {/* Subscription Tier & Commission Rate Summary */}
+            {(() => {
+              const effectiveShare = Number(myWallet?.commissionSharePercent ?? commissionSharePercent);
+              const effectiveFee = Number(myWallet?.subscriptionFee ?? currentPlanFee);
+              const effectivePlanName = myWallet?.subscriptionPlanName || currentPlanName;
+              const isPaidTier = effectiveShare >= 100 || effectiveFee > 0;
+              const firstPaidPlan = subscriptionPlans.find((p) => Number(p.price) > 0);
+              return (
+                <div
+                  className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 tabular-nums ${
+                    isPaidTier
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
+                      : 'bg-amber-50 border-amber-200 text-amber-950'
+                  }`}
+                >
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-black">
+                      {isPaidTier
+                        ? `${effectivePlanName} (KSh ${effectiveFee.toLocaleString()}) · 100% Full Commission`
+                        : `${effectivePlanName} (KSh 0) · 50% Half Commission`}
+                    </div>
+                    <p className="text-[11px] opacity-85">
+                      {isPaidTier
+                        ? 'Completed sales automatically credit 100% of each product’s Super Admin commission to this wallet.'
+                        : 'Free stores automatically earn 50% (half) of each product’s Super Admin commission per completed sale.'}
+                    </p>
+                  </div>
+                  {!isPaidTier && firstPaidPlan && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWalletModalOpen(false);
+                        openUpgradeOrRenewModal(firstPaidPlan.id);
+                      }}
+                      className="px-3.5 py-2 rounded-xl bg-gray-900 hover:bg-black text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Upgrade to 100% Commission
+                    </button>
+                  )}
+                </div>
+              );
+            })()}
+
             {/* Wallet Summary Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
               <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
                 <div className="text-[11px] font-bold text-emerald-800">Available to Withdraw</div>
                 <div className="text-xl font-black text-[#0a9f35] mt-0.5">
@@ -3451,17 +3616,64 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
               </div>
             </form>
 
+            {/* Product Commission Schedule (Read-only, Set by Super Admin) */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-xs font-black uppercase tracking-wider text-gray-600">
+                  Product Commission Rates (Set by Super Admin)
+                </h4>
+                <span className="text-[11px] font-semibold text-gray-500 tabular-nums">
+                  Active rate: {Number(myWallet?.commissionSharePercent ?? commissionSharePercent)}%
+                </span>
+              </div>
+              {storeBundles.length === 0 ? (
+                <div className="p-4 rounded-2xl border border-dashed border-gray-200 text-center text-xs text-gray-500">
+                  No products listed in this store yet.
+                </div>
+              ) : (
+                <div className="border border-gray-200 rounded-2xl overflow-hidden">
+                  <table className="w-full text-left text-xs tabular-nums">
+                    <thead className="bg-gray-50 border-b border-gray-200 text-gray-500 font-bold">
+                      <tr>
+                        <th className="py-2 px-3">Product</th>
+                        <th className="py-2 px-3 text-right">Price</th>
+                        <th className="py-2 px-3 text-right">Admin Comm</th>
+                        <th className="py-2 px-3 text-right">Your Store Earns</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {storeBundles.map((b) => {
+                        const sharePct = Number(myWallet?.commissionSharePercent ?? commissionSharePercent);
+                        const baseComm = Number(b.commission ?? 0);
+                        const storeEarns = Math.round(((baseComm * sharePct) / 100) * 100) / 100;
+                        return (
+                          <tr key={b.id} className="bg-white">
+                            <td className="py-2 px-3 font-semibold text-gray-900 truncate max-w-[180px]">{b.name}</td>
+                            <td className="py-2 px-3 text-right text-gray-600">KSh {Number(b.price || 0).toLocaleString()}</td>
+                            <td className="py-2 px-3 text-right font-semibold text-gray-800">KSh {baseComm.toLocaleString()}</td>
+                            <td className={`py-2 px-3 text-right font-black ${sharePct >= 100 ? 'text-[#0a9f35]' : 'text-amber-700'}`}>
+                              KSh {storeEarns.toLocaleString()} ({sharePct}%)
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
             {/* Wallet Ledger History */}
             <div className="space-y-2">
               <h4 className="text-xs font-black uppercase tracking-wider text-gray-600">
-                Wallet History (Weekly Commissions &amp; Withdrawals)
+                Wallet History (Sales Commissions &amp; Withdrawals)
               </h4>
               {walletTxs.length === 0 ? (
                 <div className="p-6 rounded-2xl border border-dashed border-gray-200 text-center text-xs text-gray-500">
-                  No commission credits or withdrawal requests yet. When the Main Store Admin adds your weekly commission, it will appear here immediately.
+                  No commission credits or withdrawal requests yet. Completed product sales automatically credit your store’s commission here based on your subscription plan.
                 </div>
               ) : (
-                <div className="divide-y divide-gray-100 border border-gray-200 rounded-2xl overflow-hidden">
+                <div className="divide-y divide-gray-100 border border-gray-200 rounded-2xl overflow-hidden tabular-nums">
                   {walletTxs.map((tx) => (
                     <div key={tx.id} className="p-3 bg-white flex items-center justify-between gap-3 text-xs">
                       <div className="flex items-start gap-2.5 min-w-0">
@@ -3481,9 +3693,18 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                         <div className="min-w-0">
                           <div className="font-extrabold text-gray-900 truncate">
                             {tx.type === 'commission_credit'
-                              ? `Weekly Commission${tx.weekLabel ? ` · ${tx.weekLabel}` : ''}`
+                              ? tx.offerName
+                                ? `Sale Commission · ${tx.offerName}`
+                                : `Commission Credit${tx.weekLabel ? ` · ${tx.weekLabel}` : ''}`
                               : `M-Pesa Withdrawal (${tx.phone || 'Phone'})`}
                           </div>
+                          {tx.type === 'commission_credit' && tx.baseCommission != null && (
+                            <div className="text-[11px] text-gray-600">
+                              Product comm: KSh {Number(tx.baseCommission).toLocaleString()}
+                              {tx.commissionSharePercent != null && ` · Rate: ${tx.commissionSharePercent}%`}
+                              {tx.orderId && ` · Order #${String(tx.orderId).slice(-6)}`}
+                            </div>
+                          )}
                           {tx.note && <div className="text-[11px] text-gray-500 truncate">{tx.note}</div>}
                           {tx.mpesaReceipt && (
                             <div className="text-[10px] font-mono text-emerald-700 font-bold">

@@ -2,8 +2,8 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { getApp, getApps, initializeApp, type App } from 'firebase-admin/app';
-import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import type { App } from 'firebase-admin/app';
+import type { DecodedIdToken } from 'firebase-admin/auth';
 import { getSqliteDb } from './sqliteDb.js';
 
 export interface FirebasePublicConfig {
@@ -33,11 +33,23 @@ let cachedSessionSecret: string | null = null;
 
 const TOKEN_CACHE = new Map<string, { user: VerifiedFirebaseUser; expiresAt: number }>();
 
+function readEnvAnyCase(keys: string[]): string {
+  for (const key of keys) {
+    const lower = key.toLowerCase();
+    for (const [k, v] of Object.entries(process.env)) {
+      if (k.toLowerCase() === lower && typeof v === 'string' && v.trim() !== '') {
+        return v.trim();
+      }
+    }
+  }
+  return '';
+}
+
 export function loadFirebasePublicConfig(): FirebasePublicConfig {
   if (cachedConfig) return cachedConfig;
 
-  const envProjectId = process.env.FIREBASE_PROJECT_ID || process.env.VITE_FIREBASE_PROJECT_ID || '';
-  const envApiKey = process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '';
+  const envProjectId = readEnvAnyCase(['firebase_project_id', 'vite_firebase_project_id']);
+  const envApiKey = readEnvAnyCase(['firebase_api_key', 'vite_firebase_api_key']);
 
   const candidates: string[] = [];
   const addParentChain = (startDir: string) => {
@@ -90,15 +102,16 @@ export function loadFirebasePublicConfig(): FirebasePublicConfig {
   throw new Error('firebase-applet-config.json not found for Firebase Authentication verification.');
 }
 
-function getFirebaseAdminApp(): App {
+async function getFirebaseAdminApp(): Promise<App> {
   if (cachedAdminApp) return cachedAdminApp;
   const cfg = loadFirebasePublicConfig();
+  const { getApp, getApps, initializeApp } = await import('firebase-admin/app');
   cachedAdminApp = getApps().length ? getApp() : initializeApp({ projectId: cfg.projectId });
   return cachedAdminApp;
 }
 
 function getLocalSessionSecret(): string {
-  const envSecret = (process.env.SESSION_SECRET || '').trim();
+  const envSecret = readEnvAnyCase(['session_secret']);
   if (envSecret && envSecret.length >= 16) {
     return envSecret;
   }
@@ -274,7 +287,10 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
   }
 
   try {
-    const app = getFirebaseAdminApp();
+    const [app, { getAuth }] = await Promise.all([
+      getFirebaseAdminApp(),
+      import('firebase-admin/auth'),
+    ]);
     const decoded: DecodedIdToken = await getAuth(app).verifyIdToken(clean);
     const verified: VerifiedFirebaseUser = {
       uid: decoded.uid,

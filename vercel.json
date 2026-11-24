@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "firebase-applet-config.json"
+      "includeFiles": "{firebase-applet-config.json,node_modules/better-sqlite3/prebuilds/linux*}"
     }
   },
   "rewrites": [
@@ -12,6 +12,14 @@
     },
     {
       "source": "/api/v1",
+      "destination": "/api/index?__vpath=/api/v1/health"
+    },
+    {
+      "source": "/api/(?!index(?:$|\\?))(.*)",
+      "destination": "/api/index?__vpath=/api/v1/$1"
+    },
+    {
+      "source": "/api",
       "destination": "/api/index?__vpath=/api/v1/health"
     },
     {

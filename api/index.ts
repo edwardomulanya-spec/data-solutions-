@@ -1,5 +1,33 @@
 import type { IncomingMessage, ServerResponse } from 'http';
-import { handleApiV1Request } from '../src/server/mpesaCore.js';
+
+type HandleApiFn = (
+  req: IncomingMessage,
+  res: ServerResponse,
+  rawPathname: string,
+  queryString?: string
+) => Promise<any>;
+
+let cachedHandleApi: HandleApiFn | null = null;
+let pendingLoader: Promise<HandleApiFn> | null = null;
+
+async function loadHandleApi(): Promise<HandleApiFn> {
+  if (cachedHandleApi) return cachedHandleApi;
+  if (!pendingLoader) {
+    pendingLoader = import('../src/server/mpesaCore.js')
+      .then((mod) => {
+        if (typeof mod?.handleApiV1Request !== 'function') {
+          throw new Error('Backend module loaded without handleApiV1Request export.');
+        }
+        cachedHandleApi = mod.handleApiV1Request;
+        return cachedHandleApi;
+      })
+      .catch((err) => {
+        pendingLoader = null;
+        throw err;
+      });
+  }
+  return pendingLoader;
+}
 
 export default async function handler(
   req: IncomingMessage & { query?: Record<string, string | string[]> },
@@ -42,8 +70,10 @@ export default async function handler(
   const cleanQueryString = qsParams.toString();
 
   try {
+    const handleApiV1Request = await loadHandleApi();
     return await handleApiV1Request(req, res, normalizedPath, cleanQueryString);
   } catch (err: any) {
+    console.error('[Vercel API Handler Error]:', err);
     if (!res.writableEnded) {
       if (!res.headersSent) {
         res.writeHead(500, { 'Content-Type': 'application/json' });

@@ -95,6 +95,7 @@ export interface Bundle {
   offerCategory?: OfferCategory | string;
   validity: string;
   price: number;
+  commission?: number; // Product commission (KSh) configured by Super Admin per product per store
   tag: string;
   active: boolean;
   order?: number;
@@ -146,6 +147,12 @@ export interface Order {
   airtimeDispatchedAmount?: number | null;
   storeId?: string | null;
   storeName?: string | null;
+  commissionBaseAmount?: number;
+  commissionSharePercent?: number;
+  commissionAmount?: number;
+  commissionTier?: 'free' | 'paid';
+  commissionCredited?: boolean;
+  commissionCreditedAt?: string | null;
   createdAt: any;
   updatedAt?: any;
 }
@@ -194,12 +201,32 @@ export interface SubscriptionPlanItem {
 
 export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlanItem[] = [
   {
+    id: 'free',
+    name: 'Free Store Plan',
+    price: 0,
+    period: 'per month',
+    durationDays: 30,
+    features: [
+      'Free KSh 0 store activation',
+      'Earns 50% (half) of product commission',
+      'Custom Store URL link',
+      'Direct M-Pesa STK processing',
+    ],
+    active: true,
+    order: 0,
+  },
+  {
     id: 'starter',
     name: 'Starter Store',
     price: 1000,
     period: 'per month',
     durationDays: 30,
-    features: ['Custom Store URL link', 'Up to 25 custom products', 'Central M-Pesa processing', 'Standard analytics'],
+    features: [
+      'Earns 100% full product commission',
+      'Custom Store URL link',
+      'Up to 25 custom products',
+      'Central M-Pesa processing',
+    ],
     active: true,
     order: 1,
   },
@@ -209,7 +236,12 @@ export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlanItem[] = [
     price: 2500,
     period: 'per month',
     durationDays: 30,
-    features: ['Unlimited custom products', 'Custom Paybill / Till badge', 'Priority order dispatch', 'Live daily ledger & sales stats'],
+    features: [
+      'Earns 100% full product commission',
+      'Unlimited custom products',
+      'Custom Paybill / Till badge',
+      'Live daily ledger & sales stats',
+    ],
     active: true,
     order: 2,
     popular: true,
@@ -220,7 +252,12 @@ export const DEFAULT_SUBSCRIPTION_PLANS: SubscriptionPlanItem[] = [
     price: 5000,
     period: 'per month',
     durationDays: 30,
-    features: ['Multi-agent team linking', 'Zero platform fees', 'Dedicated carrier routing', '24/7 VIP technical account manager'],
+    features: [
+      'Earns 100% full product commission',
+      'Multi-agent team linking',
+      'Dedicated carrier routing',
+      '24/7 VIP technical account manager',
+    ],
     active: true,
     order: 3,
   },
@@ -453,6 +490,11 @@ export interface StoreWallet {
   totalWithdrawn: number;
   pendingWithdrawal?: number;
   availableBalance?: number;
+  subscriptionPlan?: string | null;
+  subscriptionPlanName?: string | null;
+  subscriptionFee?: number;
+  subscriptionTier?: 'free' | 'paid';
+  commissionSharePercent?: 50 | 100;
   lastWeekLabel?: string | null;
   lastCreditedAt?: any;
   createdAt?: any;
@@ -471,6 +513,12 @@ export interface WalletTransaction {
   type: WalletTransactionType;
   amount: number;
   status: WalletTransactionStatus;
+  orderId?: string | null;
+  offerId?: string | null;
+  offerName?: string | null;
+  baseCommission?: number | null;
+  commissionSharePercent?: number | null;
+  subscriptionTier?: 'free' | 'paid' | null;
   weekLabel?: string | null;
   phone?: string | null;
   mpesaReceipt?: string | null;

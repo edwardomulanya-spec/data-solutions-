@@ -57,7 +57,7 @@ const INSTALIPA_RUNTIME_FILE = resolveWritableRuntimeFile('.instalipa-runtime.js
 
 export interface VercelEnvKeyDescriptor {
   key: string;
-  group: 'shared' | 'till' | 'paybill';
+  group: 'shared' | 'till' | 'paybill' | 'instalipa';
   required: boolean;
   isSecret: boolean;
   description: string;
@@ -119,7 +119,7 @@ function maskSecret(val: string): string {
 }
 
 export function getResolvedEnvironment(): 'sandbox' | 'production' {
-  const raw = envStrAny(['MPESA_ENV', 'mpesa_env', 'MPESA_ENVIRONMENT', 'mpesa_environment']).toLowerCase();
+  const raw = envStrAny(['mpesa_env', 'mpesa_environment']).toLowerCase();
   if (raw === 'production' || raw === 'live') return 'production';
   if (raw === 'sandbox' || raw === 'test') return 'sandbox';
   const configuredShortcode = envStr('till_short_code') || envStr('short_code');
@@ -130,7 +130,7 @@ export function getResolvedEnvironment(): 'sandbox' | 'production' {
 }
 
 function hasExplicitMpesaEnv(): boolean {
-  const raw = envStrAny(['MPESA_ENV', 'mpesa_env', 'MPESA_ENVIRONMENT', 'mpesa_environment']).toLowerCase();
+  const raw = envStrAny(['mpesa_env', 'mpesa_environment']).toLowerCase();
   return raw === 'production' || raw === 'live' || raw === 'sandbox' || raw === 'test';
 }
 
@@ -140,15 +140,15 @@ function isSandboxShortcode(shortcode: string): boolean {
 }
 
 function resolveHostingPlatformOrigin(): string {
-  const explicitOrigin = envStrAny(['APP_URL', 'PUBLIC_SITE_URL', 'CF_PAGES_URL', 'RENDER_EXTERNAL_URL']);
+  const explicitOrigin = envStrAny(['app_url', 'public_site_url', 'cf_pages_url', 'render_external_url']);
   if (explicitOrigin && /^https?:\/\//i.test(explicitOrigin)) {
     return explicitOrigin.replace(/\/+$/, '');
   }
-  const hostCandidate = envStrAny(['VERCEL_URL', 'RAILWAY_PUBLIC_DOMAIN', 'VERCEL_PROJECT_PRODUCTION_URL']);
+  const hostCandidate = envStrAny(['vercel_url', 'railway_public_domain', 'vercel_project_production_url']);
   if (hostCandidate) {
     return `https://${hostCandidate.replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`;
   }
-  const flyApp = envStr('FLY_APP_NAME');
+  const flyApp = envStr('fly_app_name');
   if (flyApp) {
     return `https://${flyApp}.fly.dev`;
   }
@@ -156,7 +156,7 @@ function resolveHostingPlatformOrigin(): string {
 }
 
 function resolveCallbackUrl(hostHeader?: string): string {
-  const explicit = envStrAny(['MPESA_CALLBACK_URL', 'callback_url', 'mpesa_callback_url']);
+  const explicit = envStrAny(['mpesa_callback_url', 'callback_url']);
   if (explicit) return explicit;
   const cleanHost = String(hostHeader || '').trim();
   if (cleanHost && !/^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(cleanHost)) {
@@ -368,34 +368,113 @@ export function getVercelEnvKeyDescriptors(): VercelEnvKeyDescriptor[] {
       description: `Paybill Number for Gift a Friend (defaults to ${DEFAULT_PAYBILL_NUMBER}).`,
     },
     {
-      key: 'MPESA_ENV',
-      aliases: ['MPESA_ENV', 'mpesa_env', 'MPESA_ENVIRONMENT'],
+      key: 'mpesa_env',
+      aliases: ['mpesa_env', 'mpesa_environment'],
       group: 'shared',
       required: false,
       isSecret: false,
       description: 'Daraja API mode: "sandbox" or "production".',
     },
     {
-      key: 'MPESA_CALLBACK_URL',
-      aliases: ['MPESA_CALLBACK_URL', 'callback_url'],
+      key: 'mpesa_callback_url',
+      aliases: ['mpesa_callback_url', 'callback_url'],
       group: 'shared',
       required: false,
       isSecret: false,
       description: 'Public HTTPS callback URL, e.g. https://your-domain.com/api/v1/payments/callback.',
     },
     {
+      key: 'instalipa_api_key',
+      aliases: ['instalipa_api_key', 'instalipa_consumer_key'],
+      group: 'instalipa',
+      required: false,
+      isSecret: true,
+      description: 'Instalipa / Instapay API key for automated airtime delivery.',
+    },
+    {
+      key: 'instalipa_secret_key',
+      aliases: ['instalipa_secret_key', 'instalipa_api_secret', 'instalipa_token'],
+      group: 'instalipa',
+      required: false,
+      isSecret: true,
+      description: 'Instalipa / Instapay secret key / bearer token.',
+    },
+    {
+      key: 'instalipa_account_id',
+      aliases: ['instalipa_account_id', 'instalipa_merchant_id'],
+      group: 'instalipa',
+      required: false,
+      isSecret: false,
+      description: 'Optional Instalipa merchant or account ID.',
+    },
+    {
+      key: 'instalipa_airtime_url',
+      aliases: ['instalipa_airtime_url', 'instalipa_api_url'],
+      group: 'instalipa',
+      required: false,
+      isSecret: false,
+      description: `Instalipa airtime purchase endpoint (defaults to ${DEFAULT_INSTALIPA_API_URL}).`,
+    },
+    {
+      key: 'instalipa_env',
+      aliases: ['instalipa_env'],
+      group: 'instalipa',
+      required: false,
+      isSecret: false,
+      description: 'Instalipa environment: "sandbox" or "production".',
+    },
+    {
       key: SQLITE_DATA_ENV_KEY,
-      aliases: [SQLITE_DATA_ENV_KEY, 'SQLITE_DB_PATH'],
+      aliases: [SQLITE_DATA_ENV_KEY, 'sqlite_db_path'],
       group: 'shared',
       required: false,
       isSecret: false,
       description: `Primary SQLite database storage key (set value to ${DEFAULT_SQLITE_DATA_KEY}).`,
     },
+    {
+      key: 'firebase_project_id',
+      aliases: ['firebase_project_id', 'vite_firebase_project_id'],
+      group: 'shared',
+      required: false,
+      isSecret: false,
+      description: 'Firebase Authentication project ID (auth-only verification).',
+    },
+    {
+      key: 'vite_api_base_url',
+      aliases: ['vite_api_base_url'],
+      group: 'shared',
+      required: false,
+      isSecret: false,
+      description: 'Optional frontend API origin when hosting SPA separately from backend.',
+    },
+    {
+      key: 'api_origin',
+      aliases: ['api_origin', 'backend_api_url'],
+      group: 'shared',
+      required: false,
+      isSecret: false,
+      description: 'Upstream Node/SQLite backend URL for Cloudflare Pages proxy.',
+    },
+    {
+      key: 'cors_allowed_origins',
+      aliases: ['cors_allowed_origins'],
+      group: 'shared',
+      required: false,
+      isSecret: false,
+      description: 'Comma-separated allowed browser origins for cross-origin API calls.',
+    },
   ];
 
   return defs.map(({ aliases, ...def }) => {
     const raw = envStrAny(aliases);
-    const effectiveRaw = def.key === SQLITE_DATA_ENV_KEY && !raw ? DEFAULT_SQLITE_DATA_KEY : raw;
+    const effectiveRaw =
+      def.key === SQLITE_DATA_ENV_KEY
+        ? (raw || DEFAULT_SQLITE_DATA_KEY).toLowerCase()
+        : def.key === 'short_code'
+        ? raw || DEFAULT_PAYBILL_NUMBER
+        : def.key === 'till_short_code'
+        ? raw || DEFAULT_TILL_NUMBER
+        : raw;
     return {
       ...def,
       configured: Boolean(effectiveRaw),
@@ -504,24 +583,22 @@ async function requireCaller(firebaseToken: string | null): Promise<CallerContex
 }
 
 function getEnvInstalipaConfig(): InstalipaRuntimeConfig {
-  const apiKey = envStrAny(['INSTALIPA_API_KEY', 'INSTALIPA_CONSUMER_KEY', 'instalipa_api_key']);
+  const apiKey = envStrAny(['instalipa_api_key', 'instalipa_consumer_key']);
   const secretKey = envStrAny([
-    'INSTALIPA_SECRET_KEY',
-    'INSTALIPA_API_SECRET',
-    'INSTALIPA_TOKEN',
     'instalipa_secret_key',
+    'instalipa_api_secret',
+    'instalipa_token',
   ]);
   const accountId = envStrAny([
-    'INSTALIPA_ACCOUNT_ID',
-    'INSTALIPA_MERCHANT_ID',
     'instalipa_account_id',
+    'instalipa_merchant_id',
   ]);
   const apiUrl =
-    envStrAny(['INSTALIPA_AIRTIME_URL', 'INSTALIPA_API_URL', 'instalipa_api_url']) ||
+    envStrAny(['instalipa_airtime_url', 'instalipa_api_url']) ||
     DEFAULT_INSTALIPA_API_URL;
-  const envRaw = envStrAny(['INSTALIPA_ENV', 'instalipa_env']).toLowerCase();
+  const envRaw = envStrAny(['instalipa_env']).toLowerCase();
   const environment: 'sandbox' | 'production' = envRaw === 'sandbox' ? 'sandbox' : 'production';
-  const enabledRaw = envStrAny(['INSTALIPA_ENABLED', 'instalipa_enabled']).toLowerCase();
+  const enabledRaw = envStrAny(['instalipa_enabled']).toLowerCase();
   const enabled = enabledRaw === 'false' ? false : true;
   return {
     keyId: INSTALIPA_CONFIG_DOC_ID,
@@ -640,7 +717,7 @@ function resolveAllowedCorsOrigin(req?: IncomingMessage): string | null {
       return originHeader;
     }
 
-    const extraOrigins = envStr('CORS_ALLOWED_ORIGINS')
+    const extraOrigins = envStr('cors_allowed_origins')
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
@@ -650,10 +727,10 @@ function resolveAllowedCorsOrigin(req?: IncomingMessage): string | null {
 
     const candidateOrigins = [
       ...extraOrigins,
-      envStr('APP_URL'),
-      envStr('FRONTEND_URL'),
-      envStr('CF_PAGES_URL'),
-      envStr('RENDER_EXTERNAL_URL'),
+      envStr('app_url'),
+      envStr('frontend_url'),
+      envStr('cf_pages_url'),
+      envStr('render_external_url'),
       resolveHostingPlatformOrigin(),
     ].filter(Boolean);
 
@@ -1190,7 +1267,313 @@ async function dispatchInstalipaAirtimeForOrder(params: {
   return job;
 }
 
+export function resolveStoreCommissionTier(
+  db: ReturnType<typeof getSqliteDb>,
+  storeId: string | null | undefined,
+  storeData?: Record<string, any> | null
+): {
+  subscriptionPlan: string;
+  subscriptionPlanName: string;
+  subscriptionFee: number;
+  isPaidSubscription: boolean;
+  subscriptionTier: 'free' | 'paid';
+  commissionSharePercent: 50 | 100;
+} {
+  let effectiveStore = storeData || null;
+  if (!effectiveStore && storeId) {
+    const row = db.prepare('SELECT data_json FROM stores WHERE id = ? LIMIT 1').get(String(storeId)) as
+      | { data_json?: string }
+      | undefined;
+    if (row?.data_json) {
+      try {
+        effectiveStore = JSON.parse(row.data_json);
+      } catch {
+        effectiveStore = null;
+      }
+    }
+  }
+
+  const sub = effectiveStore?.subscription || {};
+  let planId = String(sub.plan || sub.planId || '').trim();
+  let planName = String(sub.planName || '').trim();
+
+  // Check active or latest store_subscriptions ledger row as authoritative registration/renewal record
+  let ledgerRow: { plan_id?: string; plan_name?: string; amount?: number } | undefined;
+  if (storeId) {
+    ledgerRow = db
+      .prepare("SELECT plan_id, plan_name, amount FROM store_subscriptions WHERE store_id = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1")
+      .get(String(storeId)) as any;
+    if (!ledgerRow) {
+      ledgerRow = db
+        .prepare('SELECT plan_id, plan_name, amount FROM store_subscriptions WHERE store_id = ? ORDER BY created_at DESC LIMIT 1')
+        .get(String(storeId)) as any;
+    }
+  }
+
+  if (!planId && ledgerRow?.plan_id) planId = String(ledgerRow.plan_id);
+  if (!planName && ledgerRow?.plan_name) planName = String(ledgerRow.plan_name);
+
+  let rawFee: unknown =
+    sub.monthlyFee ??
+    sub.amount ??
+    sub.price ??
+    (ledgerRow && ledgerRow.amount !== undefined && ledgerRow.amount !== null ? ledgerRow.amount : undefined);
+
+  if (rawFee === undefined || rawFee === null || Number.isNaN(Number(rawFee))) {
+    if (planId) {
+      const planRow = db
+        .prepare('SELECT price, name FROM subscription_plans WHERE id = ? LIMIT 1')
+        .get(planId) as { price?: number; name?: string } | undefined;
+      if (planRow && planRow.price !== undefined && planRow.price !== null) {
+        rawFee = Number(planRow.price);
+        if (!planName && planRow.name) planName = String(planRow.name);
+      }
+    }
+  }
+
+  const subscriptionFee = Math.max(0, Number(rawFee ?? 0) || 0);
+  const isPaidSubscription = subscriptionFee > 0;
+  const resolvedPlan = planId || (isPaidSubscription ? 'starter' : 'free');
+  const resolvedPlanName = planName || (isPaidSubscription ? 'Paid Store Plan' : 'Free Store Plan');
+
+  return {
+    subscriptionPlan: resolvedPlan,
+    subscriptionPlanName: resolvedPlanName,
+    subscriptionFee,
+    isPaidSubscription,
+    subscriptionTier: isPaidSubscription ? 'paid' : 'free',
+    commissionSharePercent: isPaidSubscription ? 100 : 50,
+  };
+}
+
+export function creditStoreSaleCommissionOnce(orderData: Record<string, any>, orderId: string): {
+  credited: boolean;
+  amount: number;
+  baseCommission: number;
+  sharePercent: 50 | 100;
+  tier: 'free' | 'paid';
+} | null {
+  const status = String(orderData?.status || '').toLowerCase();
+  const category = String(orderData?.category || '').toLowerCase();
+  const storeId = orderData?.storeId ? String(orderData.storeId).trim() : '';
+
+  if (status !== 'completed' || category === 'subscription' || !storeId || storeId === 'main') {
+    return null;
+  }
+
+  return withDbTransaction(() => {
+    const db = getSqliteDb();
+    const orderRow = db
+      .prepare('SELECT data_json, bundle_name, offer_id, store_id, quantity FROM orders WHERE id = ? LIMIT 1')
+      .get(orderId) as
+      | { data_json?: string; bundle_name?: string; offer_id?: string; store_id?: string; quantity?: number }
+      | undefined;
+    if (!orderRow?.data_json) return null;
+
+    let currentOrder: Record<string, any> = {};
+    try {
+      currentOrder = JSON.parse(orderRow.data_json);
+    } catch {
+      currentOrder = { ...orderData };
+    }
+
+    if (currentOrder.commissionCredited === true) {
+      return null;
+    }
+
+    const txId = `WCR-ORD-${crypto.createHash('sha1').update(String(orderId)).digest('hex').slice(0, 12).toUpperCase()}`;
+    const existingTx = db.prepare('SELECT id FROM wallet_transactions WHERE id = ? LIMIT 1').get(txId) as { id?: string } | undefined;
+    if (existingTx?.id) {
+      return null;
+    }
+
+    const effectiveStoreId = String(currentOrder.storeId || orderRow.store_id || storeId);
+    const storeRow = db
+      .prepare('SELECT id, data_json, owner_uid FROM stores WHERE id = ? LIMIT 1')
+      .get(effectiveStoreId) as { id?: string; data_json?: string; owner_uid?: string } | undefined;
+    if (!storeRow?.data_json) return null;
+
+    let storeData: Record<string, any> = {};
+    try {
+      storeData = JSON.parse(storeRow.data_json);
+    } catch {
+      return null;
+    }
+
+    const ownerUid = String(storeData.ownerUid || storeRow.owner_uid || '').trim();
+    if (!ownerUid) return null;
+
+    const tier = resolveStoreCommissionTier(db, effectiveStoreId, storeData);
+
+    const offerId = String(currentOrder.bundleId || orderRow.offer_id || '').trim();
+    const bundleName = String(currentOrder.bundleName || orderRow.bundle_name || '').trim();
+    let offerRow: { id?: string; commission?: number; data_json?: string } | undefined;
+    if (offerId) {
+      offerRow = db.prepare('SELECT id, commission, data_json FROM offers WHERE id = ? LIMIT 1').get(offerId) as any;
+    }
+    if (!offerRow && bundleName) {
+      offerRow = db
+        .prepare('SELECT id, commission, data_json FROM offers WHERE store_id = ? AND LOWER(name) = LOWER(?) LIMIT 1')
+        .get(effectiveStoreId, bundleName) as any;
+    }
+
+    let offerCommission = Number(offerRow?.commission ?? 0);
+    if ((!Number.isFinite(offerCommission) || offerCommission === 0) && offerRow?.data_json) {
+      try {
+        const oData = JSON.parse(offerRow.data_json);
+        offerCommission = Number(oData?.commission ?? 0);
+      } catch {}
+    }
+
+    const qty = Math.max(1, Math.round(Number(currentOrder.quantity || orderRow.quantity || 1) || 1));
+    const unitCommission = Math.max(0, Math.round((Number(offerCommission) || 0) * 100) / 100);
+    const totalBaseCommission = Math.round(unitCommission * qty * 100) / 100;
+    const earnedCommission = Math.round(totalBaseCommission * (tier.commissionSharePercent / 100) * 100) / 100;
+
+    const nowIso = new Date().toISOString();
+    const nowTs = isoToTimestampObj(nowIso);
+
+    if (earnedCommission > 0) {
+      const existingWalletRow = db
+        .prepare('SELECT data_json, created_at FROM store_wallets WHERE uid = ?')
+        .get(ownerUid) as { data_json?: string; created_at?: string } | undefined;
+      const prevWallet = existingWalletRow?.data_json ? JSON.parse(existingWalletRow.data_json) : {};
+      const pendingRows = db
+        .prepare("SELECT amount FROM wallet_transactions WHERE uid = ? AND type = 'withdrawal_request' AND status = 'pending'")
+        .all(ownerUid) as Array<{ amount: number }>;
+      const pendingWithdrawal = pendingRows.reduce((s, r) => s + Number(r.amount || 0), 0);
+
+      const nextBalance = Math.round((Number(prevWallet.balance || 0) + earnedCommission) * 100) / 100;
+      const nextTotalCredited = Math.round((Number(prevWallet.totalCredited || 0) + earnedCommission) * 100) / 100;
+      const nextAvailable = Math.max(0, Math.round((nextBalance - pendingWithdrawal) * 100) / 100);
+
+      const note =
+        tier.subscriptionTier === 'paid'
+          ? `100% full commission for ${bundleName || 'product'} (${orderId}) — ${tier.subscriptionPlanName}`
+          : `50% commission (Free 0 KSh plan) for ${bundleName || 'product'} (${orderId}) — base KSh ${totalBaseCommission}`;
+
+      const txDoc = {
+        id: txId,
+        uid: ownerUid,
+        storeId: effectiveStoreId,
+        storeName: storeData.name || currentOrder.storeName || prevWallet.storeName || null,
+        ownerEmail: storeData.ownerEmail || prevWallet.ownerEmail || null,
+        type: 'commission_credit',
+        amount: earnedCommission,
+        status: 'completed',
+        orderId,
+        offerId: offerRow?.id || offerId || null,
+        offerName: bundleName || null,
+        baseCommission: totalBaseCommission,
+        commissionSharePercent: tier.commissionSharePercent,
+        subscriptionTier: tier.subscriptionTier,
+        note,
+        createdBy: 'system',
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      };
+
+      db.prepare(`
+        INSERT INTO wallet_transactions
+        (id, uid, store_id, type, amount, status, phone, mpesa_receipt, week_label, note, created_at, updated_at, data_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        txId,
+        ownerUid,
+        effectiveStoreId,
+        'commission_credit',
+        earnedCommission,
+        'completed',
+        null,
+        currentOrder.mpesaRef || orderId,
+        null,
+        note,
+        nowIso,
+        nowIso,
+        JSON.stringify(txDoc)
+      );
+
+      const nextWallet = {
+        ...prevWallet,
+        uid: ownerUid,
+        storeId: effectiveStoreId,
+        storeName: storeData.name || prevWallet.storeName || null,
+        storeSlug: storeData.slug || prevWallet.storeSlug || null,
+        ownerEmail: storeData.ownerEmail || prevWallet.ownerEmail || null,
+        ownerName: storeData.ownerName || prevWallet.ownerName || null,
+        phone: storeData.contactPhone || prevWallet.phone || null,
+        balance: nextBalance,
+        totalCredited: nextTotalCredited,
+        totalWithdrawn: Number(prevWallet.totalWithdrawn || 0),
+        pendingWithdrawal,
+        availableBalance: nextAvailable,
+        subscriptionPlan: tier.subscriptionPlan,
+        subscriptionPlanName: tier.subscriptionPlanName,
+        subscriptionFee: tier.subscriptionFee,
+        subscriptionTier: tier.subscriptionTier,
+        commissionSharePercent: tier.commissionSharePercent,
+        lastCreditedAt: nowTs,
+        createdAt: prevWallet.createdAt || nowTs,
+        updatedAt: nowTs,
+      };
+
+      db.prepare(`
+        INSERT OR REPLACE INTO store_wallets
+        (uid, store_id, store_name, store_slug, owner_email, owner_name, phone, balance, total_credited, total_withdrawn, pending_withdrawal, available_balance, created_at, updated_at, data_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        ownerUid,
+        nextWallet.storeId,
+        nextWallet.storeName,
+        nextWallet.storeSlug,
+        nextWallet.ownerEmail,
+        nextWallet.ownerName,
+        nextWallet.phone,
+        nextBalance,
+        nextTotalCredited,
+        nextWallet.totalWithdrawn,
+        pendingWithdrawal,
+        nextAvailable,
+        existingWalletRow?.created_at || nowIso,
+        nowIso,
+        JSON.stringify(nextWallet)
+      );
+    }
+
+    const updatedOrder = {
+      ...currentOrder,
+      commissionBaseAmount: totalBaseCommission,
+      commissionSharePercent: tier.commissionSharePercent,
+      commissionAmount: earnedCommission,
+      commissionTier: tier.subscriptionTier,
+      commissionCredited: earnedCommission > 0,
+      commissionCreditedAt: earnedCommission > 0 ? nowIso : null,
+      updatedAt: nowTs,
+    };
+    db.prepare('UPDATE orders SET data_json = ?, updated_at = ? WHERE id = ?').run(
+      JSON.stringify(updatedOrder),
+      nowIso,
+      orderId
+    );
+
+    return {
+      credited: earnedCommission > 0,
+      amount: earnedCommission,
+      baseCommission: totalBaseCommission,
+      sharePercent: tier.commissionSharePercent,
+      tier: tier.subscriptionTier,
+    };
+  });
+}
+
 async function applyConfirmedOrderMetricsOnce(orderData: Record<string, any>, orderId: string): Promise<void> {
+  if (orderData.commissionCredited !== true) {
+    try {
+      creditStoreSaleCommissionOnce(orderData, orderId);
+    } catch {
+      // Non-fatal fallback; order completion remains durable
+    }
+  }
   if (orderData.metricsCounted === true) return;
   const amount = Number(orderData.amount || 0);
 
@@ -2061,6 +2444,9 @@ export async function handleApiV1Request(
       const rawWallet = walletSnap?.exists && walletSnap.data ? walletSnap.data : {};
       const balance = Number(rawWallet.balance || 0);
       const availableBalance = Math.max(0, balance - pendingWithdrawal);
+      const storeTier = ownedStore
+        ? resolveStoreCommissionTier(getSqliteDb(), ownedStore.id, ownedStore.data)
+        : null;
 
       const wallet = {
         uid: caller.uid!,
@@ -2075,6 +2461,11 @@ export async function handleApiV1Request(
         totalWithdrawn: Number(rawWallet.totalWithdrawn || 0),
         pendingWithdrawal,
         availableBalance,
+        subscriptionPlan: storeTier?.subscriptionPlan ?? rawWallet.subscriptionPlan ?? 'free',
+        subscriptionPlanName: storeTier?.subscriptionPlanName ?? rawWallet.subscriptionPlanName ?? 'Free Store Plan',
+        subscriptionFee: storeTier?.subscriptionFee ?? rawWallet.subscriptionFee ?? 0,
+        subscriptionTier: storeTier?.subscriptionTier ?? rawWallet.subscriptionTier ?? 'free',
+        commissionSharePercent: storeTier?.commissionSharePercent ?? rawWallet.commissionSharePercent ?? 50,
         lastWeekLabel: rawWallet.lastWeekLabel ?? null,
         lastCreditedAt: rawWallet.lastCreditedAt ?? null,
         createdAt: rawWallet.createdAt ?? null,
@@ -2256,11 +2647,70 @@ export async function handleApiV1Request(
       if (!caller.isAdmin && !caller.hasPermission('manage_orders') && !caller.hasPermission('view_analytics')) {
         return send(403, { success: false, message: 'Administrator privileges required.' });
       }
-      const wallets = await dbQueryCollection('store_wallets', {}, firebaseToken);
-      const txs = await dbQueryCollection('wallet_transactions', { orderByField: 'createdAt', orderByDir: 'desc' }, firebaseToken);
+      const [wallets, stores, txs] = await Promise.all([
+        dbQueryCollection('store_wallets', {}, firebaseToken),
+        dbQueryCollection('stores', {}, null, { system: true }),
+        dbQueryCollection('wallet_transactions', { orderByField: 'createdAt', orderByDir: 'desc' }, firebaseToken),
+      ]);
+      const db = getSqliteDb();
+      const storeByOwnerUid = new Map<string, { id: string; data: Record<string, any> }>();
+      const storeById = new Map<string, { id: string; data: Record<string, any> }>();
+      for (const s of stores) {
+        storeById.set(s.id, s);
+        if (s.data?.ownerUid) {
+          storeByOwnerUid.set(String(s.data.ownerUid), s);
+        }
+      }
+
+      const walletMap = new Map<string, any>();
+      for (const w of wallets) {
+        const linkedStore =
+          (w.data?.storeId && storeById.get(String(w.data.storeId))) || storeByOwnerUid.get(w.id) || null;
+        const tier = linkedStore
+          ? resolveStoreCommissionTier(db, linkedStore.id, linkedStore.data)
+          : null;
+        walletMap.set(w.id, {
+          uid: w.id,
+          ...w.data,
+          storeId: w.data?.storeId ?? linkedStore?.id ?? null,
+          storeName: w.data?.storeName ?? linkedStore?.data?.name ?? null,
+          storeSlug: w.data?.storeSlug ?? linkedStore?.data?.slug ?? null,
+          subscriptionPlan: tier?.subscriptionPlan ?? w.data?.subscriptionPlan ?? 'free',
+          subscriptionPlanName: tier?.subscriptionPlanName ?? w.data?.subscriptionPlanName ?? 'Free Store Plan',
+          subscriptionFee: tier?.subscriptionFee ?? w.data?.subscriptionFee ?? 0,
+          subscriptionTier: tier?.subscriptionTier ?? w.data?.subscriptionTier ?? 'free',
+          commissionSharePercent: tier?.commissionSharePercent ?? w.data?.commissionSharePercent ?? 50,
+        });
+      }
+
+      for (const s of stores) {
+        const ownerUid = String(s.data?.ownerUid || '').trim();
+        if (!ownerUid || walletMap.has(ownerUid)) continue;
+        const tier = resolveStoreCommissionTier(db, s.id, s.data);
+        walletMap.set(ownerUid, {
+          uid: ownerUid,
+          storeId: s.id,
+          storeName: s.data?.name || null,
+          storeSlug: s.data?.slug || null,
+          ownerEmail: s.data?.ownerEmail || null,
+          ownerName: s.data?.ownerName || null,
+          phone: s.data?.contactPhone || null,
+          balance: 0,
+          totalCredited: 0,
+          totalWithdrawn: 0,
+          pendingWithdrawal: 0,
+          availableBalance: 0,
+          subscriptionPlan: tier.subscriptionPlan,
+          subscriptionPlanName: tier.subscriptionPlanName,
+          subscriptionFee: tier.subscriptionFee,
+          subscriptionTier: tier.subscriptionTier,
+          commissionSharePercent: tier.commissionSharePercent,
+        });
+      }
+
       return send(200, {
         success: true,
-        wallets: wallets.map((w) => ({ uid: w.id, ...w.data })),
+        wallets: Array.from(walletMap.values()),
         transactions: txs.map((t) => ({ id: t.id, ...t.data })),
       });
     }
@@ -3116,6 +3566,10 @@ export async function handleApiV1Request(
         order: typeof body?.order === 'number' ? body.order : 99,
         storeId: body?.storeId && body.storeId !== 'main' ? String(body.storeId).slice(0, 128) : null,
         storeOwnerUid: body?.storeOwnerUid ? String(body.storeOwnerUid).slice(0, 128) : caller.uid,
+        commission:
+          caller.isSuperAdmin && body?.commission !== undefined && body?.commission !== null
+            ? Math.max(0, Math.round((Number(body.commission) || 0) * 100) / 100)
+            : 0,
         availabilityType: ['always', 'custom', 'daily_window'].includes(body?.availabilityType) ? body.availabilityType : 'always',
         ...(body?.availableFrom ? { availableFrom: String(body.availableFrom).slice(0, 64) } : {}),
         ...(body?.availableUntil ? { availableUntil: String(body.availableUntil).slice(0, 64) } : {}),
@@ -3173,6 +3627,51 @@ export async function handleApiV1Request(
       });
     }
 
+    // Super-Admin-only per-product commission setter endpoint
+    if (pathname.startsWith('/api/v1/admin/offers/') && pathname.endsWith('/commission') && (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH')) {
+      const superCheck = await verifySuperAdminRequest(firebaseToken);
+      if (!superCheck.ok) {
+        return send(superCheck.status, { success: false, message: superCheck.message });
+      }
+      const targetOfferId = decodeURIComponent(
+        pathname.replace('/api/v1/admin/offers/', '').replace(/\/commission$/, '').trim()
+      );
+      if (!targetOfferId) {
+        return send(400, { success: false, message: 'Offer ID is required.' });
+      }
+      const body = await parseBody(req);
+      const rawCommission = Number(body?.commission);
+      if (!Number.isFinite(rawCommission) || rawCommission < 0) {
+        return send(400, { success: false, message: 'Commission must be a non-negative number (KSh).' });
+      }
+      const cleanCommission = Math.round(rawCommission * 100) / 100;
+      const existingOffer = await dbGetDoc('bundles', targetOfferId, null, { system: true });
+      if (!existingOffer.exists) {
+        return send(404, { success: false, message: 'Product offer not found.' });
+      }
+      await dbUpdateDoc(
+        'bundles',
+        targetOfferId,
+        { commission: cleanCommission, updatedAt: { __serverTimestamp: true } },
+        null,
+        { system: true }
+      );
+      logAdminActivity({
+        actorUid: superCheck.user.uid,
+        actorEmail: superCheck.user.email,
+        action: 'SET_OFFER_COMMISSION',
+        targetType: 'offers',
+        targetId: targetOfferId,
+        details: { commission: cleanCommission, storeId: existingOffer.data?.storeId || 'main' },
+      });
+      return send(200, {
+        success: true,
+        offerId: targetOfferId,
+        commission: cleanCommission,
+        message: `Product commission set to KSh ${cleanCommission}.`,
+      });
+    }
+
     // PUT / PATCH / DELETE /api/v1/offers/:id (and /api/v1/admin/offers/:id)
     if (
       (pathname.startsWith('/api/v1/offers/') ||
@@ -3210,6 +3709,11 @@ export async function handleApiV1Request(
         ...rest,
         updatedAt: { __serverTimestamp: true },
       };
+      if (!caller.isSuperAdmin) {
+        delete updatePayload.commission;
+      } else if (updatePayload.commission !== undefined && updatePayload.commission !== null) {
+        updatePayload.commission = Math.max(0, Math.round((Number(updatePayload.commission) || 0) * 100) / 100);
+      }
       if (updatePayload.price !== undefined) {
         updatePayload.price = Number(updatePayload.price);
       }
@@ -3869,6 +4373,13 @@ export async function handleApiV1Request(
         PAYMENT_SESSIONS.set(existingSess.orderId || orderId, existingSess);
       }
 
+      if (status === 'completed') {
+        const refreshedOrder = await dbGetDoc('orders', orderId, null, { system: true }).catch(() => null);
+        if (refreshedOrder?.exists && refreshedOrder.data) {
+          await applyConfirmedOrderMetricsOnce(refreshedOrder.data, orderId).catch(() => {});
+        }
+      }
+
       return send(200, { success: true, orderId, status });
     }
 
@@ -4032,7 +4543,7 @@ export async function handleApiV1Request(
           success: false,
           mode,
           message:
-            'Cannot send real STK push: A public HTTPS callback URL is required. Set MPESA_CALLBACK_URL.',
+            'Cannot send real STK push: A public HTTPS callback URL is required. Set mpesa_callback_url.',
         });
       }
 
@@ -4385,7 +4896,7 @@ export async function handleApiV1Request(
 
       if (!creds.hasValidCallbackUrl) {
         const cbErr =
-          'Unable to send real M-Pesa STK Push: A public HTTPS CallBackURL is required so Safaricom can confirm payment completion or cancellation. Set MPESA_CALLBACK_URL.';
+          'Unable to send real M-Pesa STK Push: A public HTTPS CallBackURL is required so Safaricom can confirm payment completion or cancellation. Set mpesa_callback_url.';
         if (orderId) {
           await safeUpdateOrderInDb(orderId, {
             status: 'failed',

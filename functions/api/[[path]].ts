@@ -1,6 +1,9 @@
 interface PagesEnv {
+  api_origin?: string;
   API_ORIGIN?: string;
+  backend_api_url?: string;
   BACKEND_API_URL?: string;
+  vite_api_base_url?: string;
   VITE_API_BASE_URL?: string;
 }
 
@@ -11,7 +14,15 @@ interface PagesFunctionContext {
 
 export async function onRequest(context: PagesFunctionContext): Promise<Response> {
   const { request, env } = context;
-  const upstreamBase = (env.API_ORIGIN || env.BACKEND_API_URL || env.VITE_API_BASE_URL || '')
+  const upstreamBase = (
+    env.api_origin ||
+    env.API_ORIGIN ||
+    env.backend_api_url ||
+    env.BACKEND_API_URL ||
+    env.vite_api_base_url ||
+    env.VITE_API_BASE_URL ||
+    ''
+  )
     .trim()
     .replace(/\/+$/, '');
 
@@ -23,7 +34,7 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
           status: 'frontend-only',
           hostingRuntime: 'cloudflare-pages',
           message:
-            'Cloudflare Pages SPA is active. Set API_ORIGIN (or VITE_API_BASE_URL) to connect the Node/SQLite backend API.',
+            'Cloudflare Pages SPA is active. Set api_origin (or vite_api_base_url) to connect the Node/SQLite backend API.',
         }),
         {
           status: 200,
@@ -37,7 +48,7 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
         success: false,
         error: 'BackendOriginNotConfigured',
         message:
-          'Cloudflare Pages proxy requires API_ORIGIN or BACKEND_API_URL pointing to your Node/Vercel SQLite backend.',
+          'Cloudflare Pages proxy requires api_origin or backend_api_url pointing to your Node/Vercel SQLite backend.',
       }),
       {
         status: 503,

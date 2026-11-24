@@ -317,7 +317,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       setLoading(false);
     }
-  }, [canViewAllReviews, isAdmin]);
+  }, [canViewAllReviews, isAdmin, user?.uid]);
 
   const syncOrdersAndPrivateData = useCallback(
     async (storesSnapshot?: Store[]) => {

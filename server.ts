@@ -9,8 +9,8 @@ const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
-  const port = Number(process.env.PORT) || 3000;
-  const host = (process.env.HOST || '0.0.0.0').trim();
+  const port = Number(process.env.port || process.env.PORT) || 3000;
+  const host = (process.env.host || process.env.HOST || '0.0.0.0').trim();
 
   app.set('trust proxy', 1);
 

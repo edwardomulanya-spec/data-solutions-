@@ -507,11 +507,12 @@ function writeRawDoc(
   const json = JSON.stringify(doc);
 
   switch (norm) {
-    case 'bundles':
+    case 'bundles': {
+      const comm = Math.max(0, Math.round((Number(doc.commission ?? 0) || 0) * 100) / 100);
       db.prepare(`
         INSERT OR REPLACE INTO offers
-        (id, name, description, network, network_name, category, offer_category, data_quantity, validity, price, original_price, image_url, tag, active, featured, sort_order, store_id, store_owner_uid, created_at, updated_at, data_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, name, description, network, network_name, category, offer_category, data_quantity, validity, price, original_price, commission, image_url, tag, active, featured, sort_order, store_id, store_owner_uid, created_at, updated_at, data_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `).run(
         docId,
         String(doc.name || 'Telecom Offer').slice(0, 100),
@@ -524,6 +525,7 @@ function writeRawDoc(
         String(doc.validity || '24 hours').slice(0, 50),
         Number(doc.price ?? 0),
         doc.originalPrice !== undefined && doc.originalPrice !== null ? Number(doc.originalPrice) : null,
+        comm,
         doc.imageUrl ? String(doc.imageUrl) : null,
         doc.tag !== undefined ? String(doc.tag).slice(0, 100) : '',
         doc.active !== false ? 1 : 0,
@@ -533,9 +535,10 @@ function writeRawDoc(
         doc.storeOwnerUid || null,
         createdAtIso,
         nowIso,
-        json
+        JSON.stringify({ ...doc, commission: comm })
       );
       break;
+    }
 
     case 'stores': {
       const sub = doc.subscription && typeof doc.subscription === 'object' ? doc.subscription : {};
@@ -1543,6 +1546,57 @@ function enforceWriteAccess(
   }
 }
 
+function sanitizeIncomingDocForCaller(
+  collectionName: string,
+  incoming: Record<string, any>,
+  existing: Record<string, any> | null,
+  caller: CallerContext | null
+): Record<string, any> {
+  const norm = normalizeCollection(collectionName);
+  const copy = { ...(incoming || {}) };
+
+  if (norm === 'bundles') {
+    if (caller && !caller.isSuperAdmin) {
+      // Only Super Admin may set or change a product's commission; store owners/staff preserve existing commission (or 0 on create)
+      delete copy.commission;
+      if (!existing) {
+        copy.commission = 0;
+      }
+    } else if (copy.commission !== undefined && copy.commission !== null) {
+      copy.commission = Math.max(0, Math.round((Number(copy.commission) || 0) * 100) / 100);
+    } else if (!existing && copy.commission === undefined) {
+      copy.commission = 0;
+    }
+  }
+
+  return copy;
+}
+
+function sanitizeOutgoingDocForCaller(
+  db: Database.Database,
+  collectionName: string,
+  doc: Record<string, any> | null,
+  caller: CallerContext | null
+): Record<string, any> | null {
+  if (!doc) return doc;
+  const norm = normalizeCollection(collectionName);
+  if (norm !== 'bundles') return doc;
+
+  const canSeeCommission = Boolean(
+    caller &&
+      (caller.isSuperAdmin ||
+        caller.isAdmin ||
+        (caller.signedIn &&
+          ((doc.storeOwnerUid && doc.storeOwnerUid === caller.uid) ||
+            (doc.storeId && isStoreOwnerOrManager(db, String(doc.storeId), caller)))))
+  );
+  if (canSeeCommission) return doc;
+
+  if (!('commission' in doc)) return doc;
+  const { commission: _hiddenCommission, ...publicDoc } = doc;
+  return publicDoc;
+}
+
 function enforceDeleteAccess(
   db: Database.Database,
   collectionName: string,
@@ -1669,15 +1723,16 @@ export async function dbGetDoc(
   }
   const res = readSingleRawDoc(db, collectionName, docId);
 
+  let caller: CallerContext | null = null;
   if (!options.system) {
-    const caller = await resolveCallerContext(idToken);
+    caller = await resolveCallerContext(idToken);
     enforceReadAccess(db, collectionName, docId, res.data, caller);
   }
 
   return {
     exists: res.exists,
     id: res.id,
-    data: res.data,
+    data: options.system ? res.data : sanitizeOutgoingDocForCaller(db, collectionName, res.data, caller),
   };
 }
 
@@ -1743,6 +1798,13 @@ export async function dbQueryCollection(
     rows = rows.slice(0, Math.min(effectiveOptions.limitCount, 5000));
   }
 
+  if (!callOptions.system) {
+    rows = rows.map((row) => ({
+      id: row.id,
+      data: sanitizeOutgoingDocForCaller(db, collectionName, row.data, caller) || row.data,
+    }));
+  }
+
   return rows;
 }
 
@@ -1760,16 +1822,18 @@ export async function dbSetDoc(
   const db = getSqliteDb();
   const existing = readSingleRawDoc(db, collectionName, docId);
 
+  let caller: CallerContext | null = null;
   if (!options.system) {
-    const caller = await resolveCallerContext(idToken);
+    caller = await resolveCallerContext(idToken);
     enforceWriteAccess(db, collectionName, docId, data || {}, existing.data, caller);
   }
+  const safeData = options.system ? (data || {}) : sanitizeIncomingDocForCaller(collectionName, data || {}, existing.data, caller);
 
   const nowTs = isoToTimestampObj(new Date().toISOString());
   const nextDoc =
     merge && existing.exists && existing.data
-      ? deepMergeWithDotPaths(existing.data, data || {}, nowTs)
-      : deepMergeWithDotPaths({}, data || {}, nowTs);
+      ? deepMergeWithDotPaths(existing.data, safeData, nowTs)
+      : deepMergeWithDotPaths({}, safeData, nowTs);
 
   writeRawDoc(db, collectionName, docId, nextDoc, existing.createdAt);
   return { id: docId };
@@ -1785,13 +1849,15 @@ export async function dbAddDoc(
   const docId = generateDocId();
   const db = getSqliteDb();
 
+  let caller: CallerContext | null = null;
   if (!options.system) {
-    const caller = await resolveCallerContext(idToken);
+    caller = await resolveCallerContext(idToken);
     enforceWriteAccess(db, collectionName, docId, data || {}, null, caller);
   }
+  const safeData = options.system ? (data || {}) : sanitizeIncomingDocForCaller(collectionName, data || {}, null, caller);
 
   const nowTs = isoToTimestampObj(new Date().toISOString());
-  const nextDoc = deepMergeWithDotPaths({}, data || {}, nowTs);
+  const nextDoc = deepMergeWithDotPaths({}, safeData, nowTs);
   writeRawDoc(db, collectionName, docId, nextDoc);
   return { id: docId };
 }
@@ -1812,13 +1878,15 @@ export async function dbUpdateDoc(
     throw createGatewayError(`Document ${collectionName}/${docId} not found.`, 'not-found');
   }
 
+  let caller: CallerContext | null = null;
   if (!options.system) {
-    const caller = await resolveCallerContext(idToken);
+    caller = await resolveCallerContext(idToken);
     enforceWriteAccess(db, collectionName, docId, data || {}, existing.data, caller);
   }
+  const safeData = options.system ? (data || {}) : sanitizeIncomingDocForCaller(collectionName, data || {}, existing.data, caller);
 
   const nowTs = isoToTimestampObj(new Date().toISOString());
-  const nextDoc = deepMergeWithDotPaths(existing.data, data || {}, nowTs);
+  const nextDoc = deepMergeWithDotPaths(existing.data, safeData, nowTs);
   writeRawDoc(db, collectionName, docId, nextDoc, existing.createdAt);
   return { id: docId };
 }
