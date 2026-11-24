@@ -24,7 +24,7 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { ManualPaymentType, StoreSubscriptionPlan, SubscriptionPlanItem, DEFAULT_SUBSCRIPTION_PLANS } from '../types';
-import { apiDeleteDoc, apiGetOrder, apiQueryCollection, apiSetDoc, getBackendAuthHeaders, SERVER_TIMESTAMP_SENTINEL } from '../lib/backendApi';
+import { apiDeleteDoc, apiGetOrder, apiQueryCollection, apiSetDoc, getBackendAuthHeaders, resolveApiUrl, SERVER_TIMESTAMP_SENTINEL } from '../lib/backendApi';
 import { validateHarshPassword } from '../lib/passwordPolicy';
 import { cleanFirestoreData } from '../lib/firebase';
 import { getAccountLookup, normalizeEmail, upsertAccountLookup } from '../lib/identityUtils';
@@ -178,7 +178,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
 
   useEffect(() => {
     let active = true;
-    fetch('/api/v1/mpesa/config')
+    fetch(resolveApiUrl('/api/v1/mpesa/config'))
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data?.config?.paybillNumber) return;
@@ -627,7 +627,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         onShowToast(`Payment confirmed by Safaricom (${rec.mpesaRef})! Activating store...`);
         // Immediate poll/getOrder will pick up completed status via API/Firestore, or reload page data
         const hdrs = await getBackendAuthHeaders();
-        await fetch(`/api/v1/payments/status/${encodeURIComponent(rec.orderId || subOrderId)}`, { headers: hdrs }).catch(() => {});
+        await fetch(resolveApiUrl(`/api/v1/payments/status/${encodeURIComponent(rec.orderId || subOrderId)}`), { headers: hdrs }).catch(() => {});
       } else if (rec.normalizedStatus === 'insufficient_funds') {
         resolvePendingStkCheckout(subOrderId, subCheckoutRequestId);
         setError(`Insufficient balance on ${maskPhoneNumber(subPhone)}. Top up and try again.`);
@@ -1297,7 +1297,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       });
 
       const stkHeaders = await getBackendAuthHeaders();
-      const stkRes = await fetch('/api/v1/payments/stk-push', {
+      const stkRes = await fetch(resolveApiUrl('/api/v1/payments/stk-push'), {
         method: 'POST',
         headers: stkHeaders,
         body: JSON.stringify({

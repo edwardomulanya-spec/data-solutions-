@@ -17,6 +17,21 @@ export interface BackendQueryOptions {
 
 const SESSION_TOKEN_STORAGE_KEY = 'vidziko_sqlite_session_token';
 
+const CONFIGURED_API_BASE = (() => {
+  try {
+    const raw = (import.meta as any)?.env?.VITE_API_BASE_URL;
+    return typeof raw === 'string' ? raw.trim().replace(/\/+$/, '') : '';
+  } catch {
+    return '';
+  }
+})();
+
+export function resolveApiUrl(pathOrUrl: string): string {
+  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+  const cleanPath = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
+  return CONFIGURED_API_BASE ? `${CONFIGURED_API_BASE}${cleanPath}` : cleanPath;
+}
+
 export function getBackendSessionToken(): string | null {
   try {
     if (typeof window === 'undefined' || !window.localStorage) return null;
@@ -94,11 +109,12 @@ async function requestJson<T>(
     init.body.length < 60_000 &&
     (url.includes('/orders/') || url.includes('/status'));
 
+  const resolvedUrl = resolveApiUrl(url);
   let lastErr: unknown;
   let res: Response | null = null;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      res = await fetch(url, {
+      res = await fetch(resolvedUrl, {
         ...init,
         ...(canKeepAlive && init.keepalive === undefined ? { keepalive: true } : {}),
         headers: {
@@ -427,7 +443,7 @@ export async function apiGetHealthDetails(): Promise<{
   timestamp?: string;
 } | null> {
   try {
-    const res = await fetch('/api/v1/health');
+    const res = await fetch(resolveApiUrl('/api/v1/health'));
     if (!res.ok) return null;
     return await res.json();
   } catch {
@@ -437,7 +453,7 @@ export async function apiGetHealthDetails(): Promise<{
 
 export async function apiCheckHealth(): Promise<boolean> {
   try {
-    const res = await fetch('/api/v1/health');
+    const res = await fetch(resolveApiUrl('/api/v1/health'));
     if (!res.ok) return false;
     const data = await res.json();
     return data?.status === 'operational';

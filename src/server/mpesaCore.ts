@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import type { IncomingMessage, ServerResponse } from 'http';
 import {
@@ -24,7 +25,14 @@ import {
   recordStoreSubscriptionActivation,
   type CallerContext,
 } from './sqliteGateway.js';
-import { getSqliteDb, getSqliteDbPath, isSqliteConnected } from './sqliteDb.js';
+import {
+  DEFAULT_SQLITE_DATA_KEY,
+  SQLITE_DATA_ENV_KEY,
+  getSqliteDataKey,
+  getSqliteDb,
+  getSqliteDbPath,
+  isSqliteConnected,
+} from './sqliteDb.js';
 import { isSuperAdminTokenUser, issueLocalSessionToken } from './authVerifier.js';
 import { validateHarshPassword } from '../lib/passwordPolicy.js';
 
@@ -35,7 +43,17 @@ export const DEFAULT_PAYBILL_NUMBER = '1446558';
 export const DEFAULT_INSTALIPA_API_URL = 'https://api.instalipa.co.ke/api/v1/airtime/purchase';
 export const INSTALIPA_CONFIG_DOC_ID = 'instalipa_config';
 
-const INSTALIPA_RUNTIME_FILE = path.join(process.cwd(), '.instalipa-runtime.json');
+function resolveWritableRuntimeFile(filename: string): string {
+  const localPath = path.join(process.cwd(), filename);
+  try {
+    fs.accessSync(process.cwd(), fs.constants.W_OK);
+    return localPath;
+  } catch {
+    return path.join(os.tmpdir(), filename);
+  }
+}
+
+const INSTALIPA_RUNTIME_FILE = resolveWritableRuntimeFile('.instalipa-runtime.json');
 
 export interface VercelEnvKeyDescriptor {
   key: string;
@@ -121,6 +139,22 @@ function isSandboxShortcode(shortcode: string): boolean {
   return clean === '174379' || /^600\d{3}$/.test(clean);
 }
 
+function resolveHostingPlatformOrigin(): string {
+  const explicitOrigin = envStrAny(['APP_URL', 'PUBLIC_SITE_URL', 'CF_PAGES_URL', 'RENDER_EXTERNAL_URL']);
+  if (explicitOrigin && /^https?:\/\//i.test(explicitOrigin)) {
+    return explicitOrigin.replace(/\/+$/, '');
+  }
+  const hostCandidate = envStrAny(['VERCEL_URL', 'RAILWAY_PUBLIC_DOMAIN', 'VERCEL_PROJECT_PRODUCTION_URL']);
+  if (hostCandidate) {
+    return `https://${hostCandidate.replace(/^https?:\/\//i, '').replace(/\/+$/, '')}`;
+  }
+  const flyApp = envStr('FLY_APP_NAME');
+  if (flyApp) {
+    return `https://${flyApp}.fly.dev`;
+  }
+  return '';
+}
+
 function resolveCallbackUrl(hostHeader?: string): string {
   const explicit = envStrAny(['MPESA_CALLBACK_URL', 'callback_url', 'mpesa_callback_url']);
   if (explicit) return explicit;
@@ -128,9 +162,9 @@ function resolveCallbackUrl(hostHeader?: string): string {
   if (cleanHost && !/^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(cleanHost)) {
     return `https://${cleanHost}/api/v1/payments/callback`;
   }
-  const appUrl = envStr('APP_URL');
-  if (appUrl && /^https:\/\/(?!localhost|127\.0\.0\.1|0\.0\.0\.0)/i.test(appUrl)) {
-    return `${appUrl.replace(/\/+$/, '')}/api/v1/payments/callback`;
+  const platformOrigin = resolveHostingPlatformOrigin();
+  if (platformOrigin && /^https:\/\/(?!localhost|127\.0\.0\.1|0\.0\.0\.0)/i.test(platformOrigin)) {
+    return `${platformOrigin}/api/v1/payments/callback`;
   }
   return '';
 }
@@ -349,14 +383,23 @@ export function getVercelEnvKeyDescriptors(): VercelEnvKeyDescriptor[] {
       isSecret: false,
       description: 'Public HTTPS callback URL, e.g. https://your-domain.com/api/v1/payments/callback.',
     },
+    {
+      key: SQLITE_DATA_ENV_KEY,
+      aliases: [SQLITE_DATA_ENV_KEY, 'SQLITE_DB_PATH'],
+      group: 'shared',
+      required: false,
+      isSecret: false,
+      description: `Primary SQLite database storage key (set value to ${DEFAULT_SQLITE_DATA_KEY}).`,
+    },
   ];
 
   return defs.map(({ aliases, ...def }) => {
     const raw = envStrAny(aliases);
+    const effectiveRaw = def.key === SQLITE_DATA_ENV_KEY && !raw ? DEFAULT_SQLITE_DATA_KEY : raw;
     return {
       ...def,
-      configured: Boolean(raw),
-      preview: raw ? (def.isSecret ? maskSecret(raw) : raw) : '',
+      configured: Boolean(effectiveRaw),
+      preview: effectiveRaw ? (def.isSecret ? maskSecret(effectiveRaw) : effectiveRaw) : '',
     };
   });
 }
@@ -596,13 +639,36 @@ function resolveAllowedCorsOrigin(req?: IncomingMessage): string | null {
     if (reqHost && parsedOrigin.host.toLowerCase() === reqHost.toLowerCase()) {
       return originHeader;
     }
-    const appUrl = envStr('APP_URL');
-    if (appUrl) {
-      const parsedApp = new URL(appUrl);
-      if (parsedOrigin.host.toLowerCase() === parsedApp.host.toLowerCase()) {
-        return originHeader;
+
+    const extraOrigins = envStr('CORS_ALLOWED_ORIGINS')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (extraOrigins.includes('*')) {
+      return originHeader;
+    }
+
+    const candidateOrigins = [
+      ...extraOrigins,
+      envStr('APP_URL'),
+      envStr('FRONTEND_URL'),
+      envStr('CF_PAGES_URL'),
+      envStr('RENDER_EXTERNAL_URL'),
+      resolveHostingPlatformOrigin(),
+    ].filter(Boolean);
+
+    for (const candidate of candidateOrigins) {
+      try {
+        const normalized = /^https?:\/\//i.test(candidate) ? candidate : `https://${candidate}`;
+        const parsedCandidate = new URL(normalized);
+        if (parsedOrigin.host.toLowerCase() === parsedCandidate.host.toLowerCase()) {
+          return originHeader;
+        }
+      } catch {
+        // Ignore malformed host candidate
       }
     }
+
     if (
       process.env.NODE_ENV !== 'production' &&
       /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(parsedOrigin.host)
@@ -622,7 +688,7 @@ function sendJson(res: ServerResponse, statusCode: number, data: any, req?: Inco
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key',
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Session-Token, X-API-Key',
       'X-Content-Type-Options': 'nosniff',
       'X-Frame-Options': 'DENY',
       'Referrer-Policy': 'strict-origin-when-cross-origin',
@@ -1729,12 +1795,26 @@ export async function handleApiV1Request(
     if (pathname === '/api/v1/health') {
       const safeCfg = getSafePublicConfig(hostHeader);
       const dbConnected = isSqliteConnected();
+      const hostingRuntime = process.env.VERCEL
+        ? 'vercel'
+        : process.env.CF_PAGES
+        ? 'cloudflare-pages'
+        : process.env.RENDER
+        ? 'render'
+        : process.env.RAILWAY_ENVIRONMENT
+        ? 'railway'
+        : process.env.FLY_APP_NAME
+        ? 'fly'
+        : 'node-server';
       return send(200, {
         status: 'operational',
         system: 'Vidziko Bundles Solutions API',
         version: '2.0.0',
         architecture: 'express-sqlite-firebase-auth',
+        hostingRuntime,
         databaseEngine: 'sqlite',
+        databaseEnvKey: SQLITE_DATA_ENV_KEY,
+        databaseKeyValue: getSqliteDataKey(),
         databaseFile: path.basename(getSqliteDbPath()),
         databaseConnected: dbConnected,
         authenticationProvider: 'firebase-auth-only',

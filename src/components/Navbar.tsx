@@ -23,6 +23,7 @@ interface NavbarProps {
   onOpenMemberDashboard: () => void;
   onOpenAirtime?: () => void;
   isAirtimeActive?: boolean;
+  isAdminActive?: boolean;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
@@ -32,6 +33,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenMemberDashboard,
   onOpenAirtime,
   isAirtimeActive = false,
+  isAdminActive = false,
 }) => {
   const { user, userProfile, isAdmin, isApproved, isPending, logout } = useAuth();
   const { siteSettings, stores, currentStore, setActiveStoreSlug } = useData();
@@ -134,10 +136,14 @@ export const Navbar: React.FC<NavbarProps> = ({
               {isAdmin && !isStoreOwner && (
                 <button
                   onClick={onOpenAdmin}
-                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold bg-gray-900 hover:bg-black text-white transition-all cursor-pointer shadow-xs"
-                  title="Open Centralized Admin Dashboard"
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-bold transition-all cursor-pointer shadow-xs ${
+                    isAdminActive
+                      ? 'bg-[#0a9f35] text-white ring-2 ring-emerald-200'
+                      : 'bg-gray-900 hover:bg-black text-white'
+                  }`}
+                  title={isAdminActive ? 'Viewing Centralized Admin Hub Page' : 'Open Centralized Admin Hub Page'}
                 >
-                  <Sliders className="w-4 h-4 text-emerald-400" />
+                  <Sliders className={`w-4 h-4 ${isAdminActive ? 'text-white' : 'text-emerald-400'}`} />
                   <span>Admin Hub</span>
                 </button>
               )}
@@ -242,9 +248,11 @@ export const Navbar: React.FC<NavbarProps> = ({
                     onOpenAdmin();
                     setMobileMenuOpen(false);
                   }}
-                  className="w-full py-2.5 px-3 text-left rounded-xl text-xs font-bold flex items-center gap-2 bg-gray-900 text-white cursor-pointer"
+                  className={`w-full py-2.5 px-3 text-left rounded-xl text-xs font-bold flex items-center gap-2 cursor-pointer ${
+                    isAdminActive ? 'bg-[#0a9f35] text-white' : 'bg-gray-900 text-white'
+                  }`}
                 >
-                  <Sliders className="w-4 h-4 text-emerald-400" />
+                  <Sliders className={`w-4 h-4 ${isAdminActive ? 'text-white' : 'text-emerald-400'}`} />
                   <span>Centralized Admin Hub</span>
                 </button>
               )}

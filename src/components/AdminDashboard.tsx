@@ -36,6 +36,7 @@ import {
   apiAdminGetPayments,
   apiAdminReconcilePayment,
   apiAdminGetActivities,
+  resolveApiUrl,
 } from '../lib/backendApi';
 import {
   generatePaymentReceiptPdf,
@@ -104,7 +105,8 @@ import {
   Calendar,
   BarChart3,
   AlertTriangle,
-  UserCog
+  UserCog,
+  ArrowLeft
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -438,7 +440,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
       attempts += 1;
       if (attempts > 36 || !active) return;
       try {
-        const res = await fetch(`/api/v1/mpesa/test-status/${encodeURIComponent(checkoutId)}`);
+        const res = await fetch(resolveApiUrl(`/api/v1/mpesa/test-status/${encodeURIComponent(checkoutId)}`));
         if (res.ok && active) {
           const stData = await res.json().catch(() => ({}));
           if (stData.status && stData.status !== 'pending') {
@@ -520,7 +522,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     setLoadingVercelMpesa(true);
     try {
       const authHeaders = await getBackendAuthHeaders();
-      const res = await fetch('/api/v1/mpesa/config', {
+      const res = await fetch(resolveApiUrl('/api/v1/mpesa/config'), {
         headers: authHeaders,
       });
       const data = await res.json().catch(() => ({}));
@@ -678,7 +680,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     setMpesaTestFeedback(null);
     try {
       const authHeaders = await getBackendAuthHeaders();
-      const res = await fetch('/api/v1/mpesa/test-connection', {
+      const res = await fetch(resolveApiUrl('/api/v1/mpesa/test-connection'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({ mode: mpesaTestMode }),
@@ -706,7 +708,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     setMpesaTestFeedback(null);
     try {
       const authHeaders = await getBackendAuthHeaders();
-      const res = await fetch('/api/v1/mpesa/test-stk', {
+      const res = await fetch(resolveApiUrl('/api/v1/mpesa/test-stk'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
@@ -747,12 +749,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
       'pass_key=',
       'short_code=1446558',
       '',
-      '# === SHARED DARAJA SETTINGS ===',
+      '# === SHARED DARAJA & SQLITE SETTINGS (VERCEL, CLOUDFLARE & SERVER) ===',
       'MPESA_ENV=production',
-      'MPESA_CALLBACK_URL=https://your-app.vercel.app/api/v1/payments/callback',
+      'MPESA_CALLBACK_URL=https://your-domain.com/api/v1/payments/callback',
+      'SQLITE_DATA_PATH=DAT_SQLITE3',
     ].join('\n');
     navigator.clipboard.writeText(template);
-    onShowToast('All Vercel M-Pesa environment variable keys copied!');
+    onShowToast('All hosting M-Pesa & SQLite environment variable keys copied!');
   };
 
   // External Sync Form State
@@ -1820,21 +1823,30 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-xs animate-in fade-in">
-      <div className="relative w-full max-w-6xl bg-white rounded-3xl shadow-2xl border border-gray-100 flex flex-col h-[94vh] overflow-hidden">
+    <div className="w-full min-h-[calc(100vh-4rem)] bg-[#f8fafc] flex flex-col">
+      <div className="w-full max-w-[1440px] mx-auto flex-1 bg-white border-x border-gray-200/80 flex flex-col">
         {/* Admin Header */}
-        <div className="bg-[#151a20] text-white px-6 py-4 flex items-center justify-between border-b border-gray-800">
+        <div className="bg-[#151a20] text-white px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 border-b border-gray-800">
           <div className="flex items-center gap-3">
-            <div className="h-10 w-10 rounded-xl bg-[#0a9f35] text-white flex items-center justify-center font-black shadow-md">
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold transition-colors cursor-pointer"
+              title="Back to Store"
+            >
+              <ArrowLeft className="w-4 h-4" />
+              <span className="hidden sm:inline">Back to Store</span>
+            </button>
+            <div className="h-10 w-10 rounded-xl bg-[#0a9f35] text-white flex items-center justify-center font-black shrink-0">
               <Sliders className="w-5 h-5" />
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <h2 className="text-xl font-black tracking-tight text-white">
+                <h2 className="text-lg sm:text-xl font-black tracking-tight text-white">
                   Vidziko Centralized Admin Hub
                 </h2>
-                <span className="text-[10px] font-extrabold uppercase bg-emerald-500 text-white px-2 py-0.5 rounded-full">
-                  Live Cloud Sync
+                <span className="text-[10px] font-extrabold uppercase bg-emerald-500 text-white px-2 py-0.5 rounded-md">
+                  SQLite Primary
                 </span>
               </div>
               <p className="text-xs text-gray-400">
@@ -1861,19 +1873,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   }
                 }
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-red-600/90 hover:bg-red-600 text-white text-xs font-black transition-colors cursor-pointer border border-red-500 shadow-xs"
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-600/90 hover:bg-red-600 text-white text-xs font-black transition-colors cursor-pointer border border-red-500"
               title="Wipe all offers and referral codes from the system"
             >
               <Trash2 className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">Wipe All Offers & Codes</span>
               <span className="sm:hidden">Wipe All</span>
-            </button>
-
-            <button
-              onClick={onClose}
-              className="p-2 text-gray-400 hover:text-white rounded-full hover:bg-white/10 transition-colors cursor-pointer"
-            >
-              <X className="w-5 h-5" />
             </button>
           </div>
         </div>
@@ -2007,7 +2012,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
             }`}
           >
             <Smartphone className="w-4 h-4" />
-            <span>M-Pesa Gateway (Vercel Env)</span>
+            <span>M-Pesa &amp; Hosting Env</span>
           </button>
 
           <button
@@ -5024,14 +5029,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                     <div className="flex flex-wrap items-center gap-2">
                       <Smartphone className="w-5 h-5 text-[#0a9f35]" />
                       <h4 className="text-base sm:text-lg font-extrabold text-gray-900">
-                        M-Pesa Dual Payment Gateway &amp; Vercel Environment Keys
+                        M-Pesa Dual Payment Gateway &amp; Hosting Environment Keys
                       </h4>
-                      <span className="text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-full">
+                      <span className="text-[10px] font-black uppercase bg-emerald-100 text-emerald-800 px-2 py-0.5 rounded-md">
                         {vercelMpesaStatus?.environment ? vercelMpesaStatus.environment.toUpperCase() : 'PRODUCTION'}
                       </span>
                     </div>
                     <p className="text-xs text-gray-600 mt-1 max-w-3xl">
-                      All payment API keys have been removed. The server reads Safaricom Daraja Till and Paybill credentials strictly from Vercel Environment Variables (<code className="font-mono bg-gray-100 px-1 rounded">process.env</code>) to dispatch STK Push prompts via <code className="font-mono bg-gray-100 px-1 rounded">/api/v1/payments/stk-push</code>.
+                      The server reads Safaricom Daraja Till/Paybill credentials and SQLite config (<code className="font-mono bg-gray-100 px-1 rounded">SQLITE_DATA_PATH=DAT_SQLITE3</code>) from Hosting Environment Variables (<code className="font-mono bg-gray-100 px-1 rounded">process.env</code> across Vercel, Cloudflare, Render, Railway, Fly, or VPS) to dispatch STK Push prompts via <code className="font-mono bg-gray-100 px-1 rounded">/api/v1/payments/stk-push</code>.
                     </p>
                   </div>
 
@@ -5042,7 +5047,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gray-900 hover:bg-black text-white font-bold text-xs cursor-pointer transition-colors"
                     >
                       <Copy className="w-3.5 h-3.5" />
-                      <span>Copy All Vercel Keys</span>
+                      <span>Copy All Env Keys</span>
                     </button>
                     <button
                       type="button"
@@ -5113,7 +5118,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                     <table className="w-full text-left border-collapse">
                       <thead>
                         <tr className="bg-gray-50 border-b border-gray-200 text-[11px] font-extrabold text-gray-500 uppercase tracking-wider">
-                          <th className="py-2.5 px-3.5">Vercel Environment Key</th>
+                          <th className="py-2.5 px-3.5">Hosting Environment Key</th>
                           <th className="py-2.5 px-3.5">Payment Channel</th>
                           <th className="py-2.5 px-3.5">Server Env Status</th>
                           <th className="py-2.5 px-3.5">Purpose</th>
@@ -5150,7 +5155,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                                     : 'bg-gray-100 text-gray-700'
                                 }`}
                               >
-                                {item.group === 'till' ? 'Till (Buy Now)' : item.group === 'paybill' ? 'Paybill (Gift/Sub/Airtime)' : 'Shared Daraja'}
+                                {item.group === 'till' ? 'Till (Buy Now)' : item.group === 'paybill' ? 'Paybill (Gift/Sub/Airtime)' : 'Shared / SQLite'}
                               </span>
                             </td>
                             <td className="py-2.5 px-3.5 align-middle whitespace-nowrap">
@@ -5174,15 +5179,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                     </table>
                   </div>
 
-                  {/* Live Gateway Test Toolbar (Uses Server Vercel Env Keys) */}
+                  {/* Live Gateway Test Toolbar */}
                   <div className="bg-gray-50 border border-gray-200 rounded-xl p-4 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                       <div>
                         <h5 className="text-xs font-extrabold text-gray-900 uppercase tracking-wide">
-                          Test Server-Side Vercel Keys (OAuth &amp; STK Push)
+                          Test Server-Side Hosting Keys (OAuth &amp; STK Push)
                         </h5>
                         <p className="text-[11px] text-gray-500">
-                          Verify Daraja authentication or trigger a live test STK push using either Till (Buy Now) or Paybill (Gift, Subscriptions &amp; Airtime) Vercel environment variables.
+                          Verify Daraja authentication or trigger a live test STK push using either Till (Buy Now) or Paybill (Gift, Subscriptions &amp; Airtime) server environment variables.
                         </p>
                       </div>
                       <div className="flex items-center gap-1.5 bg-white p-1 rounded-lg border border-gray-200 self-start">
@@ -5914,13 +5919,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                     <div className="p-2.5 rounded-xl bg-gray-50 border border-gray-200">
                       <div className="text-[10px] text-gray-500 font-bold">Buy Now (Till STK)</div>
                       <div className={`font-black mt-0.5 ${healthStatus?.paymentModes?.buyNow?.configured ? 'text-emerald-700' : 'text-amber-700'}`}>
-                        {healthStatus?.paymentModes?.buyNow?.configured ? 'Configured' : 'Vercel / Demo Fallback'}
+                        {healthStatus?.paymentModes?.buyNow?.configured ? 'Configured' : 'Server Env / Fallback'}
                       </div>
                     </div>
                     <div className="p-2.5 rounded-xl bg-gray-50 border border-gray-200">
                       <div className="text-[10px] text-gray-500 font-bold">Gift a Friend (Paybill STK)</div>
                       <div className={`font-black mt-0.5 ${healthStatus?.paymentModes?.giftAFriend?.configured ? 'text-emerald-700' : 'text-amber-700'}`}>
-                        {healthStatus?.paymentModes?.giftAFriend?.configured ? 'Configured' : 'Vercel / Demo Fallback'}
+                        {healthStatus?.paymentModes?.giftAFriend?.configured ? 'Configured' : 'Server Env / Fallback'}
                       </div>
                     </div>
                   </div>

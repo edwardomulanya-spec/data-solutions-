@@ -10,6 +10,9 @@ const __dirname = path.dirname(__filename);
 async function startServer() {
   const app = express();
   const port = Number(process.env.PORT) || 3000;
+  const host = (process.env.HOST || '0.0.0.0').trim();
+
+  app.set('trust proxy', 1);
 
   app.use('/api', async (req, res) => {
     const rawUrl = req.originalUrl || req.url || '/api/v1/health';
@@ -36,14 +39,14 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
+    app.use(express.static(distDir, { maxAge: '1h', index: false }));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`Server listening on http://0.0.0.0:${port}`);
+  app.listen(port, host, () => {
+    console.log(`Server listening on http://${host}:${port}`);
   });
 }
 

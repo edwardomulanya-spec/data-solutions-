@@ -73,6 +73,7 @@ import {
   getBackendAuthHeaders,
   apiGetMyWallet,
   apiRequestWalletWithdrawal,
+  resolveApiUrl,
 } from '../lib/backendApi';
 import {
   trackPendingStkCheckout,
@@ -249,7 +250,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
 
   useEffect(() => {
     let active = true;
-    fetch('/api/v1/mpesa/config')
+    fetch(resolveApiUrl('/api/v1/mpesa/config'))
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data?.config?.paybillNumber) return;
@@ -922,7 +923,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
       });
 
       const stkHeaders = await getBackendAuthHeaders();
-      const stkRes = await fetch('/api/v1/payments/stk-push', {
+      const stkRes = await fetch(resolveApiUrl('/api/v1/payments/stk-push'), {
         method: 'POST',
         headers: stkHeaders,
         body: JSON.stringify({

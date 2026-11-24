@@ -30,7 +30,15 @@ const MainApp: React.FC = () => {
   // Modals state
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalInitialMode, setAuthModalInitialMode] = useState<'signin' | 'signup'>('signin');
-  const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [adminPageOpen, setAdminPageOpen] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const params = new URLSearchParams(window.location.search);
+    return (
+      params.get('page') === 'admin' ||
+      window.location.hash === '#admin' ||
+      window.location.hash === '#admin-console'
+    );
+  });
   const [memberDashboardOpen, setMemberDashboardOpen] = useState(false);
   const [memberDashboardTab, setMemberDashboardTab] = useState<'overview' | 'orders' | 'account'>('overview');
   const [selectedBundle, setSelectedBundle] = useState<Bundle | null>(null);
@@ -39,10 +47,39 @@ const MainApp: React.FC = () => {
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('page') === 'airtime' : false
   );
 
+  const openAdminPage = () => {
+    setAirtimePageOpen(false);
+    setMemberDashboardOpen(false);
+    setAdminPageOpen(true);
+    const url = new URL(window.location.href);
+    url.searchParams.set('page', 'admin');
+    url.searchParams.delete('carrier');
+    url.searchParams.delete('view');
+    url.searchParams.delete('orderId');
+    url.searchParams.delete('checkoutRequestId');
+    url.hash = '';
+    window.history.pushState({}, '', url.pathname + '?' + url.searchParams.toString());
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const closeAdminPage = () => {
+    setAdminPageOpen(false);
+    const url = new URL(window.location.href);
+    if (url.searchParams.get('page') === 'admin') {
+      url.searchParams.delete('page');
+    }
+    url.hash = '';
+    const qs = url.searchParams.toString();
+    window.history.pushState({}, '', url.pathname + (qs ? `?${qs}` : ''));
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const openAirtimePage = () => {
+    setAdminPageOpen(false);
     setAirtimePageOpen(true);
     const url = new URL(window.location.href);
     url.searchParams.set('page', 'airtime');
+    url.hash = '';
     window.history.pushState({}, '', url.pathname + '?' + url.searchParams.toString());
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -50,7 +87,9 @@ const MainApp: React.FC = () => {
   const closeAirtimePage = () => {
     setAirtimePageOpen(false);
     const url = new URL(window.location.href);
-    url.searchParams.delete('page');
+    if (url.searchParams.get('page') === 'airtime') {
+      url.searchParams.delete('page');
+    }
     url.searchParams.delete('carrier');
     url.searchParams.delete('view');
     url.searchParams.delete('orderId');
@@ -132,7 +171,13 @@ const MainApp: React.FC = () => {
     const syncFromUrl = () => {
       const params = new URLSearchParams(window.location.search);
       setActiveLicenseTarget(params.get('license'));
-      setAirtimePageOpen(params.get('page') === 'airtime');
+      const pageParam = params.get('page');
+      setAirtimePageOpen(pageParam === 'airtime');
+      setAdminPageOpen(
+        pageParam === 'admin' ||
+          window.location.hash === '#admin' ||
+          window.location.hash === '#admin-console'
+      );
     };
     window.addEventListener('popstate', syncFromUrl);
     return () => window.removeEventListener('popstate', syncFromUrl);
@@ -157,6 +202,7 @@ const MainApp: React.FC = () => {
   const handleVisitStoreFromLicense = (storeSlug: string | null) => {
     const url = new URL(window.location.href);
     url.searchParams.delete('license');
+    url.searchParams.delete('page');
     if (storeSlug) {
       url.searchParams.set('store', storeSlug);
       setActiveStoreSlug(storeSlug);
@@ -166,6 +212,8 @@ const MainApp: React.FC = () => {
     }
     const searchStr = url.searchParams.toString();
     window.history.pushState({}, '', url.pathname + (searchStr ? `?${searchStr}` : ''));
+    setAdminPageOpen(false);
+    setAirtimePageOpen(false);
     setActiveLicenseTarget(null);
   };
 
@@ -177,7 +225,11 @@ const MainApp: React.FC = () => {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'A' || e.key === 'a')) {
         e.preventDefault();
         if (isAuthorized) {
-          setAdminModalOpen((prev) => !prev);
+          if (adminPageOpen) {
+            closeAdminPage();
+          } else {
+            openAdminPage();
+          }
         } else if (!user) {
           showToast('Admin verification required (Designated Admin: omulanyaedward@gmail.com).');
           setAuthModalOpen(true);
@@ -190,7 +242,7 @@ const MainApp: React.FC = () => {
     const handleHash = () => {
       if (window.location.hash === '#admin' || window.location.hash === '#admin-console') {
         if (isAuthorized) {
-          setAdminModalOpen(true);
+          openAdminPage();
         } else if (!user) {
           showToast('Administrator login required to open console.');
           setAuthModalOpen(true);
@@ -207,9 +259,10 @@ const MainApp: React.FC = () => {
       window.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('hashchange', handleHash);
     };
-  }, [user, isAdmin]);
+  }, [user, isAdmin, adminPageOpen]);
 
   const canAccessAdmin = isAdmin || isSuperAdminIdentity(user);
+  const showingAdminPage = canAccessAdmin && adminPageOpen;
 
   // Store status resolution for searched store URL
   const searchedStore = activeStoreSlug
@@ -249,8 +302,8 @@ const MainApp: React.FC = () => {
       )}
       <div className="min-h-screen flex flex-col bg-[#f7f9fc]">
 
-        {/* Super Admin Store Inspection Banner (Active when super admin is inspecting any store) */}
-        {canAccessAdmin && searchedStore && (
+        {/* Super Admin Store Inspection Banner (Active when super admin is inspecting any store outside Admin Hub) */}
+        {canAccessAdmin && searchedStore && !showingAdminPage && (
           <div className="bg-gradient-to-r from-gray-950 via-indigo-950 to-gray-950 text-white px-4 py-2.5 shadow-md border-b border-indigo-500/30">
             <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex flex-wrap items-center gap-2">
@@ -272,7 +325,7 @@ const MainApp: React.FC = () => {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setAdminModalOpen(true)}
+                  onClick={openAdminPage}
                   className="px-3.5 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white font-extrabold text-xs flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
                   title="Return to the full Admin Dashboard"
                 >
@@ -308,17 +361,18 @@ const MainApp: React.FC = () => {
             setAuthModalInitialMode('signup');
             setAuthModalOpen(true);
           }}
-          onOpenAdmin={() => setAdminModalOpen(true)}
+          onOpenAdmin={() => (showingAdminPage ? closeAdminPage() : openAdminPage())}
           onOpenMemberDashboard={() => {
             setMemberDashboardTab('overview');
             setMemberDashboardOpen(true);
           }}
           onOpenAirtime={() => (airtimePageOpen ? closeAirtimePage() : openAirtimePage())}
           isAirtimeActive={airtimePageOpen}
+          isAdminActive={showingAdminPage}
         />
 
         {/* Independent Storefront Banner (Active when ?store=slug and store exists) */}
-        {!isStoreNotFound && !airtimePageOpen && (
+        {!isStoreNotFound && !airtimePageOpen && !showingAdminPage && (
           <StoreBanner
             onShowToast={showToast}
             onOpenLicenseCard={handleOpenLicenseCard}
@@ -329,7 +383,18 @@ const MainApp: React.FC = () => {
           />
         )}
 
-        {/* Main Content Area */}
+        {/* Dedicated Full-Page Admin Hub OR Storefront Main Content */}
+        {showingAdminPage ? (
+          <main className="flex-1 w-full bg-[#f8fafc]">
+            <AdminDashboard
+              isOpen={true}
+              onClose={closeAdminPage}
+              onShowToast={showToast}
+              onOpenLicenseCard={handleOpenLicenseCard}
+            />
+          </main>
+        ) : (
+        <>
         <main className="flex-1 max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 w-full">
           {/* CASE 1: Store Deleted or Does Not Exist */}
           {isStoreNotFound ? (
@@ -409,7 +474,7 @@ const MainApp: React.FC = () => {
                 setSelectedBundle(bundle);
                 setPurchaseInitialMode(mode);
               }}
-              onOpenAdmin={() => setAdminModalOpen(true)}
+              onOpenAdmin={openAdminPage}
               onOpenAirtime={openAirtimePage}
             />
           )}
@@ -417,6 +482,8 @@ const MainApp: React.FC = () => {
 
         {/* Footer */}
         <Footer onOpenLicenseCard={handleOpenLicenseCard} />
+        </>
+        )}
 
         {/* Store & License QR Verification Card Modal (Opens automatically on ?license=... scan) */}
         {activeLicenseTarget && (
@@ -451,7 +518,7 @@ const MainApp: React.FC = () => {
           isOpen={memberDashboardOpen}
           initialTab={memberDashboardTab}
           onClose={() => setMemberDashboardOpen(false)}
-          onOpenAdmin={() => setAdminModalOpen(true)}
+          onOpenAdmin={openAdminPage}
           onOpenCreateStore={() => {
             setMemberDashboardOpen(false);
             setAuthModalInitialMode('signup');
@@ -459,16 +526,6 @@ const MainApp: React.FC = () => {
           }}
           onShowToast={showToast}
         />
-
-        {/* Centralized Admin Dashboard */}
-        {canAccessAdmin && (
-          <AdminDashboard
-            isOpen={adminModalOpen}
-            onClose={() => setAdminModalOpen(false)}
-            onShowToast={showToast}
-            onOpenLicenseCard={handleOpenLicenseCard}
-          />
-        )}
       </div>
     </>
   );

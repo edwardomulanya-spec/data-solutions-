@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { apiGetOrder, getBackendAuthHeaders } from '../lib/backendApi';
+import { apiGetOrder, getBackendAuthHeaders, resolveApiUrl } from '../lib/backendApi';
 import { maskPhoneNumber, maskPhoneNumbersInText } from '../lib/maskUtils';
 import { cleanKenyanPhone, isValidKenyanPhone, isSafaricomPhone } from '../lib/phoneUtils';
 import {
@@ -157,7 +157,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
 
   useEffect(() => {
     let active = true;
-    fetch('/api/v1/mpesa/config')
+    fetch(resolveApiUrl('/api/v1/mpesa/config'))
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (active && data?.config?.paybillNumber) {
@@ -590,7 +590,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
       });
 
       const stkHeaders = await getBackendAuthHeaders();
-      const stkRes = await fetch('/api/v1/payments/stk-push', {
+      const stkRes = await fetch(resolveApiUrl('/api/v1/payments/stk-push'), {
         method: 'POST',
         headers: stkHeaders,
         body: JSON.stringify({

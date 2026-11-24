@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Bundle, OrderStatus } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { apiCreateManualPayment, apiGetOrder, getBackendAuthHeaders } from '../lib/backendApi';
+import { apiCreateManualPayment, apiGetOrder, getBackendAuthHeaders, resolveApiUrl } from '../lib/backendApi';
 import {
   X,
   Smartphone,
@@ -110,10 +110,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const [stkCountdown, setStkCountdown] = useState<number>(TOTAL_WAIT_SECONDS);
   const [activePayerPhone, setActivePayerPhone] = useState<string>('');
 
-  // Fetch Till (4979027) & Paybill (1446558) numbers configured via Vercel environment variables
+  // Fetch Till (4979027) & Paybill (1446558) numbers configured via server environment variables
   useEffect(() => {
     let active = true;
-    fetch('/api/v1/mpesa/config')
+    fetch(resolveApiUrl('/api/v1/mpesa/config'))
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data?.config) return;
@@ -427,7 +427,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
       // 2. Dispatch real STK push to backend server (Till for Buy Now, Paybill with recipient AccountRef for Gift a Friend)
       const stkHeaders = await getBackendAuthHeaders();
-      const stkRes = await fetch('/api/v1/payments/stk-push', {
+      const stkRes = await fetch(resolveApiUrl('/api/v1/payments/stk-push'), {
         method: 'POST',
         headers: stkHeaders,
         body: JSON.stringify({
@@ -445,7 +445,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       const stkData = await stkRes.json().catch(() => ({}));
 
       if (!stkRes.ok || stkData.success === false) {
-        const errMsg = stkData.message || 'Unable to dispatch real M-Pesa STK push prompt. Check Vercel environment keys and try again.';
+        const errMsg = stkData.message || 'Unable to dispatch real M-Pesa STK push prompt. Check server M-Pesa environment keys and try again.';
         await updateOrderStatus(orderId, 'failed', undefined, errMsg).catch(() => {});
         onShowToast(errMsg);
         return;
@@ -479,7 +479,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       const retryAccountRef: string | null = retryMode === 'paybill' ? retryRecipient : null;
 
       const retryHeaders = await getBackendAuthHeaders();
-      const retryRes = await fetch('/api/v1/payments/stk-push', {
+      const retryRes = await fetch(resolveApiUrl('/api/v1/payments/stk-push'), {
         method: 'POST',
         headers: retryHeaders,
         body: JSON.stringify({
@@ -607,50 +607,48 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-      {/* Checkout Card matching the requested style */}
-      <div className="relative w-full max-w-[420px] bg-white p-6 sm:p-8 rounded-[12px] shadow-[0_8px_24px_rgba(0,0,0,0.1)] border border-gray-100 flex flex-col font-['Segoe_UI',Tahoma,Geneva,Verdana,sans-serif]">
-        {/* Close Button */}
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
+      <div className="relative w-full max-w-[336px] sm:max-w-[360px] max-h-[92dvh] overflow-y-auto bg-white p-3.5 sm:p-4 rounded-xl shadow-[0_8px_24px_rgba(0,0,0,0.12)] border border-gray-200 flex flex-col">
+        {/* Compact Close Button */}
         <button
+          type="button"
           onClick={handleModalClose}
-          className="absolute top-4 right-4 p-1.5 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-full transition-colors cursor-pointer"
+          className="absolute top-2 right-2 p-1 text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer z-10"
           aria-label="Close"
         >
-          <X className="w-5 h-5" />
+          <X className="w-4 h-4" />
         </button>
 
-        {/* M-PESA Logo Header */}
-        <div className="text-[#4CAF50] text-[24px] font-bold text-center mb-1">
-          M-PESA EXPRESS
-        </div>
-        <div className="text-center text-xs text-gray-500 font-semibold mb-4">
-          {bundle.networkName} • {bundle.name} ({bundle.validity})
-        </div>
+        {orderStage !== 'input' && (
+          <div className="text-[#0a9f35] text-base font-bold text-center mb-2 pr-4">
+            M-PESA EXPRESS
+          </div>
+        )}
 
-        {/* STAGE 1: ORDER INPUT FORM */}
+        {/* STAGE 1: COMPACT MOBILE PAYMENT FORM */}
         {orderStage === 'input' && (
-          <div>
-            {/* Switch between Self and Gift */}
-            <div className="flex bg-[#eeeeee] p-1 rounded-[8px] mb-4">
+          <div className="pt-5">
+            {/* 1. Buy for Self / Gift a Friend Switch Buttons */}
+            <div className="grid grid-cols-2 gap-1 bg-gray-100 p-1 rounded-lg mb-2.5">
               <button
                 type="button"
                 id="btn-self"
                 onClick={() => setPurchaseType('self')}
-                className={`flex-1 py-2 px-3 border-none font-semibold text-sm rounded-[6px] transition-all cursor-pointer ${
+                className={`min-h-[36px] px-2 font-bold text-xs rounded-md transition-colors cursor-pointer ${
                   purchaseType === 'self'
-                    ? 'bg-[#4CAF50] text-white shadow-xs'
+                    ? 'bg-[#0a9f35] text-white shadow-2xs'
                     : 'bg-transparent text-gray-700 hover:text-black'
                 }`}
               >
-                Pay for Self
+                Buy for Self
               </button>
               <button
                 type="button"
                 id="btn-gift"
                 onClick={() => setPurchaseType('other')}
-                className={`flex-1 py-2 px-3 border-none font-semibold text-sm rounded-[6px] transition-all cursor-pointer ${
+                className={`min-h-[36px] px-2 font-bold text-xs rounded-md transition-colors cursor-pointer ${
                   purchaseType === 'other'
-                    ? 'bg-[#4CAF50] text-white shadow-xs'
+                    ? 'bg-[#0a9f35] text-white shadow-2xs'
                     : 'bg-transparent text-gray-700 hover:text-black'
                 }`}
               >
@@ -658,10 +656,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
               </button>
             </div>
 
-            <form id="paymentForm" onSubmit={handleSubmit} className="space-y-3.5">
-              {/* Amount (KES) - Non-editable, displaying selected bundle price */}
-              <div className="form-group space-y-1">
-                <label htmlFor="amount" className="block text-[14px] text-[#333333] font-medium">
+            <form id="paymentForm" onSubmit={handleSubmit} className="space-y-2">
+              {/* 2. Read-only Amount */}
+              <div>
+                <label htmlFor="amount" className="block text-[11px] font-semibold text-gray-600 mb-0.5">
                   Amount (KES)
                 </label>
                 <input
@@ -669,106 +667,80 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   id="amount"
                   readOnly
                   value={`KES ${finalPrice.toLocaleString()}`}
-                  className="w-full p-2.5 border border-[#cccccc] rounded-[6px] text-[16px] font-bold bg-[#f9f9f9] text-[#222222] cursor-not-allowed select-none focus:outline-none"
-                  title="Price of selected package (Non-editable)"
+                  className="w-full px-2.5 py-2 border border-gray-300 rounded-lg text-sm font-bold tabular-nums bg-gray-50 text-gray-900 cursor-not-allowed select-none focus:outline-none"
                 />
               </div>
 
-              {/* Section 1: Buy Now / Pay for Self (Safaricom Only — Till Number STK Push) */}
-              {purchaseType === 'self' && (
-                <div id="self-fields" className="form-group space-y-2.5">
-                  {!bundleSupportsSelfSafaricom && (
-                    <div className="bg-amber-50 border border-amber-300 rounded-[8px] p-3 text-xs text-amber-950 space-y-2">
-                      <p className="font-bold leading-snug">
-                        Pay for Self is strictly for Safaricom offers. "{bundle.name}" is for {bundle.networkName}.
-                      </p>
+              {/* 3. Phone Number Input(s) & 4. Remember This Number Button */}
+              {purchaseType === 'self' ? (
+                <div id="self-fields" className="space-y-2">
+                  <div>
+                    <label htmlFor="phone-self" className="block text-[11px] font-semibold text-gray-600 mb-0.5">
+                      Your Phone Number
+                    </label>
+                    <input
+                      type="tel"
+                      id="phone-self"
+                      required
+                      value={selfPhone}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        setSelfPhone(nextVal);
+                        if (rememberSelfPhone) {
+                          writeRememberedPhone(REMEMBER_SELF_ENABLED_KEY, REMEMBER_SELF_PHONE_KEY, true, nextVal);
+                        }
+                      }}
+                      placeholder="0712345678"
+                      className="w-full px-2.5 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 focus:border-[#0a9f35] focus:outline-none"
+                    />
+                  </div>
+
+                  <button
+                    type="button"
+                    id="remember-self-phone"
+                    onClick={() => {
+                      const next = !rememberSelfPhone;
+                      setRememberSelfPhone(next);
+                      writeRememberedPhone(
+                        REMEMBER_SELF_ENABLED_KEY,
+                        REMEMBER_SELF_PHONE_KEY,
+                        next,
+                        selfPhone.trim()
+                      );
+                    }}
+                    className={`w-full min-h-[38px] px-2.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      rememberSelfPhone
+                        ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                        : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
+                    }`}
+                  >
+                    <CheckCircle2 className={`w-3.5 h-3.5 ${rememberSelfPhone ? 'text-[#0a9f35]' : 'text-gray-400'}`} />
+                    <span>{rememberSelfPhone ? 'Remember this number (Saved)' : 'Remember this number'}</span>
+                  </button>
+
+                  {/* 5. M-Pesa Till Number Card */}
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-emerald-800">M-Pesa Till Number</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-bold tabular-nums text-sm text-emerald-950 bg-white border border-emerald-200 px-2 py-0.5 rounded">
+                        {tillDisplayNumber}
+                      </span>
                       <button
                         type="button"
-                        onClick={() => setPurchaseType('other')}
-                        className="px-3 py-1.5 rounded-lg bg-amber-900 hover:bg-black text-white font-bold text-[11px] cursor-pointer"
+                        onClick={() => copyToClipboard(tillDisplayNumber)}
+                        className="p-1 text-emerald-700 hover:bg-emerald-100 rounded cursor-pointer"
+                        title="Copy Till Number"
                       >
-                        Switch to Gift a Friend (Pay with Safaricom)
+                        <Copy className="w-3.5 h-3.5" />
                       </button>
                     </div>
-                  )}
-
-                  <label htmlFor="phone-self" className="block text-[14px] text-[#333333] font-medium">
-                    Safaricom Phone Number (Receives offer &amp; STK Push to pay)
-                  </label>
-                  <input
-                    type="tel"
-                    id="phone-self"
-                    required
-                    value={selfPhone}
-                    onChange={(e) => {
-                      const nextVal = e.target.value;
-                      setSelfPhone(nextVal);
-                      if (rememberSelfPhone) {
-                        writeRememberedPhone(REMEMBER_SELF_ENABLED_KEY, REMEMBER_SELF_PHONE_KEY, true, nextVal);
-                      }
-                    }}
-                    placeholder="Safaricom e.g., 0712345678 or 0112345678"
-                    className="w-full p-2.5 border border-[#cccccc] rounded-[6px] text-[16px] text-gray-900 focus:border-[#4CAF50] focus:outline-none"
-                  />
-                  {isValidKenyanPhone(selfPhone) && !isSafaricomPhone(selfPhone) && (
-                    <p className="text-[11px] font-bold text-red-600">
-                      Only Safaricom numbers are allowed for Pay for Self offers (use Gift a Friend for other networks).
-                    </p>
-                  )}
-                  <label
-                    htmlFor="remember-self-phone"
-                    className="inline-flex items-center gap-2 text-xs font-medium text-gray-700 cursor-pointer select-none pt-0.5"
-                  >
-                    <input
-                      id="remember-self-phone"
-                      type="checkbox"
-                      checked={rememberSelfPhone}
-                      onChange={(e) => {
-                        const checked = e.target.checked;
-                        setRememberSelfPhone(checked);
-                        writeRememberedPhone(
-                          REMEMBER_SELF_ENABLED_KEY,
-                          REMEMBER_SELF_PHONE_KEY,
-                          checked,
-                          selfPhone.trim()
-                        );
-                      }}
-                      className="w-4 h-4 rounded border-gray-300 text-[#4CAF50] accent-[#4CAF50] cursor-pointer"
-                    />
-                    <span>Remember this number</span>
-                  </label>
-
-                  {/* Buy Now Till Number Box */}
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-[8px] p-3 text-xs text-emerald-950 space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-emerald-800">M-Pesa Till Number (Buy Goods)</span>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono font-black text-sm text-emerald-950 bg-white border border-emerald-200 px-2 py-0.5 rounded">
-                          {tillDisplayNumber}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => copyToClipboard(tillDisplayNumber)}
-                          className="p-1 text-emerald-700 hover:bg-emerald-100 rounded cursor-pointer"
-                          title="Copy Till Number"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                    <p className="text-[11px] text-emerald-800 leading-snug">
-                      No Account Number required. An M-Pesa STK Push will be sent directly to the phone number entered above.
-                    </p>
                   </div>
                 </div>
-              )}
-
-              {/* Section 2: Gift a Friend (Paybill STK Push with Recipient as Account Number) */}
-              {purchaseType === 'other' && (
-                <div id="gift-fields" className="space-y-3">
-                  <div className="form-group space-y-1">
-                    <label htmlFor="phone-recipient" className="block text-[14px] text-[#333333] font-medium">
-                      Number to Receive Offer (Account Number)
+              ) : (
+                <div id="gift-fields" className="space-y-2">
+                  <div>
+                    <label htmlFor="phone-recipient" className="block text-[11px] font-semibold text-gray-600 mb-0.5">
+                      Number to be Gifted
                     </label>
                     <input
                       type="tel"
@@ -776,13 +748,14 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                       required
                       value={recipientPhone}
                       onChange={(e) => setRecipientPhone(e.target.value)}
-                      placeholder="e.g., 07******78 or 01******45"
-                      className="w-full p-2.5 border border-[#cccccc] rounded-[6px] text-[16px] text-gray-900 focus:border-[#4CAF50] focus:outline-none"
+                      placeholder="0712345678"
+                      className="w-full px-2.5 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 focus:border-[#0a9f35] focus:outline-none"
                     />
                   </div>
-                  <div className="form-group space-y-1.5">
-                    <label htmlFor="phone-payer" className="block text-[14px] text-[#333333] font-medium">
-                      Safaricom Number to Make Payment (Receives STK Push)
+
+                  <div>
+                    <label htmlFor="phone-payer" className="block text-[11px] font-semibold text-gray-600 mb-0.5">
+                      Your M-Pesa Number
                     </label>
                     <input
                       type="tel"
@@ -796,109 +769,65 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                           writeRememberedPhone(REMEMBER_PAYER_ENABLED_KEY, REMEMBER_PAYER_PHONE_KEY, true, nextVal);
                         }
                       }}
-                      placeholder="Safaricom number e.g., 0712345678"
-                      className="w-full p-2.5 border border-[#cccccc] rounded-[6px] text-[16px] text-gray-900 focus:border-[#4CAF50] focus:outline-none"
+                      placeholder="0712345678"
+                      className="w-full px-2.5 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 focus:border-[#0a9f35] focus:outline-none"
                     />
-                    {isValidKenyanPhone(payerPhone) && !isSafaricomPhone(payerPhone) && (
-                      <p className="text-[11px] font-bold text-red-600">
-                        The number making payment must be a Safaricom M-Pesa number (e.g. 070x, 071x, 072x, 079x, 011x).
-                      </p>
-                    )}
-                    <label
-                      htmlFor="remember-payer-phone"
-                      className="inline-flex items-center gap-2 text-xs font-medium text-gray-700 cursor-pointer select-none pt-0.5"
-                    >
-                      <input
-                        id="remember-payer-phone"
-                        type="checkbox"
-                        checked={rememberPayerPhone}
-                        onChange={(e) => {
-                          const checked = e.target.checked;
-                          setRememberPayerPhone(checked);
-                          writeRememberedPhone(
-                            REMEMBER_PAYER_ENABLED_KEY,
-                            REMEMBER_PAYER_PHONE_KEY,
-                            checked,
-                            payerPhone.trim()
-                          );
-                        }}
-                        className="w-4 h-4 rounded border-gray-300 text-[#4CAF50] accent-[#4CAF50] cursor-pointer"
-                      />
-                      <span>Remember this number</span>
-                    </label>
                   </div>
 
-                  {/* Gift a Friend Paybill Number & Account Number Box */}
-                  <div className="bg-sky-50 border border-sky-200 rounded-[8px] p-3 text-xs text-sky-950 space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sky-800">M-Pesa Paybill Number</span>
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-mono font-black text-sm text-sky-950 bg-white border border-sky-200 px-2 py-0.5 rounded">
-                          {paybillDisplayNumber}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => copyToClipboard(paybillDisplayNumber)}
-                          className="p-1 text-sky-700 hover:bg-sky-100 rounded cursor-pointer"
-                          title="Copy Paybill Number"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                  <button
+                    type="button"
+                    id="remember-payer-phone"
+                    onClick={() => {
+                      const next = !rememberPayerPhone;
+                      setRememberPayerPhone(next);
+                      writeRememberedPhone(
+                        REMEMBER_PAYER_ENABLED_KEY,
+                        REMEMBER_PAYER_PHONE_KEY,
+                        next,
+                        payerPhone.trim()
+                      );
+                    }}
+                    className={`w-full min-h-[38px] px-2.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      rememberPayerPhone
+                        ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                        : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
+                    }`}
+                  >
+                    <CheckCircle2 className={`w-3.5 h-3.5 ${rememberPayerPhone ? 'text-[#0a9f35]' : 'text-gray-400'}`} />
+                    <span>{rememberPayerPhone ? 'Remember this number (Saved)' : 'Remember this number'}</span>
+                  </button>
+
+                  {/* 5. M-Pesa Paybill Number Card */}
+                  <div className="bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-sky-800">M-Pesa Paybill Number</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-mono font-bold tabular-nums text-sm text-sky-950 bg-white border border-sky-200 px-2 py-0.5 rounded">
+                        {paybillDisplayNumber}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => copyToClipboard(paybillDisplayNumber)}
+                        className="p-1 text-sky-700 hover:bg-sky-100 rounded cursor-pointer"
+                        title="Copy Paybill Number"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
                     </div>
-                <div className="flex items-center justify-between gap-2 pt-1 border-t border-sky-200/70">
-                  <span className="font-semibold text-sky-800">Account Number</span>
-                  <span className="font-mono font-bold text-sky-950">
-                    {recipientPhone.trim() ? maskPhoneNumber(cleanKenyanPhone(recipientPhone)) : 'Number to receive offer'}
-                  </span>
+                  </div>
                 </div>
-                <p className="text-[11px] text-sky-800 leading-snug">
-                  STK Push will be sent to the Safaricom number making payment above, with the offer number as the Account Number.
-                </p>
-              </div>
-            </div>
-          )}
+              )}
 
-          {/* Product Availability Warning if not available */}
-          {bundle && !checkProductAvailability(bundle).isAvailable && (
-            <div className="bg-red-50 border border-red-200 rounded-[6px] p-2.5 text-xs text-red-800 space-y-1 mt-2">
-              <div className="font-bold flex items-center gap-1 text-red-900">
-                <Clock className="w-3.5 h-3.5" />
-                <span>Product Availability Ended</span>
-              </div>
-              <p>{checkProductAvailability(bundle).reason || 'This product can no longer be purchased.'}</p>
-            </div>
-          )}
-
-          {/* Submit Button */}
-          <button
-            type="submit"
-            disabled={
-              isSubmitting ||
-              (purchaseType === 'self' && !bundleSupportsSelfSafaricom) ||
-              (!!bundle && !checkProductAvailability(bundle).isAvailable)
-            }
-            className="submit-btn w-full bg-[#4CAF50] hover:bg-[#43a047] text-white border-none p-3 text-[16px] font-bold rounded-[6px] cursor-pointer mt-2.5 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            {bundle && !checkProductAvailability(bundle).isAvailable
-              ? 'Product Unavailable (Time Expired)'
-              : purchaseType === 'self' && !bundleSupportsSelfSafaricom
-              ? 'Pay for Self is Safaricom Only'
-              : isSubmitting ? 'Requesting STK Push...' : 'Request STK Push'}
-          </button>
-
-          <button
-            type="button"
-            onClick={handleManualPaybill}
-            disabled={
-              isSubmitting ||
-              (purchaseType === 'self' && !bundleSupportsSelfSafaricom) ||
-              (!!bundle && !checkProductAvailability(bundle).isAvailable)
-            }
-            className="w-full py-2 px-3 rounded-[6px] border border-gray-300 bg-gray-50 hover:bg-gray-100 text-gray-700 font-semibold text-xs cursor-pointer transition-colors disabled:opacity-50"
-          >
-            Or Pay Manually via M-Pesa {purchaseType === 'other' ? 'Paybill' : 'Till'}
-          </button>
+              {/* 6. Pay Button */}
+              <button
+                type="submit"
+                disabled={
+                  isSubmitting ||
+                  (!!bundle && !checkProductAvailability(bundle).isAvailable)
+                }
+                className="w-full min-h-[44px] bg-[#0a9f35] hover:bg-[#087e2a] text-white text-sm font-bold rounded-lg cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                {isSubmitting ? 'Processing...' : 'Pay'}
+              </button>
             </form>
           </div>
         )}

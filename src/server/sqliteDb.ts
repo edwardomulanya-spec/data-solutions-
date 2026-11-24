@@ -1,17 +1,96 @@
 import Database from 'better-sqlite3';
 import crypto from 'crypto';
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
+
+export const SQLITE_DATA_ENV_KEY = 'SQLITE_DATA_PATH';
+export const DEFAULT_SQLITE_DATA_KEY = 'DAT_SQLITE3';
 
 let dbInstance: Database.Database | null = null;
 let schemaInitialized = false;
 
-export function getSqliteDbPath(): string {
-  const configured = (process.env.SQLITE_DB_PATH || '').trim();
-  if (configured) {
-    return path.isAbsolute(configured) ? configured : path.resolve(process.cwd(), configured);
+function isDirWritable(dirPath: string): boolean {
+  try {
+    if (!fs.existsSync(dirPath)) {
+      fs.mkdirSync(dirPath, { recursive: true });
+    }
+    const probeFile = path.join(dirPath, `.write-test-${process.pid}`);
+    fs.writeFileSync(probeFile, '1');
+    fs.unlinkSync(probeFile);
+    return true;
+  } catch {
+    return false;
   }
-  return path.resolve(process.cwd(), 'data', 'vidziko.db');
+}
+
+function resolveConfiguredPath(rawValue: string): string {
+  const clean = rawValue.trim() || DEFAULT_SQLITE_DATA_KEY;
+  const looksLikeFilePath =
+    clean.includes('/') ||
+    clean.includes('\\') ||
+    clean.startsWith('.') ||
+    /\.(db|sqlite|sqlite3)$/i.test(clean);
+
+  if (looksLikeFilePath) {
+    return path.isAbsolute(clean) ? clean : path.resolve(process.cwd(), clean);
+  }
+
+  // Literal storage key such as DAT_SQLITE3 -> data/DAT_SQLITE3.db
+  return path.resolve(process.cwd(), 'data', `${clean}.db`);
+}
+
+function migrateLegacyDbIfNeeded(targetDbPath: string): void {
+  if (fs.existsSync(targetDbPath)) return;
+
+  const candidates = [
+    path.resolve(process.cwd(), 'data', `${DEFAULT_SQLITE_DATA_KEY}.db`),
+    path.resolve(process.cwd(), 'data', 'vidziko.db'),
+  ].filter((p) => path.resolve(p) !== path.resolve(targetDbPath) && fs.existsSync(p));
+
+  if (candidates.length === 0) return;
+
+  const sourcePath = candidates[0];
+  try {
+    // Checkpoint any WAL frames into the primary file before copying so zero data is lost
+    try {
+      const legacy = new Database(sourcePath);
+      legacy.pragma('wal_checkpoint(TRUNCATE)');
+      legacy.close();
+    } catch {
+      // Source may live on a read-only filesystem; copy main + sidecar files directly
+    }
+    fs.copyFileSync(sourcePath, targetDbPath);
+    for (const suffix of ['-wal', '-shm']) {
+      const srcSidecar = `${sourcePath}${suffix}`;
+      if (fs.existsSync(srcSidecar)) {
+        fs.copyFileSync(srcSidecar, `${targetDbPath}${suffix}`);
+      }
+    }
+  } catch {
+    // Ignore migration copy failure and fall back to fresh initialization
+  }
+}
+
+export function getSqliteDataKey(): string {
+  return (
+    process.env.SQLITE_DATA_PATH ||
+    process.env.SQLITE_DB_PATH ||
+    DEFAULT_SQLITE_DATA_KEY
+  ).trim() || DEFAULT_SQLITE_DATA_KEY;
+}
+
+export function getSqliteDbPath(): string {
+  const configured = getSqliteDataKey();
+  const preferred = resolveConfiguredPath(configured);
+  const preferredDir = path.dirname(preferred);
+
+  if (isDirWritable(preferredDir)) {
+    return preferred;
+  }
+
+  // Serverless / read-only filesystem fallback (e.g., Vercel /var/task -> /tmp/vidziko-sqlite)
+  return path.join(os.tmpdir(), 'vidziko-sqlite', path.basename(preferred));
 }
 
 export function getSqliteDb(): Database.Database {
@@ -24,6 +103,8 @@ export function getSqliteDb(): Database.Database {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
+
+  migrateLegacyDbIfNeeded(dbPath);
 
   const db = new Database(dbPath);
   db.pragma('journal_mode = WAL');

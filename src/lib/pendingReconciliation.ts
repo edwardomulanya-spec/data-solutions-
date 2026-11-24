@@ -1,4 +1,4 @@
-import { getBackendAuthHeaders } from './backendApi';
+import { getBackendAuthHeaders, resolveApiUrl } from './backendApi';
 
 const STORAGE_KEY = 'vidziko_pending_safaricom_reconcile';
 const MAX_AGE_MS = 24 * 60 * 60 * 1000;
@@ -93,7 +93,7 @@ export async function apiReconcilePayment(params: {
   markDefinitiveFailure?: boolean;
 }): Promise<ReconcileResult> {
   const headers = await getBackendAuthHeaders();
-  const res = await fetch('/api/v1/payments/reconcile', {
+  const res = await fetch(resolveApiUrl('/api/v1/payments/reconcile'), {
     method: 'POST',
     headers,
     body: JSON.stringify(params),
@@ -110,7 +110,7 @@ export async function apiReconcileBatch(
 ): Promise<ReconcileResult[]> {
   if (!items.length) return [];
   const headers = await getBackendAuthHeaders();
-  const res = await fetch('/api/v1/payments/reconcile', {
+  const res = await fetch(resolveApiUrl('/api/v1/payments/reconcile'), {
     method: 'POST',
     headers,
     body: JSON.stringify({ items: items.slice(0, 10) }),
