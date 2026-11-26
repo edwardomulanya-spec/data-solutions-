@@ -421,6 +421,16 @@ function initializeSchema(db: Database.Database): void {
     CREATE INDEX IF NOT EXISTS idx_users_status ON users(status);
     CREATE INDEX IF NOT EXISTS idx_users_store_id ON users(store_id);
 
+    CREATE TABLE IF NOT EXISTS user_credentials (
+      uid TEXT PRIMARY KEY,
+      email TEXT NOT NULL,
+      auth_email TEXT,
+      password_hash TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_user_creds_email ON user_credentials(email);
+    CREATE INDEX IF NOT EXISTS idx_user_creds_auth_email ON user_credentials(auth_email);
+
     CREATE TABLE IF NOT EXISTS admins (
       uid TEXT PRIMARY KEY,
       email TEXT,

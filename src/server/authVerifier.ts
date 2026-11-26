@@ -22,6 +22,7 @@ export interface VerifiedFirebaseUser {
   name?: string;
   picture?: string;
   signInProvider?: string;
+  verifiedViaFirebase?: boolean;
 }
 
 export const SUPER_ADMIN_UIDS = new Set(['fgCRw7s42WVIbOQ7p2GnJTbrVHe2']);
@@ -30,6 +31,7 @@ export const SUPER_ADMIN_EMAILS = new Set(['omulanyaedward@gmail.com', 'edwardom
 let cachedConfig: FirebasePublicConfig | null = null;
 let cachedAdminApp: App | null = null;
 let cachedSessionSecret: string | null = null;
+let lastFirebaseSyncAt = 0;
 
 const TOKEN_CACHE = new Map<string, { user: VerifiedFirebaseUser; expiresAt: number }>();
 
@@ -102,11 +104,35 @@ export function loadFirebasePublicConfig(): FirebasePublicConfig {
   throw new Error('firebase-applet-config.json not found for Firebase Authentication verification.');
 }
 
+function parseServiceAccountFromEnv(): Record<string, any> | null {
+  const raw = readEnvAnyCase(['firebase_service_account_json', 'google_application_credentials_json']);
+  if (!raw) return null;
+  try {
+    const candidate = raw.trim().startsWith('{')
+      ? raw.trim()
+      : Buffer.from(raw.trim(), 'base64').toString('utf8');
+    const parsed = JSON.parse(candidate);
+    if (parsed && typeof parsed === 'object' && parsed.client_email && parsed.private_key) {
+      return parsed;
+    }
+  } catch {
+    // Ignore invalid service account JSON
+  }
+  return null;
+}
+
 async function getFirebaseAdminApp(): Promise<App> {
   if (cachedAdminApp) return cachedAdminApp;
   const cfg = loadFirebasePublicConfig();
-  const { getApp, getApps, initializeApp } = await import('firebase-admin/app');
-  cachedAdminApp = getApps().length ? getApp() : initializeApp({ projectId: cfg.projectId });
+  const { getApp, getApps, initializeApp, cert } = await import('firebase-admin/app');
+  if (getApps().length > 0) {
+    cachedAdminApp = getApp();
+    return cachedAdminApp;
+  }
+  const sa = parseServiceAccountFromEnv();
+  cachedAdminApp = sa
+    ? initializeApp({ credential: cert(sa as any), projectId: sa.project_id || cfg.projectId })
+    : initializeApp({ projectId: cfg.projectId });
   return cachedAdminApp;
 }
 
@@ -227,6 +253,7 @@ export function verifyLocalSessionToken(token: string): VerifiedFirebaseUser {
       name: userRow?.display_name || payload.name,
       picture: payload.picture,
       signInProvider: payload.signInProvider || 'sqlite-session',
+      verifiedViaFirebase: false,
     };
   } catch (err: any) {
     if (err?.code === 'permission-denied' || err?.code === 'unauthenticated') {
@@ -239,6 +266,7 @@ export function verifyLocalSessionToken(token: string): VerifiedFirebaseUser {
       name: payload.name,
       picture: payload.picture,
       signInProvider: payload.signInProvider || 'sqlite-session',
+      verifiedViaFirebase: false,
     };
   }
 }
@@ -299,6 +327,7 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
       name: typeof decoded.name === 'string' ? decoded.name : undefined,
       picture: typeof decoded.picture === 'string' ? decoded.picture : undefined,
       signInProvider: decoded.firebase?.sign_in_provider,
+      verifiedViaFirebase: true,
     };
 
     const tokenExpMs = typeof decoded.exp === 'number' ? decoded.exp * 1000 : Date.now() + 60_000;
@@ -319,5 +348,699 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
       throw createAuthError('Authentication session expired. Please sign in again.', 'unauthenticated');
     }
     throw createAuthError('Authentication session expired or invalid. Please sign in again.', 'unauthenticated');
+  }
+}
+
+export function normalizeSqlitePhone(phone?: string | null): string {
+  const raw = String(phone || '').trim();
+  if (!raw) return '';
+  let digits = raw.replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0') && (digits.length === 10 || digits.length === 9)) {
+    digits = '254' + digits.slice(1);
+  } else if ((digits.startsWith('7') || digits.startsWith('1')) && digits.length === 9) {
+    digits = '254' + digits;
+  } else if (digits.startsWith('2540') && digits.length === 13) {
+    digits = '254' + digits.slice(4);
+  }
+  return digits;
+}
+
+export function buildSqliteLookupDocId(type: 'email' | 'phone', value: string): string {
+  const normalized = type === 'email' ? String(value || '').trim().toLowerCase() : normalizeSqlitePhone(value);
+  const hash = crypto.createHash('sha256').update(`${type}:${normalized}`).digest('hex');
+  return `${type}_${hash}`;
+}
+
+export function upsertAccountLookupInSqlite(params: {
+  uid: string;
+  email?: string | null;
+  authEmail?: string | null;
+  phone?: string | null;
+}): void {
+  const uid = String(params.uid || '').trim();
+  if (!uid) return;
+  const db = getSqliteDb();
+  const nowIso = new Date().toISOString();
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+  const cleanAuthEmail = String(params.authEmail || cleanEmail).trim().toLowerCase();
+  const cleanPhone = normalizeSqlitePhone(params.phone);
+  const tsSeconds = Math.floor(Date.now() / 1000);
+  const tsObj = { seconds: tsSeconds, nanoseconds: 0 };
+
+  if (cleanEmail && cleanEmail.includes('@')) {
+    const emailDocId = buildSqliteLookupDocId('email', cleanEmail);
+    const existing = db
+      .prepare('SELECT uid, active FROM account_lookups WHERE id = ?')
+      .get(emailDocId) as { uid?: string; active?: number } | undefined;
+    // Never overwrite an explicitly revoked/replaced lookup row unless it belongs to the same uid when re-activating
+    if (!existing || existing.active !== 0) {
+      const payload = {
+        type: 'email',
+        uid,
+        authEmail: cleanAuthEmail || cleanEmail,
+        active: true,
+        updatedAt: tsObj,
+      };
+      db.prepare(`
+        INSERT OR REPLACE INTO account_lookups (id, type, uid, auth_email, active, updated_at, data_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(emailDocId, 'email', uid, cleanAuthEmail || cleanEmail, 1, nowIso, JSON.stringify(payload));
+    }
+  }
+
+  if (cleanPhone) {
+    const phoneDocId = buildSqliteLookupDocId('phone', cleanPhone);
+    const existingPhone = db
+      .prepare('SELECT active FROM account_lookups WHERE id = ?')
+      .get(phoneDocId) as { active?: number } | undefined;
+    if (!existingPhone || existingPhone.active !== 0) {
+      const payload = {
+        type: 'phone',
+        uid,
+        active: true,
+        updatedAt: tsObj,
+      };
+      db.prepare(`
+        INSERT OR REPLACE INTO account_lookups (id, type, uid, auth_email, active, updated_at, data_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(phoneDocId, 'phone', uid, null, 1, nowIso, JSON.stringify(payload));
+    }
+  }
+}
+
+export function hashPasswordScrypt(password: string): string {
+  const saltHex = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, saltHex, 64).toString('hex');
+  return `scrypt$${saltHex}$${derived}`;
+}
+
+export function verifyPasswordScrypt(password: string, stored: string): boolean {
+  if (!password || !stored) return false;
+  const parts = String(stored).split('$');
+  if (parts.length !== 3 || parts[0] !== 'scrypt') return false;
+  const [, saltHex, hashHex] = parts;
+  if (!saltHex || !hashHex) return false;
+  try {
+    const expectedBuf = Buffer.from(hashHex, 'hex');
+    const derivedBuf = crypto.scryptSync(password, saltHex, expectedBuf.length);
+    return expectedBuf.length === derivedBuf.length && crypto.timingSafeEqual(expectedBuf, derivedBuf);
+  } catch {
+    return false;
+  }
+}
+
+export function upsertUserCredentialInSqlite(params: {
+  uid: string;
+  email: string;
+  authEmail?: string | null;
+  password: string;
+}): void {
+  const uid = String(params.uid || '').trim();
+  const cleanEmail = String(params.email || '').trim().toLowerCase();
+  const cleanAuthEmail = params.authEmail ? String(params.authEmail).trim().toLowerCase() : cleanEmail;
+  if (!uid || !cleanEmail || typeof params.password !== 'string' || params.password.length < 6) {
+    return;
+  }
+  const db = getSqliteDb();
+  const nowIso = new Date().toISOString();
+  const passwordHash = hashPasswordScrypt(params.password);
+  db.prepare(`
+    INSERT OR REPLACE INTO user_credentials (uid, email, auth_email, password_hash, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(uid, cleanEmail, cleanAuthEmail || cleanEmail, passwordHash, nowIso);
+}
+
+export function updateUserCredentialEmailInSqlite(params: {
+  uid: string;
+  email?: string | null;
+  authEmail?: string | null;
+}): void {
+  const uid = String(params.uid || '').trim();
+  if (!uid) return;
+  const db = getSqliteDb();
+  const existing = db
+    .prepare('SELECT uid, email, auth_email FROM user_credentials WHERE uid = ?')
+    .get(uid) as { uid: string; email: string; auth_email: string | null } | undefined;
+  if (!existing) return;
+  const nextEmail = params.email ? String(params.email).trim().toLowerCase() : existing.email;
+  const nextAuthEmail = params.authEmail ? String(params.authEmail).trim().toLowerCase() : existing.auth_email;
+  db.prepare(`
+    UPDATE user_credentials
+    SET email = ?, auth_email = ?, updated_at = ?
+    WHERE uid = ?
+  `).run(nextEmail, nextAuthEmail, new Date().toISOString(), uid);
+}
+
+export function removeUserCredentialFromSqlite(uid: string): void {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return;
+  try {
+    getSqliteDb().prepare('DELETE FROM user_credentials WHERE uid = ?').run(cleanUid);
+  } catch {
+    // Ignore delete failure
+  }
+}
+
+export type SqliteLoginResult =
+  | {
+      ok: true;
+      uid: string;
+      email: string;
+      authEmail: string;
+      credUpdatedAt: string;
+    }
+  | {
+      ok: false;
+      code:
+        | 'EMAIL_OVERWRITTEN'
+        | 'ACCOUNT_DELETED'
+        | 'ACCOUNT_SUSPENDED'
+        | 'ACCOUNT_REJECTED'
+        | 'NO_CREDENTIAL'
+        | 'INVALID_PASSWORD';
+      uid?: string | null;
+      authEmail?: string;
+      credUpdatedAt?: string | null;
+    };
+
+export function verifySqliteLoginCredentials(emailInput: string, password: string): SqliteLoginResult {
+  const cleanEmail = String(emailInput || '').trim().toLowerCase();
+  const db = getSqliteDb();
+
+  const lookupId = buildSqliteLookupDocId('email', cleanEmail);
+  const lookupRow = db
+    .prepare('SELECT uid, auth_email, active FROM account_lookups WHERE id = ?')
+    .get(lookupId) as { uid?: string; auth_email?: string; active?: number } | undefined;
+
+  if (lookupRow && lookupRow.active === 0) {
+    return { ok: false, code: 'EMAIL_OVERWRITTEN' };
+  }
+
+  let credRow:
+    | { uid: string; email: string; auth_email: string | null; password_hash: string; updated_at: string }
+    | undefined;
+
+  if (lookupRow?.uid) {
+    credRow = db
+      .prepare('SELECT uid, email, auth_email, password_hash, updated_at FROM user_credentials WHERE uid = ?')
+      .get(lookupRow.uid) as any;
+  }
+  if (!credRow) {
+    credRow = db
+      .prepare(
+        'SELECT uid, email, auth_email, password_hash, updated_at FROM user_credentials WHERE LOWER(email) = ? OR LOWER(auth_email) = ? LIMIT 1'
+      )
+      .get(cleanEmail, cleanEmail) as any;
+  }
+
+  const targetUid = credRow?.uid || lookupRow?.uid || null;
+  let userRow:
+    | { uid: string; email: string; auth_email: string | null; status: string }
+    | undefined;
+
+  if (targetUid) {
+    userRow = db
+      .prepare('SELECT uid, email, auth_email, status FROM users WHERE uid = ? LIMIT 1')
+      .get(targetUid) as any;
+  } else {
+    userRow = db
+      .prepare('SELECT uid, email, auth_email, status FROM users WHERE LOWER(email) = ? OR LOWER(auth_email) = ? LIMIT 1')
+      .get(cleanEmail, cleanEmail) as any;
+  }
+
+  const resolvedUid = targetUid || userRow?.uid || null;
+  const resolvedAuthEmail = String(
+    credRow?.auth_email || userRow?.auth_email || lookupRow?.auth_email || cleanEmail
+  )
+    .trim()
+    .toLowerCase();
+
+  if (resolvedUid) {
+    const deletedRow = db.prepare('SELECT uid FROM deleted_accounts WHERE uid = ?').get(resolvedUid);
+    if (deletedRow && !SUPER_ADMIN_UIDS.has(resolvedUid)) {
+      return { ok: false, code: 'ACCOUNT_DELETED', uid: resolvedUid };
+    }
+  }
+
+  if (userRow?.email) {
+    const activeDbEmail = String(userRow.email).trim().toLowerCase();
+    if (activeDbEmail && activeDbEmail !== cleanEmail && String(userRow.auth_email || '').trim().toLowerCase() !== cleanEmail) {
+      return { ok: false, code: 'EMAIL_OVERWRITTEN', uid: userRow.uid };
+    }
+  }
+
+  if (userRow?.status === 'suspended' && !SUPER_ADMIN_UIDS.has(userRow.uid)) {
+    return { ok: false, code: 'ACCOUNT_SUSPENDED', uid: userRow.uid };
+  }
+  if (userRow?.status === 'rejected' && !SUPER_ADMIN_UIDS.has(userRow.uid)) {
+    return { ok: false, code: 'ACCOUNT_REJECTED', uid: userRow.uid };
+  }
+
+  if (!credRow) {
+    return {
+      ok: false,
+      code: 'NO_CREDENTIAL',
+      uid: resolvedUid,
+      authEmail: resolvedAuthEmail,
+      credUpdatedAt: null,
+    };
+  }
+
+  const matched = verifyPasswordScrypt(password, credRow.password_hash);
+  if (!matched) {
+    return {
+      ok: false,
+      code: 'INVALID_PASSWORD',
+      uid: credRow.uid,
+      authEmail: resolvedAuthEmail,
+      credUpdatedAt: credRow.updated_at,
+    };
+  }
+
+  return {
+    ok: true,
+    uid: credRow.uid,
+    email: userRow?.email || credRow.email || cleanEmail,
+    authEmail: resolvedAuthEmail,
+    credUpdatedAt: credRow.updated_at,
+  };
+}
+
+export async function verifyWithFirebaseIdentityToolkit(
+  email: string,
+  password: string
+): Promise<
+  | { ok: true; uid: string; email: string; displayName?: string; idToken: string }
+  | {
+      ok: false;
+      code: 'NO_API_KEY' | 'INVALID_CREDENTIALS' | 'USER_NOT_FOUND' | 'USER_DISABLED' | 'QUOTA_OR_RATE_LIMIT' | 'UNAVAILABLE';
+      message: string;
+    }
+> {
+  let apiKey = '';
+  try {
+    apiKey = loadFirebasePublicConfig().apiKey;
+  } catch {
+    apiKey = readEnvAnyCase(['firebase_api_key', 'vite_firebase_api_key']);
+  }
+  if (!apiKey) {
+    return { ok: false, code: 'NO_API_KEY', message: 'Firebase API key not configured on server.' };
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 7000);
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: String(email || '').trim().toLowerCase(),
+          password,
+          returnSecureToken: true,
+        }),
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+
+    const payload: any = await res.json().catch(() => ({}));
+    if (res.ok && payload?.localId) {
+      return {
+        ok: true,
+        uid: String(payload.localId),
+        email: String(payload.email || email).trim().toLowerCase(),
+        displayName: typeof payload.displayName === 'string' ? payload.displayName : undefined,
+        idToken: String(payload.idToken || ''),
+      };
+    }
+
+    const fbMsg = String(payload?.error?.message || '').toUpperCase();
+    if (fbMsg.includes('INVALID_PASSWORD') || fbMsg.includes('INVALID_LOGIN_CREDENTIALS')) {
+      return { ok: false, code: 'INVALID_CREDENTIALS', message: 'Invalid email or password.' };
+    }
+    if (fbMsg.includes('EMAIL_NOT_FOUND')) {
+      return { ok: false, code: 'USER_NOT_FOUND', message: 'Account not found in Firebase Auth.' };
+    }
+    if (fbMsg.includes('USER_DISABLED')) {
+      return { ok: false, code: 'USER_DISABLED', message: 'Account is disabled in Firebase Auth.' };
+    }
+    if (fbMsg.includes('TOO_MANY_ATTEMPTS') || fbMsg.includes('QUOTA_EXCEEDED') || res.status === 429) {
+      return { ok: false, code: 'QUOTA_OR_RATE_LIMIT', message: 'Firebase Authentication quota/rate limit reached.' };
+    }
+    return { ok: false, code: 'UNAVAILABLE', message: fbMsg || 'Firebase Authentication service unavailable.' };
+  } catch {
+    return { ok: false, code: 'UNAVAILABLE', message: 'Could not reach Firebase Authentication service.' };
+  }
+}
+
+export async function checkFirebaseUserByEmailIfConfigured(email: string): Promise<{
+  exists: boolean;
+  uid?: string;
+  tokensValidAfterMs?: number;
+} | null> {
+  try {
+    const [app, { getAuth }] = await Promise.all([
+      getFirebaseAdminApp(),
+      import('firebase-admin/auth'),
+    ]);
+    const record = await getAuth(app).getUserByEmail(String(email || '').trim().toLowerCase());
+    const validAfterMs = record.tokensValidAfterTime ? Date.parse(record.tokensValidAfterTime) : 0;
+    return {
+      exists: true,
+      uid: record.uid,
+      tokensValidAfterMs: Number.isNaN(validAfterMs) ? 0 : validAfterMs,
+    };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code === 'auth/user-not-found') {
+      return { exists: false };
+    }
+    return null;
+  }
+}
+
+export interface FirebaseUserSyncResult {
+  ok: boolean;
+  configured: boolean;
+  skippedThrottle?: boolean;
+  imported: number;
+  updated: number;
+  skippedDeleted: number;
+  totalFirebaseUsers: number;
+  message: string;
+}
+
+export async function syncFirebaseAuthUsersToSqlite(
+  options: { force?: boolean; maxUsers?: number } = {}
+): Promise<FirebaseUserSyncResult> {
+  const force = Boolean(options.force);
+  const maxUsers = Math.max(100, Math.min(5000, Number(options.maxUsers || 3000)));
+
+  if (!force && Date.now() - lastFirebaseSyncAt < 60_000) {
+    return {
+      ok: true,
+      configured: true,
+      skippedThrottle: true,
+      imported: 0,
+      updated: 0,
+      skippedDeleted: 0,
+      totalFirebaseUsers: 0,
+      message: 'Recent Firebase Auth sync cached.',
+    };
+  }
+
+  try {
+    const [app, { getAuth }] = await Promise.all([
+      getFirebaseAdminApp(),
+      import('firebase-admin/auth'),
+    ]);
+    const authClient = getAuth(app);
+    const fbUsers: Array<{
+      uid: string;
+      email?: string;
+      displayName?: string;
+      phoneNumber?: string;
+      photoURL?: string;
+      emailVerified: boolean;
+      disabled: boolean;
+      providerId: string;
+      creationTime?: string;
+      lastSignInTime?: string;
+    }> = [];
+
+    let nextPageToken: string | undefined;
+    do {
+      const page = await authClient.listUsers(1000, nextPageToken);
+      for (const u of page.users) {
+        fbUsers.push({
+          uid: u.uid,
+          email: u.email,
+          displayName: u.displayName,
+          phoneNumber: u.phoneNumber,
+          photoURL: u.photoURL,
+          emailVerified: Boolean(u.emailVerified),
+          disabled: Boolean(u.disabled),
+          providerId: u.providerData?.[0]?.providerId || 'password',
+          creationTime: u.metadata?.creationTime,
+          lastSignInTime: u.metadata?.lastSignInTime,
+        });
+        if (fbUsers.length >= maxUsers) break;
+      }
+      nextPageToken = fbUsers.length >= maxUsers ? undefined : page.pageToken;
+    } while (nextPageToken);
+
+    const db = getSqliteDb();
+    const nowIso = new Date().toISOString();
+    const toTs = (iso?: string) => {
+      const ms = iso ? Date.parse(iso) : Date.now();
+      const safe = Number.isNaN(ms) ? Date.now() : ms;
+      return { seconds: Math.floor(safe / 1000), nanoseconds: (safe % 1000) * 1_000_000 };
+    };
+
+    const existingUsers = new Map<string, Record<string, any>>();
+    for (const r of db.prepare('SELECT uid, data_json FROM users').all() as Array<{ uid: string; data_json: string }>) {
+      try {
+        existingUsers.set(r.uid, JSON.parse(r.data_json || '{}'));
+      } catch {
+        existingUsers.set(r.uid, { uid: r.uid });
+      }
+    }
+
+    const deletedSet = new Set<string>(
+      (db.prepare('SELECT uid FROM deleted_accounts').all() as Array<{ uid: string }>).map((d) => d.uid)
+    );
+
+    const storesByUid = new Map<string, { id: string; slug?: string; storeNumber?: string; phone?: string }>();
+    const storesByEmail = new Map<string, { id: string; slug?: string; storeNumber?: string; phone?: string }>();
+    for (const s of db
+      .prepare('SELECT id, slug, store_number, owner_uid, owner_email, contact_phone FROM stores')
+      .all() as Array<{
+      id: string;
+      slug?: string;
+      store_number?: string;
+      owner_uid?: string;
+      owner_email?: string;
+      contact_phone?: string;
+    }>) {
+      const entry = {
+        id: s.id,
+        slug: s.slug || undefined,
+        storeNumber: s.store_number || undefined,
+        phone: s.contact_phone || undefined,
+      };
+      if (s.owner_uid) storesByUid.set(s.owner_uid, entry);
+      if (s.owner_email) storesByEmail.set(s.owner_email.toLowerCase().trim(), entry);
+    }
+
+    let imported = 0;
+    let updated = 0;
+    let skippedDeleted = 0;
+
+    const tx = db.transaction(() => {
+      const upsertUserStmt = db.prepare(`
+        INSERT OR REPLACE INTO users
+        (uid, internal_id, email, auth_email, display_name, phone, photo_url, auth_provider, status, role, account_intent, referral_code, store_id, store_slug, store_number, email_verified, last_login_at, approved_at, created_at, updated_at, data_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `);
+
+      for (const fb of fbUsers) {
+        const cleanEmail = String(fb.email || '').trim().toLowerCase();
+        const isSuper = isSuperAdminTokenUser({
+          uid: fb.uid,
+          email: cleanEmail,
+          emailVerified: fb.emailVerified || Boolean(cleanEmail),
+        });
+
+        if (deletedSet.has(fb.uid) && !isSuper) {
+          skippedDeleted += 1;
+          continue;
+        }
+
+        const matchedStore =
+          storesByUid.get(fb.uid) || (cleanEmail ? storesByEmail.get(cleanEmail) : undefined);
+
+        const existing = existingUsers.get(fb.uid);
+        if (!existing) {
+          const internalId = `USR-${crypto.createHash('sha1').update(fb.uid).digest('hex').slice(0, 10).toUpperCase()}`;
+          const createdIso = fb.creationTime && !Number.isNaN(Date.parse(fb.creationTime))
+            ? new Date(fb.creationTime).toISOString()
+            : nowIso;
+          const lastLoginIso = fb.lastSignInTime && !Number.isNaN(Date.parse(fb.lastSignInTime))
+            ? new Date(fb.lastSignInTime).toISOString()
+            : createdIso;
+          const isStoreOwner = !isSuper && Boolean(matchedStore);
+          const resolvedEmail = cleanEmail || `${fb.uid}@user.local`;
+          const doc = {
+            uid: fb.uid,
+            internalId,
+            email: resolvedEmail,
+            authEmail: resolvedEmail,
+            displayName: String(
+              fb.displayName || resolvedEmail.split('@')[0] || (isSuper ? 'Vidziko Super Admin' : 'User')
+            )
+              .trim()
+              .slice(0, 128),
+            phone: fb.phoneNumber || matchedStore?.phone || null,
+            photoURL: fb.photoURL || null,
+            authProvider: fb.providerId,
+            status: fb.disabled && !isSuper ? 'suspended' : 'approved',
+            role: isSuper ? 'super_admin' : isStoreOwner ? 'store_owner' : 'user',
+            accountIntent: isStoreOwner ? 'store_owner' : 'customer',
+            referralCode: isSuper ? 'VIDZ-SUPER-01' : null,
+            storeId: matchedStore?.id || null,
+            storeSlug: matchedStore?.slug || null,
+            storeNumber: matchedStore?.storeNumber || null,
+            emailVerified: fb.emailVerified,
+            lastLoginAt: toTs(lastLoginIso),
+            approvedAt: toTs(createdIso),
+            createdAt: toTs(createdIso),
+            updatedAt: toTs(nowIso),
+            syncedFromFirebaseAuth: true,
+          };
+          upsertUserStmt.run(
+            fb.uid,
+            internalId,
+            doc.email,
+            doc.authEmail,
+            doc.displayName,
+            doc.phone,
+            doc.photoURL,
+            doc.authProvider,
+            doc.status,
+            doc.role,
+            doc.accountIntent,
+            doc.referralCode,
+            doc.storeId,
+            doc.storeSlug,
+            doc.storeNumber,
+            doc.emailVerified ? 1 : 0,
+            lastLoginIso,
+            createdIso,
+            createdIso,
+            nowIso,
+            JSON.stringify(doc)
+          );
+          if (isSuper) {
+            db.prepare(`
+              INSERT OR IGNORE INTO admins (uid, email, role, created_at, updated_at, data_json)
+              VALUES (?, ?, ?, ?, ?, ?)
+            `).run(
+              fb.uid,
+              doc.email,
+              'super_admin',
+              createdIso,
+              nowIso,
+              JSON.stringify({ uid: fb.uid, email: doc.email, role: 'super_admin', updatedAt: toTs(nowIso) })
+            );
+          }
+          if (cleanEmail) {
+            upsertAccountLookupInSqlite({
+              uid: fb.uid,
+              email: doc.email,
+              authEmail: doc.authEmail,
+              phone: doc.phone,
+            });
+          }
+          imported += 1;
+        } else {
+          const internalId =
+            existing.internalId ||
+            `USR-${crypto.createHash('sha1').update(fb.uid).digest('hex').slice(0, 10).toUpperCase()}`;
+          const nextAuthEmail = cleanEmail || existing.authEmail || existing.email || `${fb.uid}@user.local`;
+          const needsStoreLink =
+            Boolean(matchedStore) && !isSuper && (!existing.storeId || !existing.storeSlug);
+          const merged: Record<string, any> = {
+            ...existing,
+            uid: fb.uid,
+            internalId,
+            authEmail: existing.authEmail || nextAuthEmail,
+            emailVerified: Boolean(existing.emailVerified || fb.emailVerified),
+            photoURL: existing.photoURL || fb.photoURL || null,
+            phone: existing.phone || fb.phoneNumber || matchedStore?.phone || null,
+            authProvider: existing.authProvider || fb.providerId,
+            ...(isSuper ? { role: 'super_admin', status: 'approved' } : {}),
+            ...(needsStoreLink && matchedStore
+              ? {
+                  role: 'store_owner',
+                  accountIntent: 'store_owner',
+                  storeId: matchedStore.id,
+                  storeSlug: matchedStore.slug || null,
+                  storeNumber: matchedStore.storeNumber || null,
+                }
+              : {}),
+            updatedAt: toTs(nowIso),
+          };
+          const createdIso = existing.createdAt?.seconds
+            ? new Date(existing.createdAt.seconds * 1000).toISOString()
+            : nowIso;
+          upsertUserStmt.run(
+            fb.uid,
+            internalId,
+            String(merged.email || nextAuthEmail).toLowerCase().trim(),
+            String(merged.authEmail || nextAuthEmail).toLowerCase().trim(),
+            String(merged.displayName || fb.displayName || 'User').slice(0, 128),
+            merged.phone || null,
+            merged.photoURL || null,
+            String(merged.authProvider || fb.providerId),
+            String(merged.status || 'approved'),
+            String(merged.role || 'user'),
+            String(merged.accountIntent || 'customer'),
+            merged.referralCode || null,
+            merged.storeId || null,
+            merged.storeSlug || null,
+            merged.storeNumber || null,
+            merged.emailVerified ? 1 : 0,
+            merged.lastLoginAt?.seconds
+              ? new Date(merged.lastLoginAt.seconds * 1000).toISOString()
+              : nowIso,
+            merged.approvedAt?.seconds
+              ? new Date(merged.approvedAt.seconds * 1000).toISOString()
+              : createdIso,
+            createdIso,
+            nowIso,
+            JSON.stringify(merged)
+          );
+          if (merged.email && String(merged.email).includes('@')) {
+            upsertAccountLookupInSqlite({
+              uid: fb.uid,
+              email: merged.email,
+              authEmail: merged.authEmail,
+              phone: merged.phone,
+            });
+          }
+          updated += 1;
+        }
+      }
+    });
+
+    tx();
+    lastFirebaseSyncAt = Date.now();
+    return {
+      ok: true,
+      configured: true,
+      imported,
+      updated,
+      skippedDeleted,
+      totalFirebaseUsers: fbUsers.length,
+      message: `Synced ${fbUsers.length} Firebase Auth account(s) into SQLite (${imported} new, ${updated} updated).`,
+    };
+  } catch (err: any) {
+    const rawMsg = err instanceof Error ? err.message : String(err || '');
+    const missingCreds =
+      /default credentials|could not load|credential|unauthorized|permission/i.test(rawMsg);
+    return {
+      ok: false,
+      configured: !missingCreds,
+      imported: 0,
+      updated: 0,
+      skippedDeleted: 0,
+      totalFirebaseUsers: 0,
+      message: missingCreds
+        ? 'Firebase Admin service credentials are not configured on this server yet. Add firebase_service_account_json in environment variables for bulk import, or users are saved automatically to SQLite on sign-up and sign-in.'
+        : rawMsg || 'Could not sync Firebase Auth users into SQLite.',
+    };
   }
 }

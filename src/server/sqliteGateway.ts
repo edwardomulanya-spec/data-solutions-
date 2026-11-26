@@ -74,6 +74,7 @@ export interface CallerContext {
   name: string | null;
   picture: string | null;
   signInProvider: string | null;
+  verifiedViaFirebase: boolean;
   isSuperAdmin: boolean;
   isAdmin: boolean;
   isDeleted: boolean;
@@ -1036,6 +1037,7 @@ export async function resolveCallerContext(idToken?: string | null): Promise<Cal
     name: null,
     picture: null,
     signInProvider: null,
+    verifiedViaFirebase: false,
     isSuperAdmin: false,
     isAdmin: false,
     isDeleted: false,
@@ -1096,6 +1098,7 @@ export async function resolveCallerContext(idToken?: string | null): Promise<Cal
     name: verified.name || uData?.displayName || null,
     picture: verified.picture || uData?.photoURL || null,
     signInProvider: verified.signInProvider || null,
+    verifiedViaFirebase: Boolean(verified.verifiedViaFirebase),
     isSuperAdmin: isSuper,
     isAdmin,
     isDeleted: Boolean(delSnap.exists) && !isSuper,

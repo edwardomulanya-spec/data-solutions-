@@ -435,6 +435,25 @@ export async function apiAdminDeleteUser(uid: string): Promise<{ uid: string }> 
   );
 }
 
+export async function apiAdminSyncFirebaseUsers(): Promise<{
+  success: boolean;
+  configured: boolean;
+  imported: number;
+  updated: number;
+  skippedDeleted: number;
+  totalFirebaseUsers: number;
+  message: string;
+}> {
+  return requestJson(
+    '/api/v1/admin/users/sync-firebase',
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+    true
+  );
+}
+
 export async function apiGetHealthDetails(): Promise<{
   status: string;
   databaseConnected: boolean;
@@ -516,6 +535,7 @@ export async function apiSyncCurrentUser(payload: {
   storeSlug?: string | null;
   storeNumber?: string | null;
   statusOverride?: string;
+  password?: string;
 } = {}): Promise<{ success: boolean; created: boolean; user: import('../types').UserProfile; sessionToken?: string }> {
   const res = await requestJson<{
     success: boolean;
@@ -529,6 +549,39 @@ export async function apiSyncCurrentUser(payload: {
       body: JSON.stringify(payload),
     },
     true
+  );
+  if (res?.sessionToken) {
+    setBackendSessionToken(res.sessionToken);
+  }
+  return res;
+}
+
+export async function apiLoginWithSqliteFallback(
+  email: string,
+  password: string,
+  clientFirebaseCode?: string
+): Promise<{
+  success: boolean;
+  authSource: 'sqlite' | 'firebase_synced_sqlite';
+  user: import('../types').UserProfile;
+  sessionToken: string;
+}> {
+  const res = await requestJson<{
+    success: boolean;
+    authSource: 'sqlite' | 'firebase_synced_sqlite';
+    user: import('../types').UserProfile;
+    sessionToken: string;
+  }>(
+    '/api/v1/auth/login',
+    {
+      method: 'POST',
+      body: JSON.stringify({
+        email: email.trim().toLowerCase(),
+        password,
+        ...(clientFirebaseCode ? { clientFirebaseCode } : {}),
+      }),
+    },
+    false
   );
   if (res?.sessionToken) {
     setBackendSessionToken(res.sessionToken);
@@ -558,6 +611,7 @@ export async function apiUpdateCurrentUser(updates: {
   displayName?: string;
   phone?: string | null;
   photoURL?: string | null;
+  password?: string;
 }): Promise<{ success: boolean; user: import('../types').UserProfile }> {
   return requestJson(
     '/api/v1/users/me',

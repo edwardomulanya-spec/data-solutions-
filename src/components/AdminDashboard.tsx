@@ -42,6 +42,7 @@ import {
   apiAdminCreditStoreWallet,
   apiAdminProcessWalletWithdrawal,
   apiAdminSetOfferCommission,
+  apiAdminSyncFirebaseUsers,
   resolveApiUrl,
 } from '../lib/backendApi';
 import {
@@ -216,6 +217,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
   const [newUserRefCode, setNewUserRefCode] = useState('');
   const [savingNewUser, setSavingNewUser] = useState(false);
   const [isRefreshingAdmin, setIsRefreshingAdmin] = useState(false);
+  const [syncingFirebaseUsers, setSyncingFirebaseUsers] = useState(false);
   const [healthStatus, setHealthStatus] = useState<{
     status: string;
     databaseConnected: boolean;
@@ -2221,10 +2223,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       setIsRefreshingAdmin(false);
                       onShowToast('Users & system offers synced from backend database.');
                     }}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-xs font-bold text-gray-800 cursor-pointer disabled:opacity-50"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-xs font-bold text-gray-800 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${(isRefreshingAdmin || usersLoading) ? 'animate-spin text-[#0a9f35]' : ''}`} />
                     <span>Refresh</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={syncingFirebaseUsers || usersLoading}
+                    onClick={async () => {
+                      setSyncingFirebaseUsers(true);
+                      try {
+                        const res = await apiAdminSyncFirebaseUsers();
+                        await refreshAdminData();
+                        onShowToast(res.message || 'Firebase Auth users synced into SQLite.');
+                      } catch (err: any) {
+                        onShowToast(err?.message || 'Could not sync Firebase Auth users into SQLite.');
+                      } finally {
+                        setSyncingFirebaseUsers(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 text-xs font-bold text-indigo-800 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    <Users className={`w-3.5 h-3.5 ${syncingFirebaseUsers ? 'animate-pulse text-indigo-600' : ''}`} />
+                    <span>{syncingFirebaseUsers ? 'Syncing...' : 'Sync Firebase Users'}</span>
                   </button>
 
                   <button
@@ -2238,7 +2261,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       setNewUserRefCode('VIDZ-' + Math.floor(1000 + Math.random() * 9000));
                       setAddUserModalOpen(true);
                     }}
-                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-extrabold shadow-xs cursor-pointer"
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-extrabold shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <Plus className="w-3.5 h-3.5" />
                     <span>+ Add User</span>

@@ -33,7 +33,18 @@ import {
   getSqliteDbPath,
   isSqliteConnected,
 } from './sqliteDb.js';
-import { isSuperAdminTokenUser, issueLocalSessionToken } from './authVerifier.js';
+import {
+  isSuperAdminTokenUser,
+  issueLocalSessionToken,
+  upsertUserCredentialInSqlite,
+  upsertAccountLookupInSqlite,
+  verifySqliteLoginCredentials,
+  verifyWithFirebaseIdentityToolkit,
+  checkFirebaseUserByEmailIfConfigured,
+  syncFirebaseAuthUsersToSqlite,
+  removeUserCredentialFromSqlite,
+  updateUserCredentialEmailInSqlite,
+} from './authVerifier.js';
 import { validateHarshPassword } from '../lib/passwordPolicy.js';
 
 export type PaymentMode = 'till' | 'paybill';
@@ -68,6 +79,41 @@ export interface VercelEnvKeyDescriptor {
 const PAYMENT_SESSIONS = new Map<string, any>();
 const MIGRATED_ORDER_IDS = new Map<string, string>();
 const AIRTIME_DISPATCH_LOCKS = new Map<string, Promise<any>>();
+const LOGIN_FAILURE_WINDOWS = new Map<string, { count: number; resetAt: number }>();
+
+function getClientIpAddress(req: IncomingMessage): string {
+  const fwd = req.headers['x-forwarded-for'];
+  const raw = Array.isArray(fwd) ? fwd[0] : typeof fwd === 'string' ? fwd.split(',')[0] : '';
+  return (raw || req.socket?.remoteAddress || 'unknown').trim().slice(0, 64);
+}
+
+function isLoginRateLimited(key: string): boolean {
+  const rec = LOGIN_FAILURE_WINDOWS.get(key);
+  if (!rec) return false;
+  if (Date.now() > rec.resetAt) {
+    LOGIN_FAILURE_WINDOWS.delete(key);
+    return false;
+  }
+  return rec.count >= 12;
+}
+
+function recordLoginFailure(key: string): void {
+  const now = Date.now();
+  const existing = LOGIN_FAILURE_WINDOWS.get(key);
+  if (!existing || now > existing.resetAt) {
+    LOGIN_FAILURE_WINDOWS.set(key, { count: 1, resetAt: now + 10 * 60 * 1000 });
+    if (LOGIN_FAILURE_WINDOWS.size > 5000) {
+      const oldest = LOGIN_FAILURE_WINDOWS.keys().next().value;
+      if (oldest) LOGIN_FAILURE_WINDOWS.delete(oldest);
+    }
+    return;
+  }
+  existing.count += 1;
+}
+
+function clearLoginFailures(key: string): void {
+  LOGIN_FAILURE_WINDOWS.delete(key);
+}
 
 interface InstalipaRuntimeConfig {
   keyId: string;
@@ -2213,6 +2259,7 @@ export async function handleApiV1Request(
         },
         authMethods: ['Bearer Firebase ID Token (Authorization)', 'SQLite Session Token (X-Session-Token / Bearer vzk1.*)'],
         endpoints: [
+          'POST /api/v1/auth/login',
           'GET /api/v1/users/me',
           'POST /api/v1/users/me',
           'PUT /api/v1/users/me',
@@ -2237,9 +2284,309 @@ export async function handleApiV1Request(
           'GET /api/v1/admin/payments',
           'GET /api/v1/admin/dashboard',
           'GET /api/v1/admin/users',
+          'POST /api/v1/admin/users/sync-firebase',
           'GET /api/v1/admin/stores',
           'GET /api/v1/admin/activities',
         ],
+      });
+    }
+
+    // 1. SQLite + Firebase Auth Login Endpoint (verifies SQLite credentials or Firebase Identity Toolkit and persists user + scrypt verifier in SQLite)
+    if (pathname === '/api/v1/auth/login' && req.method === 'POST') {
+      const body = await parseBody(req);
+      const cleanEmail = String(body?.email || '').trim().toLowerCase();
+      const password = typeof body?.password === 'string' ? body.password : '';
+      const clientFirebaseCode = typeof body?.clientFirebaseCode === 'string' ? body.clientFirebaseCode.trim() : '';
+
+      if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.length > 128) {
+        return send(400, { success: false, code: 'INVALID_EMAIL', message: 'Please enter a valid email address.' });
+      }
+      if (!password || password.length > 256) {
+        return send(400, { success: false, code: 'INVALID_PASSWORD', message: 'Please enter your password.' });
+      }
+
+      const rateKey = `${getClientIpAddress(req)}|${cleanEmail}`;
+      if (isLoginRateLimited(rateKey)) {
+        return send(429, {
+          success: false,
+          code: 'TOO_MANY_ATTEMPTS',
+          message: 'Too many login attempts. Please wait a few minutes and try again.',
+        });
+      }
+
+      const ensureUserProfileInSqlite = async (params: {
+        uid: string;
+        email: string;
+        authEmail?: string;
+        displayName?: string;
+        authProvider?: string;
+      }): Promise<Record<string, any>> => {
+        const nowTs = isoToTimestampObj(new Date().toISOString());
+        const existingSnap = await dbGetDoc('users', params.uid, null, { system: true });
+        let matchedStore: { id: string; data: Record<string, any> } | null = null;
+        const byUidStores = await dbQueryCollection(
+          'stores',
+          { filters: [{ field: 'ownerUid', op: '==', value: params.uid }], limitCount: 1 },
+          null,
+          { system: true }
+        );
+        if (byUidStores.length > 0) {
+          matchedStore = byUidStores[0];
+        } else {
+          const byEmailStores = await dbQueryCollection(
+            'stores',
+            { filters: [{ field: 'ownerEmail', op: '==', value: params.email }], limitCount: 1 },
+            null,
+            { system: true }
+          );
+          if (byEmailStores.length > 0) {
+            matchedStore = byEmailStores[0];
+          }
+        }
+
+        const isSuper = isSuperAdminTokenUser({
+          uid: params.uid,
+          email: params.email,
+          emailVerified: true,
+        });
+
+        if (!existingSnap.exists || !existingSnap.data) {
+          const isStoreOwner = !isSuper && Boolean(matchedStore);
+          const createdProfile: Record<string, any> = {
+            uid: params.uid,
+            internalId: generateInternalUserId(params.uid),
+            email: params.email,
+            authEmail: params.authEmail || params.email,
+            displayName: String(
+              params.displayName || params.email.split('@')[0] || (isSuper ? 'Vidziko Super Admin' : 'Customer')
+            )
+              .trim()
+              .slice(0, 128),
+            phone: matchedStore?.data?.contactPhone || null,
+            photoURL: null,
+            authProvider: params.authProvider || 'password',
+            status: 'approved',
+            role: isSuper ? 'super_admin' : isStoreOwner ? 'store_owner' : 'user',
+            referralCode: isSuper ? 'VIDZ-SUPER-01' : null,
+            accountIntent: isStoreOwner ? 'store_owner' : 'customer',
+            storeId: matchedStore?.id || null,
+            storeSlug: matchedStore?.data?.slug || null,
+            storeNumber: matchedStore?.data?.storeNumber || null,
+            emailVerified: true,
+            lastLoginAt: nowTs,
+            approvedAt: nowTs,
+            createdAt: nowTs,
+            updatedAt: nowTs,
+          };
+          await dbSetDoc('users', params.uid, createdProfile, false, null, { system: true });
+          if (isSuper) {
+            await dbSetDoc(
+              'admins',
+              params.uid,
+              { uid: params.uid, email: createdProfile.email, role: 'super_admin', updatedAt: nowTs },
+              true,
+              null,
+              { system: true }
+            ).catch(() => {});
+          }
+          upsertAccountLookupInSqlite({
+            uid: params.uid,
+            email: createdProfile.email,
+            authEmail: createdProfile.authEmail,
+            phone: createdProfile.phone,
+          });
+          return createdProfile;
+        }
+
+        const existing = existingSnap.data;
+        const updates: Record<string, any> = {
+          lastLoginAt: nowTs,
+          updatedAt: nowTs,
+        };
+        if (isSuper && existing.role !== 'super_admin') {
+          updates.role = 'super_admin';
+          updates.status = 'approved';
+        }
+        if (matchedStore && !isSuper && (!existing.storeId || !existing.storeSlug)) {
+          updates.role = 'store_owner';
+          updates.accountIntent = 'store_owner';
+          updates.storeId = matchedStore.id;
+          updates.storeSlug = matchedStore.data?.slug || null;
+          updates.storeNumber = matchedStore.data?.storeNumber || null;
+        }
+        await dbSetDoc('users', params.uid, updates, true, null, { system: true });
+        const refreshed = await dbGetDoc('users', params.uid, null, { system: true });
+        const finalProfile = refreshed.data || { ...existing, ...updates };
+        upsertAccountLookupInSqlite({
+          uid: params.uid,
+          email: finalProfile.email || params.email,
+          authEmail: finalProfile.authEmail || params.authEmail || params.email,
+          phone: finalProfile.phone || null,
+        });
+        return finalProfile;
+      };
+
+      const sqliteCheck = verifySqliteLoginCredentials(cleanEmail, password);
+
+      if (sqliteCheck.ok) {
+        // Guard against accepting an old SQLite password if Firebase Auth recently invalidated tokens (e.g. password reset email)
+        if (clientFirebaseCode === 'auth/wrong-password' || clientFirebaseCode === 'auth/invalid-credential') {
+          const fbStatus = await checkFirebaseUserByEmailIfConfigured(sqliteCheck.authEmail);
+          const credMs = Date.parse(sqliteCheck.credUpdatedAt || '');
+          if (
+            fbStatus?.exists &&
+            fbStatus.tokensValidAfterMs &&
+            !Number.isNaN(credMs) &&
+            fbStatus.tokensValidAfterMs > credMs + 5000
+          ) {
+            recordLoginFailure(rateKey);
+            return send(401, {
+              success: false,
+              code: 'INVALID_CREDENTIALS',
+              message: 'Your password appears to have been updated. Please sign in with your new password or reset it.',
+            });
+          }
+        }
+
+        const finalProfile = await ensureUserProfileInSqlite({
+          uid: sqliteCheck.uid,
+          email: sqliteCheck.email,
+          authEmail: sqliteCheck.authEmail,
+        });
+        const sessionToken = issueLocalSessionToken({
+          uid: sqliteCheck.uid,
+          email: finalProfile.email || sqliteCheck.email,
+          emailVerified: Boolean(finalProfile.emailVerified ?? true),
+          name: finalProfile.displayName,
+          picture: finalProfile.photoURL,
+          signInProvider: finalProfile.authProvider || 'password',
+        });
+        clearLoginFailures(rateKey);
+        return send(200, {
+          success: true,
+          authSource: 'sqlite',
+          user: finalProfile,
+          sessionToken,
+        });
+      }
+
+      if (sqliteCheck.code === 'EMAIL_OVERWRITTEN') {
+        return send(403, {
+          success: false,
+          code: 'EMAIL_OVERWRITTEN',
+          message:
+            'EMAIL_OVERWRITTEN: This email address has been replaced on your account and is no longer accepted. Please log in using your updated email address.',
+        });
+      }
+      if (sqliteCheck.code === 'ACCOUNT_DELETED') {
+        return send(403, {
+          success: false,
+          code: 'ACCOUNT_DELETED',
+          message: 'This account has been deactivated or deleted.',
+        });
+      }
+      if (sqliteCheck.code === 'ACCOUNT_SUSPENDED') {
+        return send(403, {
+          success: false,
+          code: 'ACCOUNT_SUSPENDED',
+          message: 'This account has been suspended. Please contact customer support.',
+        });
+      }
+      if (sqliteCheck.code === 'ACCOUNT_REJECTED') {
+        return send(403, {
+          success: false,
+          code: 'ACCOUNT_REJECTED',
+          message: 'Access to this account has been declined.',
+        });
+      }
+
+      // If not found in SQLite credentials (or SQLite password stale), verify against Firebase Identity Toolkit and save into SQLite on success
+      const targetEmailForFirebase = sqliteCheck.authEmail || cleanEmail;
+      const fbRest = await verifyWithFirebaseIdentityToolkit(targetEmailForFirebase, password);
+      if (fbRest.ok) {
+        const delCheck = await dbGetDoc('deleted_accounts', fbRest.uid, null, { system: true });
+        if (delCheck.exists && !isSuperAdminTokenUser({ uid: fbRest.uid, email: fbRest.email, emailVerified: true })) {
+          return send(403, {
+            success: false,
+            code: 'ACCOUNT_DELETED',
+            message: 'This account has been deactivated or deleted.',
+          });
+        }
+
+        const existingProfileSnap = await dbGetDoc('users', fbRest.uid, null, { system: true });
+        const dbEmail = existingProfileSnap.data?.email
+          ? String(existingProfileSnap.data.email).trim().toLowerCase()
+          : '';
+        if (dbEmail && dbEmail !== cleanEmail && String(existingProfileSnap.data?.authEmail || '').trim().toLowerCase() !== cleanEmail) {
+          return send(403, {
+            success: false,
+            code: 'EMAIL_OVERWRITTEN',
+            message:
+              'EMAIL_OVERWRITTEN: This email address has been replaced on your account and is no longer accepted. Please log in using your updated email address.',
+          });
+        }
+
+        const finalProfile = await ensureUserProfileInSqlite({
+          uid: fbRest.uid,
+          email: dbEmail || cleanEmail,
+          authEmail: fbRest.email || targetEmailForFirebase,
+          displayName: fbRest.displayName,
+          authProvider: 'password',
+        });
+
+        upsertUserCredentialInSqlite({
+          uid: fbRest.uid,
+          email: finalProfile.email || cleanEmail,
+          authEmail: fbRest.email || targetEmailForFirebase,
+          password,
+        });
+
+        const sessionToken = issueLocalSessionToken({
+          uid: fbRest.uid,
+          email: finalProfile.email || cleanEmail,
+          emailVerified: Boolean(finalProfile.emailVerified ?? true),
+          name: finalProfile.displayName,
+          picture: finalProfile.photoURL,
+          signInProvider: finalProfile.authProvider || 'password',
+        });
+        clearLoginFailures(rateKey);
+        return send(200, {
+          success: true,
+          authSource: 'firebase_synced_sqlite',
+          user: finalProfile,
+          sessionToken,
+        });
+      }
+
+      recordLoginFailure(rateKey);
+      if (fbRest.code === 'USER_NOT_FOUND' && !sqliteCheck.uid) {
+        return send(404, {
+          success: false,
+          code: 'ACCOUNT_NOT_FOUND_OR_DELETED',
+          message: 'ACCOUNT_NOT_FOUND_OR_DELETED: No account exists for this email yet. Please create a new account.',
+        });
+      }
+      if (fbRest.code === 'USER_DISABLED') {
+        return send(403, {
+          success: false,
+          code: 'USER_DISABLED',
+          message: 'This account has been disabled. Please contact customer support.',
+        });
+      }
+      if (sqliteCheck.code === 'INVALID_PASSWORD' || fbRest.code === 'INVALID_CREDENTIALS') {
+        return send(401, {
+          success: false,
+          code: 'INVALID_CREDENTIALS',
+          message: 'Invalid email or password. Please verify your credentials and try again.',
+        });
+      }
+      return send(401, {
+        success: false,
+        code: sqliteCheck.code === 'NO_CREDENTIAL' ? 'NO_SQLITE_CREDENTIAL' : 'AUTH_UNAVAILABLE',
+        message:
+          sqliteCheck.code === 'NO_CREDENTIAL'
+            ? 'Your SQLite offline password has not been saved for this account yet. Sign in once while authentication service is online or reset your password.'
+            : fbRest.message || 'Authentication failed. Please verify your credentials and try again.',
       });
     }
 
@@ -2258,6 +2605,7 @@ export async function handleApiV1Request(
       const existingSnap = await dbGetDoc('users', caller.uid!, null, { system: true });
       const nowTs = isoToTimestampObj(new Date().toISOString());
       const cleanEmail = String(body?.email || caller.email || existingSnap.data?.email || '').trim().toLowerCase();
+      const rawPassword = typeof body?.password === 'string' ? body.password : '';
 
       // Indexed lookup for stores owned by this user so store owners remain seamlessly linked at scale
       let matchedStore: { id: string; data: Record<string, any> } | null = null;
@@ -2317,6 +2665,20 @@ export async function handleApiV1Request(
             updatedAt: nowTs,
           }, true, null, { system: true });
         }
+        upsertAccountLookupInSqlite({
+          uid: caller.uid!,
+          email: newProfile.email,
+          authEmail: newProfile.authEmail,
+          phone: newProfile.phone,
+        });
+        if (caller.verifiedViaFirebase && rawPassword.length >= 6 && newProfile.email.includes('@')) {
+          upsertUserCredentialInSqlite({
+            uid: caller.uid!,
+            email: newProfile.email,
+            authEmail: newProfile.authEmail,
+            password: rawPassword,
+          });
+        }
         const sessionToken = issueLocalSessionToken({
           uid: caller.uid!,
           email: newProfile.email,
@@ -2351,6 +2713,23 @@ export async function handleApiV1Request(
       await dbSetDoc('users', caller.uid!, syncUpdates, true, null, { system: true });
       const refreshed = await dbGetDoc('users', caller.uid!, null, { system: true });
       const finalUser = refreshed.data || existing;
+      upsertAccountLookupInSqlite({
+        uid: caller.uid!,
+        email: finalUser.email || cleanEmail,
+        authEmail: finalUser.authEmail || caller.email || cleanEmail,
+        phone: finalUser.phone || null,
+      });
+      if (caller.verifiedViaFirebase && rawPassword.length >= 6) {
+        const credEmail = String(finalUser.email || cleanEmail || '').trim().toLowerCase();
+        if (credEmail.includes('@')) {
+          upsertUserCredentialInSqlite({
+            uid: caller.uid!,
+            email: credEmail,
+            authEmail: finalUser.authEmail || caller.email || credEmail,
+            password: rawPassword,
+          });
+        }
+      }
       const sessionToken = issueLocalSessionToken({
         uid: caller.uid!,
         email: finalUser.email || cleanEmail,
@@ -2379,7 +2758,24 @@ export async function handleApiV1Request(
       }
       await dbSetDoc('users', caller.uid!, allowedUpdates, true, null, { system: true });
       const refreshed = await dbGetDoc('users', caller.uid!, null, { system: true });
-      return send(200, { success: true, user: refreshed.data });
+      const finalUser = refreshed.data;
+      if (finalUser) {
+        upsertAccountLookupInSqlite({
+          uid: caller.uid!,
+          email: finalUser.email,
+          authEmail: finalUser.authEmail,
+          phone: finalUser.phone,
+        });
+        if (caller.verifiedViaFirebase && typeof body?.password === 'string' && body.password.length >= 6 && finalUser.email) {
+          upsertUserCredentialInSqlite({
+            uid: caller.uid!,
+            email: finalUser.email,
+            authEmail: finalUser.authEmail || finalUser.email,
+            password: body.password,
+          });
+        }
+      }
+      return send(200, { success: true, user: finalUser });
     }
 
     if (pathname === '/api/v1/users/me/orders' && req.method === 'GET') {
@@ -3730,11 +4126,42 @@ export async function handleApiV1Request(
     }
 
     // Admin Users Management Endpoints
+    if (pathname === '/api/v1/admin/users/sync-firebase' && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      if (!caller.isAdmin && !caller.hasPermission('approve_users')) {
+        return send(403, { success: false, message: 'Administrator privileges required to sync Firebase Auth users.' });
+      }
+      const syncResult = await syncFirebaseAuthUsersToSqlite({ force: true });
+      if (syncResult.ok) {
+        logAdminActivity({
+          actorUid: caller.uid,
+          actorEmail: caller.email,
+          action: 'SYNC_FIREBASE_USERS',
+          targetType: 'users',
+          targetId: 'firebase_auth',
+          details: {
+            imported: syncResult.imported,
+            updated: syncResult.updated,
+            totalFirebaseUsers: syncResult.totalFirebaseUsers,
+          },
+        });
+      }
+      return send(200, {
+        success: syncResult.ok,
+        ...syncResult,
+      });
+    }
+
     if (pathname === '/api/v1/admin/users' && req.method === 'GET') {
       const caller = await requireCaller(firebaseToken);
       if (!caller.isAdmin && !caller.hasPermission('approve_users')) {
         return send(403, { success: false, message: 'Administrator privileges required to load system users.' });
       }
+      // Best-effort non-fatal sync from Firebase Auth -> SQLite so existing Firebase users are imported automatically
+      const firebaseSync = await Promise.race([
+        syncFirebaseAuthUsersToSqlite({ force: false }).catch(() => null),
+        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+      ]);
       const [userDocs, storeDocs] = await Promise.all([
         dbQueryCollection('users', {}, firebaseToken),
         dbQueryCollection('stores', {}, firebaseToken).catch(() => [] as Array<{ id: string; data: any }>),
@@ -3787,6 +4214,7 @@ export async function handleApiV1Request(
         success: true,
         count: users.length,
         users,
+        firebaseSync: firebaseSync || undefined,
       });
     }
 
@@ -3978,6 +4406,7 @@ export async function handleApiV1Request(
 
       if (req.method === 'DELETE') {
         await dbDeleteDoc('users', uid, firebaseToken);
+        removeUserCredentialFromSqlite(uid);
         await dbDeleteDoc('admins', uid, null, { system: true }).catch(() => {});
         await dbSetDoc('deleted_accounts', uid, { uid, deletedAt: { __serverTimestamp: true } }, false, null, { system: true }).catch(() => {});
         const reqDocs = await dbQueryCollection(
@@ -4003,6 +4432,19 @@ export async function handleApiV1Request(
         updatedAt: { __serverTimestamp: true },
       };
       await dbSetDoc('users', uid, { uid, ...patchData }, true, firebaseToken);
+      if (updates.email !== undefined || updates.authEmail !== undefined) {
+        updateUserCredentialEmailInSqlite({
+          uid,
+          email: updates.email,
+          authEmail: updates.authEmail,
+        });
+        upsertAccountLookupInSqlite({
+          uid,
+          email: updates.email,
+          authEmail: updates.authEmail || updates.email,
+          phone: updates.phone,
+        });
+      }
       if (updates.role !== undefined || updates.customPermissions !== undefined) {
         const shouldHaveAdminDoc =
           updates.role === 'admin' ||
