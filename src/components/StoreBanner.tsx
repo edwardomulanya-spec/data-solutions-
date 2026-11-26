@@ -39,6 +39,9 @@ import {
   RefreshCw,
   ArrowUpRight,
   ArrowDownCircle,
+  Percent,
+  History,
+  Search,
 } from 'lucide-react';
 import {
   Bundle,
@@ -205,6 +208,9 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
 
   // Store Owner Commission Wallet & Withdrawal State (min KSh 10)
   const [walletModalOpen, setWalletModalOpen] = useState(false);
+  const [walletView, setWalletView] = useState<'overview' | 'withdraw' | 'commissions' | 'history'>('overview');
+  const [walletHistoryFilter, setWalletHistoryFilter] = useState<'all' | 'commission_credit' | 'withdrawal_request'>('all');
+  const [walletCommissionSearch, setWalletCommissionSearch] = useState('');
   const [myWallet, setMyWallet] = useState<StoreWallet | null>(null);
   const [walletTxs, setWalletTxs] = useState<WalletTransaction[]>([]);
   const [loadingWallet, setLoadingWallet] = useState(false);
@@ -212,7 +218,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
   const [withdrawPhone, setWithdrawPhone] = useState('');
   const [withdrawNote, setWithdrawNote] = useState('');
   const [submittingWithdraw, setSubmittingWithdraw] = useState(false);
-  const [withdrawNotice, setWithdrawNotice] = useState<string | null>(null);
+  const [withdrawNotice, setWithdrawNotice] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
 
   const loadMyWallet = async () => {
     if (!user) return;
@@ -227,7 +233,10 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
         if (defaultNum) setWithdrawPhone(defaultNum);
       }
     } catch (err: any) {
-      setWithdrawNotice(err?.message || 'Unable to load store wallet right now.');
+      setWithdrawNotice({
+        type: 'error',
+        text: err?.message || 'Unable to load store wallet right now.',
+      });
     } finally {
       setLoadingWallet(false);
     }
@@ -1272,11 +1281,13 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
               <button
                 type="button"
                 onClick={() => {
+                  setWalletView('overview');
+                  setWithdrawNotice(null);
                   setWalletModalOpen(true);
                   loadMyWallet();
                 }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-extrabold text-white transition-all shadow-md cursor-pointer"
-                title="View weekly commissions added by Main Admin and withdraw to M-Pesa (minimum KSh 10)"
+                title="View store wallet, withdraw to M-Pesa, check product commission rates, and view wallet history"
               >
                 <Wallet className="w-4 h-4" />
                 <span>
@@ -3405,343 +3416,592 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
       )}
 
       {/* ================= STORE OWNER WALLET & M-PESA WITHDRAWAL MODAL ================= */}
-      {walletModalOpen && (isOwner || isStoreAdmin) && (
-        <div className="fixed inset-0 z-75 flex items-center justify-center p-4 bg-black/65 backdrop-blur-2xs animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-6 shadow-2xl border border-gray-100 space-y-5 text-gray-900">
-            <div className="flex items-center justify-between pb-3 border-b border-gray-100">
-              <div className="flex items-center gap-3">
-                <div className="w-11 h-11 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#0a9f35]">
-                  <Wallet className="w-5 h-5" />
+      {walletModalOpen && (isOwner || isStoreAdmin) && (() => {
+        const availableBalance = Number(myWallet?.availableBalance ?? myWallet?.balance ?? 0);
+        const totalCredited = Number(myWallet?.totalCredited ?? 0);
+        const pendingPayout = Number(myWallet?.pendingWithdrawal ?? 0);
+        const totalWithdrawn = Number(myWallet?.totalWithdrawn ?? 0);
+        const effectiveShare = Number(myWallet?.commissionSharePercent ?? commissionSharePercent);
+        const effectiveFee = Number(myWallet?.subscriptionFee ?? currentPlanFee);
+        const effectivePlanName = myWallet?.subscriptionPlanName || currentPlanName;
+        const isPaidTier = effectiveShare >= 100 || effectiveFee > 0;
+        const firstPaidPlan = subscriptionPlans.find((p) => Number(p.price) > 0);
+        const filteredProducts = storeBundles.filter((b) => {
+          const q = walletCommissionSearch.trim().toLowerCase();
+          if (!q) return true;
+          return (
+            String(b.name || '').toLowerCase().includes(q) ||
+            String(b.networkName || '').toLowerCase().includes(q) ||
+            String(b.validity || '').toLowerCase().includes(q)
+          );
+        });
+        const filteredTxs = walletTxs.filter((tx) => {
+          if (walletHistoryFilter === 'all') return true;
+          return tx.type === walletHistoryFilter;
+        });
+
+        return (
+          <div className="fixed inset-0 z-75 flex items-center justify-center p-3 sm:p-4 bg-black/65 backdrop-blur-2xs animate-in fade-in">
+            <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-6 shadow-2xl border border-slate-200 space-y-5 text-slate-900">
+              {/* Header */}
+              <div className="flex items-start justify-between gap-3 pb-3.5 border-b border-slate-200">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#0a9f35] shrink-0">
+                    <Wallet className="w-5 h-5" />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight truncate">
+                      Store Commission Wallet
+                    </h3>
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-500 tabular-nums mt-0.5">
+                      <span>{currentStore.name}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-medium text-slate-700">
+                        {effectivePlanName} ({effectiveShare}% payout)
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>Min withdrawal KSh 10</span>
+                    </div>
+                  </div>
                 </div>
-                <div>
-                  <h3 className="text-lg font-black text-gray-900 tracking-tight">
-                    Store Owner Commission Wallet
-                  </h3>
-                  <p className="text-xs text-gray-500 tabular-nums">
-                    Automatic sales commissions ({myWallet?.commissionSharePercent ?? commissionSharePercent}% payout rate) · Minimum withdrawal: <strong>KSh 10</strong>
-                  </p>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={loadMyWallet}
+                    disabled={loadingWallet}
+                    className="p-2 min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer transition-colors"
+                    title="Refresh wallet balance"
+                    aria-label="Refresh wallet balance"
+                  >
+                    <RefreshCw className={`w-4 h-4 ${loadingWallet ? 'animate-spin text-[#0a9f35]' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setWalletModalOpen(false)}
+                    className="p-2 min-h-[40px] min-w-[40px] flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded-xl cursor-pointer transition-colors"
+                    aria-label="Close wallet"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
                 </div>
               </div>
-              <div className="flex items-center gap-2">
+
+              {/* 4 Core Wallet Balance Metrics (Always Visible on Open) */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
+                <div className="p-3.5 rounded-xl bg-emerald-50/80 border border-emerald-200">
+                  <div className="text-xs font-semibold text-emerald-800">Available to Withdraw</div>
+                  <div className="text-lg sm:text-xl font-black text-[#0a9f35] mt-1">
+                    {loadingWallet && !myWallet ? '...' : `KSh ${availableBalance.toLocaleString()}`}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-xs font-semibold text-slate-600">Total Credit</div>
+                  <div className="text-lg sm:text-xl font-black text-slate-900 mt-1">
+                    {loadingWallet && !myWallet ? '...' : `KSh ${totalCredited.toLocaleString()}`}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-amber-50/70 border border-amber-200">
+                  <div className="text-xs font-semibold text-amber-800">Pending Payout</div>
+                  <div className="text-lg sm:text-xl font-black text-amber-700 mt-1">
+                    {loadingWallet && !myWallet ? '...' : `KSh ${pendingPayout.toLocaleString()}`}
+                  </div>
+                </div>
+                <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="text-xs font-semibold text-slate-600">Total Withdrawn</div>
+                  <div className="text-lg sm:text-xl font-black text-slate-900 mt-1">
+                    {loadingWallet && !myWallet ? '...' : `KSh ${totalWithdrawn.toLocaleString()}`}
+                  </div>
+                </div>
+              </div>
+
+              {/* 3 Primary Wallet Action Buttons */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
                 <button
                   type="button"
-                  onClick={loadMyWallet}
-                  disabled={loadingWallet}
-                  className="p-2 rounded-xl border border-gray-200 text-gray-600 hover:bg-gray-50 cursor-pointer"
-                  title="Refresh wallet balance"
-                >
-                  <RefreshCw className={`w-4 h-4 ${loadingWallet ? 'animate-spin text-[#0a9f35]' : ''}`} />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setWalletModalOpen(false)}
-                  className="p-1.5 text-gray-400 hover:text-black hover:bg-gray-100 rounded-full cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-            </div>
-
-            {withdrawNotice && (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs font-bold text-amber-900">
-                {withdrawNotice}
-              </div>
-            )}
-
-            {/* Subscription Tier & Commission Rate Summary */}
-            {(() => {
-              const effectiveShare = Number(myWallet?.commissionSharePercent ?? commissionSharePercent);
-              const effectiveFee = Number(myWallet?.subscriptionFee ?? currentPlanFee);
-              const effectivePlanName = myWallet?.subscriptionPlanName || currentPlanName;
-              const isPaidTier = effectiveShare >= 100 || effectiveFee > 0;
-              const firstPaidPlan = subscriptionPlans.find((p) => Number(p.price) > 0);
-              return (
-                <div
-                  className={`p-3.5 rounded-2xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 tabular-nums ${
-                    isPaidTier
-                      ? 'bg-emerald-50 border-emerald-200 text-emerald-950'
-                      : 'bg-amber-50 border-amber-200 text-amber-950'
+                  onClick={() => {
+                    setWithdrawNotice(null);
+                    setWalletView((prev) => (prev === 'withdraw' ? 'overview' : 'withdraw'));
+                  }}
+                  className={`min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border transition-colors cursor-pointer whitespace-nowrap ${
+                    walletView === 'withdraw'
+                      ? 'bg-[#087e2a] text-white border-[#087e2a] ring-2 ring-emerald-500/30'
+                      : 'bg-[#0a9f35] hover:bg-[#087e2a] text-white border-[#0a9f35]'
                   }`}
                 >
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-black">
-                      {isPaidTier
-                        ? `${effectivePlanName} (KSh ${effectiveFee.toLocaleString()}) · 100% Full Commission`
-                        : `${effectivePlanName} (KSh 0) · 50% Half Commission`}
-                    </div>
-                    <p className="text-[11px] opacity-85">
-                      {isPaidTier
-                        ? 'Completed sales automatically credit 100% of each product’s Super Admin commission to this wallet.'
-                        : 'Free stores automatically earn 50% (half) of each product’s Super Admin commission per completed sale.'}
-                    </p>
-                  </div>
-                  {!isPaidTier && firstPaidPlan && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWalletModalOpen(false);
-                        openUpgradeOrRenewModal(firstPaidPlan.id);
-                      }}
-                      className="px-3.5 py-2 rounded-xl bg-gray-900 hover:bg-black text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      Upgrade to 100% Commission
-                    </button>
-                  )}
-                </div>
-              );
-            })()}
+                  <ArrowUpRight className="w-4 h-4 shrink-0" />
+                  <span>Withdraw</span>
+                </button>
 
-            {/* Wallet Summary Cards */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 tabular-nums">
-              <div className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200">
-                <div className="text-[11px] font-bold text-emerald-800">Available to Withdraw</div>
-                <div className="text-xl font-black text-[#0a9f35] mt-0.5">
-                  KSh {Number(myWallet?.availableBalance ?? myWallet?.balance ?? 0).toLocaleString()}
-                </div>
-              </div>
-              <div className="p-3.5 rounded-2xl bg-gray-50 border border-gray-200">
-                <div className="text-[11px] font-bold text-gray-500">Total Credited</div>
-                <div className="text-xl font-black text-gray-900 mt-0.5">
-                  KSh {Number(myWallet?.totalCredited ?? 0).toLocaleString()}
-                </div>
-              </div>
-              <div className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200">
-                <div className="text-[11px] font-bold text-amber-800">Pending Payout</div>
-                <div className="text-xl font-black text-amber-700 mt-0.5">
-                  KSh {Number(myWallet?.pendingWithdrawal ?? 0).toLocaleString()}
-                </div>
-              </div>
-              <div className="p-3.5 rounded-2xl bg-gray-50 border border-gray-200">
-                <div className="text-[11px] font-bold text-gray-500">Total Withdrawn</div>
-                <div className="text-xl font-black text-gray-900 mt-0.5">
-                  KSh {Number(myWallet?.totalWithdrawn ?? 0).toLocaleString()}
-                </div>
-              </div>
-            </div>
-
-            {/* M-Pesa Withdrawal Form */}
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setWithdrawNotice(null);
-                const amt = Number(withdrawAmount);
-                const available = Number(myWallet?.availableBalance ?? myWallet?.balance ?? 0);
-                if (!Number.isFinite(amt) || amt < 10) {
-                  setWithdrawNotice('Minimum withdrawal amount is KSh 10.');
-                  return;
-                }
-                if (amt > available) {
-                  setWithdrawNotice(`Amount exceeds available wallet balance (KSh ${available.toLocaleString()}).`);
-                  return;
-                }
-                if (!withdrawPhone.trim()) {
-                  setWithdrawNotice('Enter a valid Safaricom M-Pesa phone number to receive the payout.');
-                  return;
-                }
-                setSubmittingWithdraw(true);
-                try {
-                  const res = await apiRequestWalletWithdrawal({
-                    amount: amt,
-                    phone: withdrawPhone.trim(),
-                    note: withdrawNote.trim() || undefined,
-                  });
-                  onShowToast(res.message || `Withdrawal request for KSh ${amt.toLocaleString()} submitted!`);
-                  setWithdrawAmount('');
-                  setWithdrawNote('');
-                  await loadMyWallet();
-                } catch (err: any) {
-                  setWithdrawNotice(err?.message || 'Withdrawal request could not be submitted.');
-                } finally {
-                  setSubmittingWithdraw(false);
-                }
-              }}
-              className="p-4 rounded-2xl bg-gray-50 border border-gray-200 space-y-3"
-            >
-              <div className="flex items-center justify-between">
-                <h4 className="text-xs font-black uppercase tracking-wider text-gray-700 flex items-center gap-1.5">
-                  <ArrowUpRight className="w-4 h-4 text-[#0a9f35]" />
-                  <span>Withdraw Commission to M-Pesa</span>
-                </h4>
-                <span className="text-[11px] font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full">
-                  Min: KSh 10
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1">
-                    Amount to Withdraw (KSh)
-                  </label>
-                  <input
-                    type="number"
-                    min={10}
-                    step="any"
-                    required
-                    value={withdrawAmount}
-                    onChange={(e) => setWithdrawAmount(e.target.value)}
-                    placeholder="Minimum 10"
-                    className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-sm font-black"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-bold text-gray-700 mb-1">
-                    M-Pesa Receiving Phone Number
-                  </label>
-                  <input
-                    type="tel"
-                    required
-                    value={withdrawPhone}
-                    onChange={(e) => setWithdrawPhone(e.target.value)}
-                    placeholder="07... or 2547..."
-                    className="w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-sm font-mono font-bold"
-                  />
-                </div>
-              </div>
-
-              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
-                <input
-                  type="text"
-                  value={withdrawNote}
-                  onChange={(e) => setWithdrawNote(e.target.value)}
-                  placeholder="Optional note (e.g. Week payout)"
-                  className="flex-1 px-3 py-2 rounded-xl border border-gray-200 bg-white text-xs"
-                />
                 <button
-                  type="submit"
-                  disabled={submittingWithdraw || Number(myWallet?.availableBalance ?? myWallet?.balance ?? 0) < 10}
-                  className="px-5 py-2.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  type="button"
+                  onClick={() =>
+                    setWalletView((prev) => (prev === 'commissions' ? 'overview' : 'commissions'))
+                  }
+                  className={`min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border transition-colors cursor-pointer whitespace-nowrap ${
+                    walletView === 'commissions'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300'
+                  }`}
                 >
-                  {submittingWithdraw ? 'Submitting Request...' : 'Request Withdrawal'}
+                  <Percent className="w-4 h-4 shrink-0" />
+                  <span>Products Commission Rate</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() =>
+                    setWalletView((prev) => (prev === 'history' ? 'overview' : 'history'))
+                  }
+                  className={`min-h-[44px] px-4 py-2.5 rounded-xl text-xs sm:text-sm font-bold flex items-center justify-center gap-2 border transition-colors cursor-pointer whitespace-nowrap ${
+                    walletView === 'history'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white hover:bg-slate-50 text-slate-800 border-slate-300'
+                  }`}
+                >
+                  <History className="w-4 h-4 shrink-0" />
+                  <span>Wallet History</span>
                 </button>
               </div>
-            </form>
 
-            {/* Product Commission Schedule (Read-only, Set by Super Admin) */}
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h4 className="text-xs font-black uppercase tracking-wider text-gray-600">
-                  Product Commission Rates (Set by Super Admin)
-                </h4>
-                <span className="text-[11px] font-semibold text-gray-500 tabular-nums">
-                  Active rate: {Number(myWallet?.commissionSharePercent ?? commissionSharePercent)}%
-                </span>
-              </div>
-              {storeBundles.length === 0 ? (
-                <div className="p-4 rounded-2xl border border-dashed border-gray-200 text-center text-xs text-gray-500">
-                  No products listed in this store yet.
-                </div>
-              ) : (
-                <div className="border border-gray-200 rounded-2xl overflow-hidden">
-                  <table className="w-full text-left text-xs tabular-nums">
-                    <thead className="bg-gray-50 border-b border-gray-200 text-gray-500 font-bold">
-                      <tr>
-                        <th className="py-2 px-3">Product</th>
-                        <th className="py-2 px-3 text-right">Price</th>
-                        <th className="py-2 px-3 text-right">Admin Comm</th>
-                        <th className="py-2 px-3 text-right">Your Store Earns</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {storeBundles.map((b) => {
-                        const sharePct = Number(myWallet?.commissionSharePercent ?? commissionSharePercent);
-                        const baseComm = Number(b.commission ?? 0);
-                        const storeEarns = Math.round(((baseComm * sharePct) / 100) * 100) / 100;
-                        return (
-                          <tr key={b.id} className="bg-white">
-                            <td className="py-2 px-3 font-semibold text-gray-900 truncate max-w-[180px]">{b.name}</td>
-                            <td className="py-2 px-3 text-right text-gray-600">KSh {Number(b.price || 0).toLocaleString()}</td>
-                            <td className="py-2 px-3 text-right font-semibold text-gray-800">KSh {baseComm.toLocaleString()}</td>
-                            <td className={`py-2 px-3 text-right font-black ${sharePct >= 100 ? 'text-[#0a9f35]' : 'text-amber-700'}`}>
-                              KSh {storeEarns.toLocaleString()} ({sharePct}%)
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
+              {withdrawNotice && (
+                <div
+                  className={`p-3 rounded-xl border text-xs font-semibold ${
+                    withdrawNotice.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                      : 'bg-red-50 border-red-200 text-red-800'
+                  }`}
+                >
+                  {withdrawNotice.text}
                 </div>
               )}
-            </div>
 
-            {/* Wallet Ledger History */}
-            <div className="space-y-2">
-              <h4 className="text-xs font-black uppercase tracking-wider text-gray-600">
-                Wallet History (Sales Commissions &amp; Withdrawals)
-              </h4>
-              {walletTxs.length === 0 ? (
-                <div className="p-6 rounded-2xl border border-dashed border-gray-200 text-center text-xs text-gray-500">
-                  No commission credits or withdrawal requests yet. Completed product sales automatically credit your store’s commission here based on your subscription plan.
-                </div>
-              ) : (
-                <div className="divide-y divide-gray-100 border border-gray-200 rounded-2xl overflow-hidden tabular-nums">
-                  {walletTxs.map((tx) => (
-                    <div key={tx.id} className="p-3 bg-white flex items-center justify-between gap-3 text-xs">
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <div
-                          className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                            tx.type === 'commission_credit'
-                              ? 'bg-emerald-50 text-[#0a9f35]'
-                              : 'bg-sky-50 text-sky-600'
-                          }`}
-                        >
-                          {tx.type === 'commission_credit' ? (
-                            <ArrowDownCircle className="w-4 h-4" />
-                          ) : (
-                            <ArrowUpRight className="w-4 h-4" />
-                          )}
-                        </div>
-                        <div className="min-w-0">
-                          <div className="font-extrabold text-gray-900 truncate">
-                            {tx.type === 'commission_credit'
-                              ? tx.offerName
-                                ? `Sale Commission · ${tx.offerName}`
-                                : `Commission Credit${tx.weekLabel ? ` · ${tx.weekLabel}` : ''}`
-                              : `M-Pesa Withdrawal (${tx.phone || 'Phone'})`}
-                          </div>
-                          {tx.type === 'commission_credit' && tx.baseCommission != null && (
-                            <div className="text-[11px] text-gray-600">
-                              Product comm: KSh {Number(tx.baseCommission).toLocaleString()}
-                              {tx.commissionSharePercent != null && ` · Rate: ${tx.commissionSharePercent}%`}
-                              {tx.orderId && ` · Order #${String(tx.orderId).slice(-6)}`}
-                            </div>
-                          )}
-                          {tx.note && <div className="text-[11px] text-gray-500 truncate">{tx.note}</div>}
-                          {tx.mpesaReceipt && (
-                            <div className="text-[10px] font-mono text-emerald-700 font-bold">
-                              Receipt: {tx.mpesaReceipt}
-                            </div>
-                          )}
-                        </div>
+              {/* VIEW 0: CLEAN OVERVIEW WHEN WALLET FIRST OPENS */}
+              {walletView === 'overview' && (
+                <div className="pt-1 space-y-3">
+                  <div
+                    className={`p-4 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-3 tabular-nums ${
+                      isPaidTier
+                        ? 'bg-emerald-50/60 border-emerald-200 text-slate-800'
+                        : 'bg-amber-50/60 border-amber-200 text-slate-800'
+                    }`}
+                  >
+                    <div className="space-y-1">
+                      <div className="text-xs font-bold text-slate-900">
+                        {isPaidTier
+                          ? `${effectivePlanName} · 100% Full Commission Active`
+                          : `${effectivePlanName} (KSh 0) · 50% Commission Rate`}
                       </div>
-
-                      <div className="text-right shrink-0">
-                        <div
-                          className={`font-black ${
-                            tx.type === 'commission_credit' ? 'text-[#0a9f35]' : 'text-gray-900'
-                          }`}
-                        >
-                          {tx.type === 'commission_credit' ? '+' : '-'}KSh {Number(tx.amount || 0).toLocaleString()}
-                        </div>
-                        <span
-                          className={`inline-block text-[10px] font-black uppercase px-2 py-0.5 rounded-full mt-0.5 ${
-                            tx.status === 'paid' || tx.status === 'completed'
-                              ? 'bg-emerald-100 text-emerald-800'
-                              : tx.status === 'pending'
-                              ? 'bg-amber-100 text-amber-800'
-                              : 'bg-red-100 text-red-700'
-                          }`}
-                        >
-                          {tx.status}
-                        </span>
-                      </div>
+                      <p className="text-xs text-slate-600 leading-relaxed">
+                        {isPaidTier
+                          ? 'Every completed order in your store automatically credits 100% of the product commission into Available to Withdraw.'
+                          : 'Free stores earn 50% of each product’s Super Admin commission per completed sale. Upgrade to any paid plan to receive 100%.'}
+                      </p>
                     </div>
-                  ))}
+                    {!isPaidTier && firstPaidPlan && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWalletModalOpen(false);
+                          openUpgradeOrRenewModal(firstPaidPlan.id);
+                        }}
+                        className="min-h-[40px] px-4 py-2 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        Upgrade for 100%
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {/* VIEW 1: WITHDRAW FORM (MOBILE NUMBER + AMOUNT + WITHDRAW BUTTON) */}
+              {walletView === 'withdraw' && (
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    setWithdrawNotice(null);
+                    const amt = Number(withdrawAmount);
+                    if (!Number.isFinite(amt) || amt < 10) {
+                      setWithdrawNotice({
+                        type: 'error',
+                        text: 'Minimum withdrawal amount is KSh 10.',
+                      });
+                      return;
+                    }
+                    if (amt > availableBalance) {
+                      setWithdrawNotice({
+                        type: 'error',
+                        text: `Amount exceeds your available balance (KSh ${availableBalance.toLocaleString()}).`,
+                      });
+                      return;
+                    }
+                    if (!withdrawPhone.trim()) {
+                      setWithdrawNotice({
+                        type: 'error',
+                        text: 'Enter a valid M-Pesa mobile number to receive the payout.',
+                      });
+                      return;
+                    }
+                    setSubmittingWithdraw(true);
+                    try {
+                      const res = await apiRequestWalletWithdrawal({
+                        amount: amt,
+                        phone: withdrawPhone.trim(),
+                        note: withdrawNote.trim() || undefined,
+                      });
+                      const okMsg =
+                        res.message ||
+                        `Withdrawal of KSh ${amt.toLocaleString()} initiated to ${withdrawPhone.trim()}.`;
+                      onShowToast(okMsg);
+                      setWithdrawNotice({ type: 'success', text: okMsg });
+                      setWithdrawAmount('');
+                      setWithdrawNote('');
+                      await loadMyWallet();
+                    } catch (err: any) {
+                      setWithdrawNotice({
+                        type: 'error',
+                        text: err?.message || 'Withdrawal request could not be submitted.',
+                      });
+                    } finally {
+                      setSubmittingWithdraw(false);
+                    }
+                  }}
+                  className="p-4 sm:p-5 rounded-xl bg-slate-50 border border-slate-200 space-y-4"
+                >
+                  <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">Withdraw to M-Pesa</h4>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        Available: KSh {availableBalance.toLocaleString()} · Minimum KSh 10
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setWalletView('overview')}
+                      className="text-xs font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
+                    >
+                      Close
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                    <div>
+                      <label className="block text-xs font-bold text-slate-700 mb-1.5">
+                        Mobile Number
+                      </label>
+                      <input
+                        type="tel"
+                        required
+                        value={withdrawPhone}
+                        onChange={(e) => setWithdrawPhone(e.target.value)}
+                        placeholder="0712345678 or 254712345678"
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-mono font-semibold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-[#0a9f35]"
+                      />
+                    </div>
+
+                    <div>
+                      <div className="flex items-center justify-between mb-1.5">
+                        <label className="block text-xs font-bold text-slate-700">
+                          Amount to Withdraw (KSh)
+                        </label>
+                        {availableBalance >= 10 && (
+                          <button
+                            type="button"
+                            onClick={() => setWithdrawAmount(String(availableBalance))}
+                            className="text-[11px] font-bold text-[#0a9f35] hover:underline cursor-pointer tabular-nums"
+                          >
+                            Use Max (KSh {availableBalance.toLocaleString()})
+                          </button>
+                        )}
+                      </div>
+                      <input
+                        type="number"
+                        min={10}
+                        step="any"
+                        required
+                        value={withdrawAmount}
+                        onChange={(e) => setWithdrawAmount(e.target.value)}
+                        placeholder="Minimum 10"
+                        className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-sm font-bold tabular-nums text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-[#0a9f35]"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                      Note (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={withdrawNote}
+                      onChange={(e) => setWithdrawNote(e.target.value)}
+                      placeholder="e.g. Store payout"
+                      className="w-full min-h-[42px] px-3.5 py-2 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/30 focus:border-[#0a9f35]"
+                    />
+                  </div>
+
+                  {availableBalance < 10 && (
+                    <p className="text-xs text-amber-800 font-medium tabular-nums">
+                      You need at least KSh 10 in Available to Withdraw to initiate a payout.
+                    </p>
+                  )}
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setWalletView('overview')}
+                      className="min-h-[44px] px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={submittingWithdraw || availableBalance < 10}
+                      className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white text-sm font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {submittingWithdraw ? 'Initiating Withdrawal...' : 'Withdraw'}
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* VIEW 2: PRODUCTS COMMISSION RATE */}
+              {walletView === 'commissions' && (
+                <div className="space-y-3 pt-1">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-sm font-bold text-slate-900">Products Commission Rate</h4>
+                      <p className="text-xs text-slate-500 tabular-nums">
+                        Commission set by Super Admin · Your store receives {effectiveShare}% ({isPaidTier ? 'Paid Plan' : 'Free KSh 0 Plan'})
+                      </p>
+                    </div>
+                    <div className="relative w-full sm:w-56">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={walletCommissionSearch}
+                        onChange={(e) => setWalletCommissionSearch(e.target.value)}
+                        placeholder="Search products..."
+                        className="w-full min-h-[38px] pl-8 pr-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs text-slate-900 focus:outline-none focus:border-[#0a9f35]"
+                      />
+                    </div>
+                  </div>
+
+                  {storeBundles.length === 0 ? (
+                    <div className="p-6 rounded-xl border border-dashed border-slate-300 text-center space-y-2">
+                      <p className="text-xs text-slate-500">No products are listed in this store yet.</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWalletModalOpen(false);
+                          handleOpenAddProduct();
+                        }}
+                        className="px-4 py-2 rounded-xl bg-[#0a9f35] text-white text-xs font-bold cursor-pointer"
+                      >
+                        Add First Product
+                      </button>
+                    </div>
+                  ) : filteredProducts.length === 0 ? (
+                    <div className="p-5 rounded-xl border border-dashed border-slate-300 text-center text-xs text-slate-500">
+                      No products matched "{walletCommissionSearch}".
+                    </div>
+                  ) : (
+                    <div className="border border-slate-200 rounded-xl overflow-x-auto">
+                      <table className="w-full text-left text-xs tabular-nums">
+                        <thead className="bg-slate-50 border-b border-slate-200 text-slate-600 font-semibold">
+                          <tr>
+                            <th className="py-2.5 px-3">Product</th>
+                            <th className="py-2.5 px-3 text-right">Price</th>
+                            <th className="py-2.5 px-3 text-right">Product Commission</th>
+                            <th className="py-2.5 px-3 text-right">Your Store Earns</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {filteredProducts.map((b) => {
+                            const baseComm = Number(b.commission ?? 0);
+                            const storeEarns = Math.round(((baseComm * effectiveShare) / 100) * 100) / 100;
+                            return (
+                              <tr key={b.id} className="bg-white hover:bg-slate-50/70">
+                                <td className="py-2.5 px-3">
+                                  <div className="font-semibold text-slate-900 truncate max-w-[190px]">
+                                    {b.name}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500">
+                                    {b.networkName} · {b.validity}
+                                  </div>
+                                </td>
+                                <td className="py-2.5 px-3 text-right text-slate-700 font-medium">
+                                  KSh {Number(b.price || 0).toLocaleString()}
+                                </td>
+                                <td className="py-2.5 px-3 text-right font-semibold text-slate-800">
+                                  KSh {baseComm.toLocaleString()}
+                                </td>
+                                <td
+                                  className={`py-2.5 px-3 text-right font-bold ${
+                                    effectiveShare >= 100 ? 'text-[#0a9f35]' : 'text-amber-700'
+                                  }`}
+                                >
+                                  KSh {storeEarns.toLocaleString()} ({effectiveShare}%)
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* VIEW 3: WALLET HISTORY */}
+              {walletView === 'history' && (
+                <div className="space-y-3 pt-1">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <h4 className="text-sm font-bold text-slate-900">Wallet History</h4>
+                    <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl self-start sm:self-auto">
+                      {[
+                        { id: 'all' as const, label: 'All' },
+                        { id: 'commission_credit' as const, label: 'Credits' },
+                        { id: 'withdrawal_request' as const, label: 'Withdrawals' },
+                      ].map((tab) => (
+                        <button
+                          key={tab.id}
+                          type="button"
+                          onClick={() => setWalletHistoryFilter(tab.id)}
+                          className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                            walletHistoryFilter === tab.id
+                              ? 'bg-white text-slate-900 shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {tab.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {loadingWallet && walletTxs.length === 0 ? (
+                    <div className="space-y-2">
+                      {[1, 2, 3].map((idx) => (
+                        <div key={idx} className="h-14 rounded-xl bg-slate-100 animate-pulse" />
+                      ))}
+                    </div>
+                  ) : filteredTxs.length === 0 ? (
+                    <div className="p-6 rounded-xl border border-dashed border-slate-300 text-center space-y-2">
+                      <p className="text-xs text-slate-500">
+                        {walletTxs.length === 0
+                          ? 'No commission credits or withdrawal requests yet. Completed product sales automatically credit your wallet here.'
+                          : 'No transactions in this filter.'}
+                      </p>
+                      {walletTxs.length > 0 && walletHistoryFilter !== 'all' && (
+                        <button
+                          type="button"
+                          onClick={() => setWalletHistoryFilter('all')}
+                          className="text-xs font-bold text-[#0a9f35] hover:underline cursor-pointer"
+                        >
+                          Show all transactions
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden tabular-nums">
+                      {filteredTxs.map((tx) => {
+                        const createdDate = tx.createdAt?.seconds
+                          ? new Date(tx.createdAt.seconds * 1000).toLocaleString()
+                          : 'Recent';
+                        const isCredit = tx.type === 'commission_credit';
+                        const statusText =
+                          tx.status === 'paid'
+                            ? 'Paid'
+                            : tx.status === 'completed'
+                            ? 'Completed'
+                            : tx.status === 'pending'
+                            ? 'Pending'
+                            : 'Rejected';
+                        const statusColor =
+                          tx.status === 'paid' || tx.status === 'completed'
+                            ? 'text-emerald-700'
+                            : tx.status === 'pending'
+                            ? 'text-amber-700'
+                            : 'text-red-700';
+
+                        return (
+                          <div key={tx.id} className="p-3.5 bg-white flex items-center justify-between gap-3 text-xs">
+                            <div className="flex items-start gap-2.5 min-w-0">
+                              <div
+                                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                  isCredit
+                                    ? 'bg-emerald-50 text-[#0a9f35]'
+                                    : 'bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {isCredit ? (
+                                  <ArrowDownCircle className="w-4 h-4" />
+                                ) : (
+                                  <ArrowUpRight className="w-4 h-4" />
+                                )}
+                              </div>
+                              <div className="min-w-0 space-y-0.5">
+                                <div className="font-bold text-slate-900 truncate">
+                                  {isCredit
+                                    ? tx.offerName
+                                      ? `Sale Commission · ${tx.offerName}`
+                                      : `Commission Credit${tx.weekLabel ? ` · ${tx.weekLabel}` : ''}`
+                                    : `M-Pesa Withdrawal · ${tx.phone || 'Phone'}`}
+                                </div>
+                                <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-1.5">
+                                  <span>{createdDate}</span>
+                                  {isCredit && tx.baseCommission != null && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span>
+                                        Comm KSh {Number(tx.baseCommission).toLocaleString()} ({tx.commissionSharePercent ?? effectiveShare}%)
+                                      </span>
+                                    </>
+                                  )}
+                                  {tx.orderId && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono">Order #{String(tx.orderId).slice(-6)}</span>
+                                    </>
+                                  )}
+                                  {tx.mpesaReceipt && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="font-mono text-emerald-700 font-semibold">
+                                        {tx.mpesaReceipt}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                                {tx.note && (
+                                  <div className="text-[11px] text-slate-500 truncate">{tx.note}</div>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="text-right shrink-0">
+                              <div
+                                className={`font-extrabold text-sm ${
+                                  isCredit ? 'text-[#0a9f35]' : 'text-slate-900'
+                                }`}
+                              >
+                                {isCredit ? '+' : '-'}KSh {Number(tx.amount || 0).toLocaleString()}
+                              </div>
+                              <div className={`text-[11px] font-semibold mt-0.5 ${statusColor}`}>
+                                {statusText}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
                 </div>
               )}
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };
