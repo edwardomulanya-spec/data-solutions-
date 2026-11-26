@@ -2,7 +2,7 @@
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "{firebase-applet-config.json,node_modules/better-sqlite3/prebuilds/linux*}"
+      "includeFiles": "{firebase-applet-config.json,src/server/**,src/lib/**,node_modules/better-sqlite3/**,node_modules/sql.js/dist/sql-wasm-inline.js}"
     }
   },
   "rewrites": [

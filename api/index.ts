@@ -23,6 +23,7 @@ async function loadHandleApi(): Promise<HandleApiFn> {
       })
       .catch((err) => {
         pendingLoader = null;
+        console.error('[Vercel API Module Load Error]:', err);
         throw err;
       });
   }
@@ -33,6 +34,10 @@ export default async function handler(
   req: IncomingMessage & { query?: Record<string, string | string[]> },
   res: ServerResponse
 ) {
+  req.on('error', (streamErr) => {
+    console.error('[Vercel API Request Stream Error]:', streamErr);
+  });
+
   const rawUrl = req.url || '/api/v1/health';
   const [rawPathOnly, rawQuery = ''] = rawUrl.split('?');
   const rawPath = (rawPathOnly || '/').replace(/\/+$/, '') || '/';
@@ -73,16 +78,27 @@ export default async function handler(
     const handleApiV1Request = await loadHandleApi();
     return await handleApiV1Request(req, res, normalizedPath, cleanQueryString);
   } catch (err: any) {
-    console.error('[Vercel API Handler Error]:', err);
+    console.error('[Vercel API Handler Error]:', {
+      path: normalizedPath,
+      method: req.method,
+      region: process.env.VERCEL_REGION || null,
+      error: err?.stack || err?.message || String(err),
+    });
     if (!res.writableEnded) {
       if (!res.headersSent) {
-        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.writeHead(500, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        });
       }
       res.end(
         JSON.stringify({
+          ok: false,
           success: false,
           error: 'InternalServerError',
           message: err?.message || 'Unexpected serverless API error.',
+          path: normalizedPath,
+          region: process.env.VERCEL_REGION || null,
         })
       );
     }

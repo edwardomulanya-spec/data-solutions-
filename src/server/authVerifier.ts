@@ -121,6 +121,12 @@ function parseServiceAccountFromEnv(): Record<string, any> | null {
   return null;
 }
 
+export function hasFirebaseAdminServiceAccount(): boolean {
+  if (parseServiceAccountFromEnv()) return true;
+  const gacPath = readEnvAnyCase(['google_application_credentials']);
+  return Boolean(gacPath && fs.existsSync(gacPath));
+}
+
 async function getFirebaseAdminApp(): Promise<App> {
   if (cachedAdminApp) return cachedAdminApp;
   const cfg = loadFirebasePublicConfig();
@@ -701,6 +707,9 @@ export async function checkFirebaseUserByEmailIfConfigured(email: string): Promi
   uid?: string;
   tokensValidAfterMs?: number;
 } | null> {
+  if (!hasFirebaseAdminServiceAccount()) {
+    return null;
+  }
   try {
     const [app, { getAuth }] = await Promise.all([
       getFirebaseAdminApp(),
@@ -738,6 +747,19 @@ export async function syncFirebaseAuthUsersToSqlite(
 ): Promise<FirebaseUserSyncResult> {
   const force = Boolean(options.force);
   const maxUsers = Math.max(100, Math.min(5000, Number(options.maxUsers || 3000)));
+
+  if (!hasFirebaseAdminServiceAccount()) {
+    return {
+      ok: false,
+      configured: false,
+      imported: 0,
+      updated: 0,
+      skippedDeleted: 0,
+      totalFirebaseUsers: 0,
+      message:
+        'Firebase Admin service credentials are not configured on this server yet. Add firebase_service_account_json in environment variables for bulk import, or users are saved automatically to SQLite on sign-up and sign-in.',
+    };
+  }
 
   if (!force && Date.now() - lastFirebaseSyncAt < 60_000) {
     return {

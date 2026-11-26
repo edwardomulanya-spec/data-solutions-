@@ -28,6 +28,9 @@ import {
 import {
   DEFAULT_SQLITE_DATA_KEY,
   SQLITE_DATA_ENV_KEY,
+  ensureSqliteReady,
+  getActiveSqliteDriverName,
+  getLastSqliteInitError,
   getSqliteDataKey,
   getSqliteDb,
   getSqliteDbPath,
@@ -827,7 +830,7 @@ function sendJson(res: ServerResponse, statusCode: number, data: any, req?: Inco
 }
 
 function parseBody(req: IncomingMessage): Promise<any> {
-  const preParsed = (req as any).body;
+  const preParsed = (req as any).body ?? (req as any).rawBody;
   if (preParsed !== undefined && preParsed !== null) {
     if (Buffer.isBuffer(preParsed)) {
       const str = preParsed.toString('utf8').trim();
@@ -848,20 +851,39 @@ function parseBody(req: IncomingMessage): Promise<any> {
       }
     }
   }
+
+  // Avoid hanging indefinitely on Vercel/serverless if the request stream already ended
+  if (req.readableEnded || (req as any).complete) {
+    return Promise.resolve({});
+  }
+
   return new Promise((resolve) => {
+    let settled = false;
     let body = '';
-    req.on('data', (chunk) => {
-      body += chunk;
-    });
-    req.on('error', () => {
-      resolve({});
-    });
-    req.on('end', () => {
+    const finish = (raw: string) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeoutId);
       try {
-        resolve(body.trim() ? JSON.parse(body) : {});
+        resolve(raw.trim() ? JSON.parse(raw) : {});
       } catch {
         resolve({});
       }
+    };
+    const timeoutId = setTimeout(() => {
+      finish(body);
+    }, 5000);
+    req.on('data', (chunk) => {
+      body += typeof chunk === 'string' ? chunk : Buffer.from(chunk).toString('utf8');
+    });
+    req.on('error', () => {
+      finish('');
+    });
+    req.on('aborted', () => {
+      finish(body);
+    });
+    req.on('end', () => {
+      finish(body);
     });
   });
 }
@@ -2215,15 +2237,19 @@ export async function handleApiV1Request(
       ? req.headers['x-forwarded-host'].split(',')[0].trim()
       : undefined;
   const hostHeader = forwardedHost || (typeof req.headers.host === 'string' ? req.headers.host : undefined);
-  const firebaseToken = await resolveWorkingAuthToken(req);
 
   const send = (statusCode: number, data: any) => sendJson(res, statusCode, data, req);
 
   try {
+    const sqliteReady = await ensureSqliteReady();
+    const firebaseToken = await resolveWorkingAuthToken(req);
+
     // 1. Health check & System Status (verifies SQLite + Firebase Auth Only setup)
-    if (pathname === '/api/v1/health') {
+    if (pathname === '/api/v1/health' || pathname === '/api/health') {
       const safeCfg = getSafePublicConfig(hostHeader);
-      const dbConnected = isSqliteConnected();
+      const dbConnected = sqliteReady && isSqliteConnected();
+      const dbDriver = getActiveSqliteDriverName();
+      const sqliteError = dbConnected ? null : getLastSqliteInitError() || 'SQLite connection check failed.';
       const hostingRuntime = process.env.VERCEL
         ? 'vercel'
         : process.env.CF_PAGES
@@ -2235,17 +2261,25 @@ export async function handleApiV1Request(
         : process.env.FLY_APP_NAME
         ? 'fly'
         : 'node-server';
-      return send(200, {
-        status: 'operational',
+      if (!dbConnected) {
+        console.error('[API /health] Database connectivity failed:', sqliteError);
+      }
+      return send(dbConnected ? 200 : 503, {
+        ok: dbConnected,
+        success: dbConnected,
+        status: dbConnected ? 'operational' : 'degraded',
         system: 'Vidziko Bundles Solutions API',
         version: '2.0.0',
         architecture: 'express-sqlite-firebase-auth',
         hostingRuntime,
+        vercelRegion: process.env.VERCEL_REGION || null,
         databaseEngine: 'sqlite',
+        databaseDriver: dbDriver,
         databaseEnvKey: SQLITE_DATA_ENV_KEY,
         databaseKeyValue: getSqliteDataKey(),
         databaseFile: path.basename(getSqliteDbPath()),
         databaseConnected: dbConnected,
+        ...(sqliteError ? { error: 'DatabaseConnectionError', message: sqliteError } : {}),
         authenticationProvider: 'firebase-auth-only',
         localSessionSupported: true,
         strictSubscriptionsEnabled: true,
@@ -2259,6 +2293,10 @@ export async function handleApiV1Request(
         },
         authMethods: ['Bearer Firebase ID Token (Authorization)', 'SQLite Session Token (X-Session-Token / Bearer vzk1.*)'],
         endpoints: [
+          'GET /api/health',
+          'GET /api/v1/health',
+          'GET /api/stores',
+          'GET /api/v1/stores',
           'POST /api/v1/auth/login',
           'GET /api/v1/users/me',
           'POST /api/v1/users/me',
@@ -3807,21 +3845,66 @@ export async function handleApiV1Request(
       });
     }
 
+    // 1b. Direct Public Stores List Endpoint (GET /api/stores or /api/v1/stores)
+    if (pathname === '/api/v1/stores' && req.method === 'GET') {
+      try {
+        const storeDocs = await dbQueryCollection('stores', {}, firebaseToken);
+        const stores = storeDocs
+          .map((d) => ({ ...d.data, id: d.id }))
+          .sort((a: any, b: any) => {
+            const aSec = typeof a?.createdAt?.seconds === 'number' ? a.createdAt.seconds : 0;
+            const bSec = typeof b?.createdAt?.seconds === 'number' ? b.createdAt.seconds : 0;
+            if (bSec !== aSec) return bSec - aSec;
+            return String(a?.name || '').localeCompare(String(b?.name || ''));
+          });
+        return send(200, {
+          success: true,
+          count: stores.length,
+          stores,
+        });
+      } catch (err: any) {
+        const status = mapDbErrorStatus(err);
+        console.error('[GET /api/v1/stores Error]:', err);
+        return send(status >= 400 && status < 500 ? status : 500, {
+          success: false,
+          error: 'StoresLoadError',
+          message: err?.message || 'Failed to load stores from database.',
+        });
+      }
+    }
+
     // 1c. Strict Three-Tier Backend <-> SQLite Gateway Routes
     if (pathname === '/api/v1/db/query' && req.method === 'POST') {
-      const body = await parseBody(req);
-      const collectionName = String(body?.collection || '').trim();
-      const docs = await dbQueryCollection(
-        collectionName,
-        {
-          filters: Array.isArray(body?.filters) ? body.filters : undefined,
-          orderByField: typeof body?.orderByField === 'string' ? body.orderByField : undefined,
-          orderByDir: body?.orderByDir === 'desc' ? 'desc' : 'asc',
-          limitCount: typeof body?.limitCount === 'number' ? body.limitCount : undefined,
-        },
-        firebaseToken
-      );
-      return send(200, { success: true, docs });
+      try {
+        const body = await parseBody(req);
+        const collectionName = String(body?.collection || '').trim();
+        if (!collectionName) {
+          return send(400, {
+            success: false,
+            error: 'InvalidQueryRequest',
+            message: 'Collection name is required.',
+          });
+        }
+        const docs = await dbQueryCollection(
+          collectionName,
+          {
+            filters: Array.isArray(body?.filters) ? body.filters : undefined,
+            orderByField: typeof body?.orderByField === 'string' ? body.orderByField : undefined,
+            orderByDir: body?.orderByDir === 'desc' ? 'desc' : 'asc',
+            limitCount: typeof body?.limitCount === 'number' ? body.limitCount : undefined,
+          },
+          firebaseToken
+        );
+        return send(200, { success: true, docs });
+      } catch (err: any) {
+        const status = mapDbErrorStatus(err);
+        console.error('[POST /api/v1/db/query Error]:', err);
+        return send(status >= 400 && status < 500 ? status : 500, {
+          success: false,
+          error: status === 401 ? 'Unauthorized' : status === 403 ? 'Forbidden' : 'DatabaseQueryError',
+          message: err?.message || 'Failed to execute database query.',
+        });
+      }
     }
 
     if (pathname.startsWith('/api/v1/db/doc/')) {
@@ -4219,25 +4302,35 @@ export async function handleApiV1Request(
     }
 
     if (pathname === '/api/v1/admin/stores' && req.method === 'GET') {
-      const caller = await requireCaller(firebaseToken);
-      if (!caller.isAdmin && !caller.hasPermission('approve_users') && !caller.hasPermission('manage_orders')) {
-        return send(403, { success: false, message: 'Administrator privileges required.' });
-      }
-      const storeDocs = await dbQueryCollection('stores', {}, firebaseToken);
-      const stores = storeDocs
-        .map((d) => ({ ...d.data, id: d.id }))
-        .sort((a: any, b: any) => {
-          const aSec = typeof a?.createdAt?.seconds === 'number' ? a.createdAt.seconds : 0;
-          const bSec = typeof b?.createdAt?.seconds === 'number' ? b.createdAt.seconds : 0;
-          if (bSec !== aSec) return bSec - aSec;
-          return String(a?.name || '').localeCompare(String(b?.name || ''));
-        });
+      try {
+        const caller = await requireCaller(firebaseToken);
+        if (!caller.isAdmin && !caller.hasPermission('approve_users') && !caller.hasPermission('manage_orders')) {
+          return send(403, { success: false, error: 'Forbidden', message: 'Administrator privileges required.' });
+        }
+        const storeDocs = await dbQueryCollection('stores', {}, firebaseToken);
+        const stores = storeDocs
+          .map((d) => ({ ...d.data, id: d.id }))
+          .sort((a: any, b: any) => {
+            const aSec = typeof a?.createdAt?.seconds === 'number' ? a.createdAt.seconds : 0;
+            const bSec = typeof b?.createdAt?.seconds === 'number' ? b.createdAt.seconds : 0;
+            if (bSec !== aSec) return bSec - aSec;
+            return String(a?.name || '').localeCompare(String(b?.name || ''));
+          });
 
-      return send(200, {
-        success: true,
-        count: stores.length,
-        stores,
-      });
+        return send(200, {
+          success: true,
+          count: stores.length,
+          stores,
+        });
+      } catch (err: any) {
+        const status = mapDbErrorStatus(err);
+        console.error('[GET /api/v1/admin/stores Error]:', err);
+        return send(status >= 400 && status < 500 ? status : 500, {
+          success: false,
+          error: status === 401 ? 'Unauthorized' : status === 403 ? 'Forbidden' : 'AdminStoresLoadError',
+          message: err?.message || 'Failed to load available stores from database.',
+        });
+      }
     }
 
     if (pathname === '/api/v1/stores/verify' && req.method === 'POST') {

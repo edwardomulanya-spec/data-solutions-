@@ -11,7 +11,10 @@ export const DEFAULT_SQLITE_DATA_KEY = 'dat_sqlite3';
 
 let dbInstance: Database.Database | null = null;
 let schemaInitialized = false;
-let activeSqliteDriver: 'better-sqlite3' | 'node:sqlite' | 'uninitialized' = 'uninitialized';
+let activeSqliteDriver: 'better-sqlite3' | 'node:sqlite' | 'sql.js' | 'uninitialized' = 'uninitialized';
+let cachedSqlJsFactory: any = null;
+let pendingSqlJsLoad: Promise<any> | null = null;
+let lastSqliteInitError: string | null = null;
 
 function getSafeRequire(): NodeRequire {
   try {
@@ -192,6 +195,161 @@ function openNodeSqliteCompat(dbPath: string, options?: { readonly?: boolean }):
   return compat as Database.Database;
 }
 
+function openSqlJsCompat(dbPath: string, options?: { readonly?: boolean }): Database.Database {
+  if (!cachedSqlJsFactory) {
+    throw new Error('sql.js runtime not yet initialized. Call ensureSqliteReady() first.');
+  }
+  const existingBytes = fs.existsSync(dbPath) ? new Uint8Array(fs.readFileSync(dbPath)) : undefined;
+  const rawDb = existingBytes ? new cachedSqlJsFactory.Database(existingBytes) : new cachedSqlJsFactory.Database();
+  let txDepth = 0;
+
+  const persistIfWritable = () => {
+    if (options?.readonly || txDepth > 0) return;
+    try {
+      const dir = path.dirname(dbPath);
+      if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+      const data = rawDb.export();
+      fs.writeFileSync(dbPath, Buffer.from(data));
+    } catch (persistErr) {
+      console.error('[SQLite sql.js] Failed to flush database file:', persistErr);
+    }
+  };
+
+  const isWriteSql = (sql: string) =>
+    /^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|VACUUM|REINDEX)/i.test(sql);
+
+  const compat: any = {
+    open: true,
+    readonly: Boolean(options?.readonly),
+    name: dbPath,
+    inTransaction: false,
+    prepare(sql: string) {
+      return {
+        run(...args: any[]) {
+          const bound = normalizeSqliteBindArgs(args);
+          const stmt = rawDb.prepare(sql);
+          try {
+            if (bound.length > 0) stmt.bind(bound);
+            while (stmt.step()) {
+              // drain any returning rows
+            }
+          } finally {
+            stmt.free();
+          }
+          const changes = Number(rawDb.getRowsModified?.() ?? 0);
+          let lastInsertRowid: number | bigint = 0;
+          try {
+            const idRes = rawDb.exec('SELECT last_insert_rowid() AS id');
+            const val = idRes?.[0]?.values?.[0]?.[0];
+            if (typeof val === 'number') lastInsertRowid = val;
+          } catch {
+            // Ignore rowid probe
+          }
+          if (txDepth === 0) persistIfWritable();
+          return { changes, lastInsertRowid };
+        },
+        get(...args: any[]) {
+          const bound = normalizeSqliteBindArgs(args);
+          const stmt = rawDb.prepare(sql);
+          try {
+            if (bound.length > 0) stmt.bind(bound);
+            if (!stmt.step()) return undefined;
+            return { ...stmt.getAsObject() };
+          } finally {
+            stmt.free();
+          }
+        },
+        all(...args: any[]) {
+          const bound = normalizeSqliteBindArgs(args);
+          const stmt = rawDb.prepare(sql);
+          const rows: any[] = [];
+          try {
+            if (bound.length > 0) stmt.bind(bound);
+            while (stmt.step()) {
+              rows.push({ ...stmt.getAsObject() });
+            }
+          } finally {
+            stmt.free();
+          }
+          return rows;
+        },
+      };
+    },
+    exec(sql: string) {
+      rawDb.exec(sql);
+      if (txDepth === 0 && isWriteSql(sql)) {
+        persistIfWritable();
+      }
+      return compat;
+    },
+    pragma(pragmaSql: string, pragmaOpts?: { simple?: boolean }) {
+      const clean = String(pragmaSql || '').trim();
+      if (!clean) return undefined;
+      if (clean.includes('=')) {
+        try {
+          rawDb.exec(`PRAGMA ${clean}`);
+        } catch {
+          // Ignore unsupported pragmas in WASM SQLite
+        }
+        return undefined;
+      }
+      const rows = compat.prepare(`PRAGMA ${clean}`).all();
+      if (pragmaOpts?.simple) {
+        const first = rows[0];
+        if (first && typeof first === 'object') {
+          return Object.values(first)[0];
+        }
+        return first;
+      }
+      return rows;
+    },
+    transaction<T extends (...args: any[]) => any>(fn: T) {
+      const runTx = (...args: Parameters<T>): ReturnType<T> => {
+        const isRoot = txDepth === 0;
+        const spName = `vzk_sp_${txDepth}`;
+        txDepth += 1;
+        compat.inTransaction = true;
+        rawDb.exec(isRoot ? 'BEGIN IMMEDIATE' : `SAVEPOINT ${spName}`);
+        try {
+          const result = fn(...args);
+          rawDb.exec(isRoot ? 'COMMIT' : `RELEASE SAVEPOINT ${spName}`);
+          return result;
+        } catch (err) {
+          try {
+            if (isRoot) {
+              rawDb.exec('ROLLBACK');
+            } else {
+              rawDb.exec(`ROLLBACK TO SAVEPOINT ${spName}; RELEASE SAVEPOINT ${spName};`);
+            }
+          } catch {
+            // Ignore rollback error
+          }
+          throw err;
+        } finally {
+          txDepth = Math.max(0, txDepth - 1);
+          compat.inTransaction = txDepth > 0;
+          if (isRoot) persistIfWritable();
+        }
+      };
+      const wrapped = runTx as any;
+      wrapped.default = runTx;
+      wrapped.deferred = runTx;
+      wrapped.immediate = runTx;
+      wrapped.exclusive = runTx;
+      return wrapped;
+    },
+    close() {
+      persistIfWritable();
+      compat.open = false;
+      rawDb.close();
+      return compat;
+    },
+  };
+
+  activeSqliteDriver = 'sql.js';
+  return compat as Database.Database;
+}
+
 function openSqliteDatabase(dbPath: string, options?: { readonly?: boolean }): Database.Database {
   let betterErr: unknown = null;
   try {
@@ -200,12 +358,14 @@ function openSqliteDatabase(dbPath: string, options?: { readonly?: boolean }): D
     try {
       const instance = new BetterSqlite(dbPath, options as any);
       activeSqliteDriver = 'better-sqlite3';
+      lastSqliteInitError = null;
       return instance;
     } catch (firstOpenErr) {
       const nativeBinding = findPrebuiltBetterSqliteBinding();
       if (nativeBinding) {
         const instance = new BetterSqlite(dbPath, { ...(options || {}), nativeBinding } as any);
         activeSqliteDriver = 'better-sqlite3';
+        lastSqliteInitError = null;
         return instance;
       }
       throw firstOpenErr;
@@ -214,16 +374,88 @@ function openSqliteDatabase(dbPath: string, options?: { readonly?: boolean }): D
     betterErr = err;
   }
 
+  let nodeSqliteErr: unknown = null;
   try {
-    return openNodeSqliteCompat(dbPath, options);
-  } catch (nodeSqliteErr: any) {
-    const bMsg = betterErr instanceof Error ? betterErr.message : String(betterErr || '');
-    const nMsg = nodeSqliteErr instanceof Error ? nodeSqliteErr.message : String(nodeSqliteErr || '');
-    throw new Error(`Unable to initialize SQLite driver (better-sqlite3: ${bMsg}; node:sqlite: ${nMsg}).`);
+    const instance = openNodeSqliteCompat(dbPath, options);
+    lastSqliteInitError = null;
+    return instance;
+  } catch (err) {
+    nodeSqliteErr = err;
+  }
+
+  if (cachedSqlJsFactory) {
+    try {
+      const instance = openSqlJsCompat(dbPath, options);
+      lastSqliteInitError = null;
+      return instance;
+    } catch (sqlJsErr: any) {
+      const bMsg = betterErr instanceof Error ? betterErr.message : String(betterErr || '');
+      const nMsg = nodeSqliteErr instanceof Error ? nodeSqliteErr.message : String(nodeSqliteErr || '');
+      const sMsg = sqlJsErr instanceof Error ? sqlJsErr.message : String(sqlJsErr || '');
+      const fullErr = `Unable to initialize SQLite driver (better-sqlite3: ${bMsg}; node:sqlite: ${nMsg}; sql.js: ${sMsg}).`;
+      lastSqliteInitError = fullErr;
+      throw new Error(fullErr);
+    }
+  }
+
+  const bMsg = betterErr instanceof Error ? betterErr.message : String(betterErr || '');
+  const nMsg = nodeSqliteErr instanceof Error ? nodeSqliteErr.message : String(nodeSqliteErr || '');
+  const fullErr = `Unable to initialize SQLite driver (better-sqlite3: ${bMsg}; node:sqlite: ${nMsg}).`;
+  lastSqliteInitError = fullErr;
+  throw new Error(fullErr);
+}
+
+export async function ensureSqliteReady(): Promise<boolean> {
+  if (dbInstance && schemaInitialized) {
+    return true;
+  }
+  try {
+    getSqliteDb();
+    return true;
+  } catch (syncErr) {
+    if (!cachedSqlJsFactory) {
+      if (!pendingSqlJsLoad) {
+        pendingSqlJsLoad = import('sql.js/dist/sql-wasm-inline.js')
+          .then(async (mod: any) => {
+            const init = mod?.default || mod;
+            if (typeof init !== 'function') {
+              throw new Error('sql-wasm-inline.js loaded without initializer function.');
+            }
+            cachedSqlJsFactory = await init();
+            return cachedSqlJsFactory;
+          })
+          .catch((err) => {
+            pendingSqlJsLoad = null;
+            throw err;
+          });
+      }
+      try {
+        await pendingSqlJsLoad;
+      } catch (wasmErr: any) {
+        const sMsg = syncErr instanceof Error ? syncErr.message : String(syncErr || '');
+        const wMsg = wasmErr instanceof Error ? wasmErr.message : String(wasmErr || '');
+        lastSqliteInitError = `${sMsg}; sql-wasm-inline fallback failed: ${wMsg}`;
+        console.error('[SQLite Init Error]:', lastSqliteInitError);
+        return false;
+      }
+    }
+
+    try {
+      getSqliteDb();
+      return true;
+    } catch (finalErr: any) {
+      lastSqliteInitError = finalErr instanceof Error ? finalErr.message : String(finalErr || '');
+      console.error('[SQLite Init Error]:', lastSqliteInitError);
+      return false;
+    }
   }
 }
 
-export function getActiveSqliteDriverName(): 'better-sqlite3' | 'node:sqlite' | 'uninitialized' {
+export function getLastSqliteInitError(): string | null {
+  return lastSqliteInitError;
+}
+
+export function getActiveSqliteDriverName(): 'better-sqlite3' | 'node:sqlite' | 'sql.js' | 'uninitialized' {
   return activeSqliteDriver;
 }
 
@@ -367,8 +599,12 @@ export function isSqliteConnected(): boolean {
   try {
     const db = getSqliteDb();
     const row = db.prepare('SELECT 1 AS ok').get() as { ok?: number } | undefined;
-    return row?.ok === 1;
-  } catch {
+    const ok = row?.ok === 1;
+    if (ok) lastSqliteInitError = null;
+    return ok;
+  } catch (err: any) {
+    lastSqliteInitError = err instanceof Error ? err.message : String(err || 'SQLite connection check failed.');
+    console.error('[SQLite Connection Check Error]:', lastSqliteInitError);
     return false;
   }
 }
