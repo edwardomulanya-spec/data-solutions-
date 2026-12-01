@@ -22,6 +22,10 @@ import {
   getStoreLicenseData,
 } from '../lib/pdfGenerator';
 import { maskPhoneNumber } from '../lib/maskUtils';
+import {
+  sanitizeSafeCatalogOrImageUrl,
+  sanitizeSafeExternalUrl,
+} from '../lib/securityUtils';
 
 interface FooterProps {
   onOpenLicenseCard?: (target: string) => void;
@@ -118,15 +122,14 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLicenseCard }) => {
   };
 
   const cleanWaNumber = currentStore ? formatWhatsAppNumber(currentStore.whatsappNumber) : '';
-  const waGroupLink = currentStore?.whatsappGroupLink
-    ? (currentStore.whatsappGroupLink.startsWith('http')
-        ? currentStore.whatsappGroupLink
-        : `https://${currentStore.whatsappGroupLink}`)
-    : '';
+  const waGroupLink = sanitizeSafeExternalUrl(currentStore?.whatsappGroupLink);
+  const safeStoreCatalogUrl = sanitizeSafeCatalogOrImageUrl(currentStore?.catalogUrl);
+  const safeMainLogoUrl = sanitizeSafeCatalogOrImageUrl(siteSettings.storeLogoUrl);
+  const safeMainChannelLink = sanitizeSafeExternalUrl(siteSettings.whatsappChannelLink);
 
   const hasStoreCustomButtons = Boolean(
     currentStore &&
-    (currentStore.catalogUrl || currentStore.whatsappNumber || currentStore.whatsappGroupLink)
+    (safeStoreCatalogUrl || cleanWaNumber || waGroupLink)
   );
 
   const displayedQrUrl = qrTab === 'license' ? licenseQrDataUrl : qrDataUrl;
@@ -154,9 +157,9 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLicenseCard }) => {
 
             <div className="flex flex-wrap items-center gap-2.5">
               {/* 1. Catalog Download Button */}
-              {currentStore.catalogUrl && (
+              {safeStoreCatalogUrl && (
                 <a
-                  href={currentStore.catalogUrl}
+                  href={safeStoreCatalogUrl}
                   download={currentStore.catalogFileName || `${currentStore.name.replace(/[^a-zA-Z0-9]/g, '_')}_catalog`}
                   target="_blank"
                   rel="noopener noreferrer"
@@ -201,12 +204,12 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLicenseCard }) => {
         )}
 
         {/* Main Store Logo/Badge & WhatsApp Channel / Group Bar */}
-        {!currentStore && (siteSettings.whatsappChannelLink || siteSettings.supportWhatsApp || siteSettings.storeLogoUrl) && (
+        {!currentStore && (safeMainChannelLink || siteSettings.supportWhatsApp || safeMainLogoUrl) && (
           <div className="mb-6 pb-6 border-b border-gray-200 flex flex-col md:flex-row md:items-center justify-between gap-4 bg-emerald-50/50 p-4 sm:p-5 rounded-2xl border border-emerald-200 shadow-xs">
             <div className="flex items-center gap-3">
-              {siteSettings.storeLogoUrl ? (
+              {safeMainLogoUrl ? (
                 <img
-                  src={siteSettings.storeLogoUrl}
+                  src={safeMainLogoUrl}
                   alt={activeStoreName}
                   className="w-11 h-11 rounded-xl object-cover border border-emerald-200 bg-white shrink-0 shadow-2xs"
                 />
@@ -244,13 +247,9 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLicenseCard }) => {
                 </a>
               )}
 
-              {siteSettings.whatsappChannelLink && (
+              {safeMainChannelLink && (
                 <a
-                  href={
-                    siteSettings.whatsappChannelLink.trim().startsWith('http')
-                      ? siteSettings.whatsappChannelLink.trim()
-                      : `https://${siteSettings.whatsappChannelLink.trim()}`
-                  }
+                  href={safeMainChannelLink}
                   target="_blank"
                   rel="noopener noreferrer"
                   className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#075e54] hover:bg-[#128C7E] text-white text-xs font-black shadow-sm transition-all cursor-pointer"

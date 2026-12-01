@@ -3,6 +3,7 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { handleApiV1Request } from './src/server/mpesaCore.js';
+import { buildSecurityHeaders } from './src/server/inputSanitizer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,7 +13,17 @@ async function startServer() {
   const port = Number(process.env.port || process.env.PORT) || 3000;
   const host = (process.env.host || process.env.HOST || '0.0.0.0').trim();
 
+  app.disable('x-powered-by');
   app.set('trust proxy', 1);
+
+  app.use((req, res, next) => {
+    const isApi = (req.originalUrl || req.url || '').startsWith('/api');
+    const secHeaders = buildSecurityHeaders({ isApi, req });
+    for (const [headerName, headerVal] of Object.entries(secHeaders)) {
+      res.setHeader(headerName, headerVal);
+    }
+    next();
+  });
 
   app.use('/api', async (req, res) => {
     const rawUrl = req.originalUrl || req.url || '/api/v1/health';

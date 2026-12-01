@@ -24,6 +24,10 @@ import {
 } from 'lucide-react';
 import { BundleReviewsModal } from './BundleReviewsModal';
 import { getStoreTheme } from '../lib/storeThemes';
+import {
+  sanitizeSafeCatalogOrImageUrl,
+  sanitizeSafeExternalUrl,
+} from '../lib/securityUtils';
 
 interface BundleMarketplaceProps {
   onSelectBundle: (bundle: Bundle, mode?: 'self' | 'other') => void;
@@ -181,18 +185,15 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
     );
   }
 
-  const normalizedMainWaChannel = siteSettings?.whatsappChannelLink?.trim()
-    ? (siteSettings.whatsappChannelLink.trim().startsWith('http')
-        ? siteSettings.whatsappChannelLink.trim()
-        : `https://${siteSettings.whatsappChannelLink.trim()}`)
-    : '';
+  const normalizedMainWaChannel = sanitizeSafeExternalUrl(siteSettings?.whatsappChannelLink);
+  const safeStoreLogoUrl = sanitizeSafeCatalogOrImageUrl(siteSettings?.storeLogoUrl);
   const cleanMainWaNumber = (siteSettings?.supportWhatsApp || '')
     .replace(/[^0-9]/g, '')
     .replace(/^0([71])/, '254$1');
   const showMainIdentityBar =
     !currentStore &&
     Boolean(
-      siteSettings?.storeLogoUrl ||
+      safeStoreLogoUrl ||
       normalizedMainWaChannel ||
       cleanMainWaNumber ||
       (siteSettings?.showAnnouncement && siteSettings?.announcement)
@@ -204,9 +205,9 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
       {showMainIdentityBar && (
         <div className="mb-4 bg-gradient-to-r from-emerald-50/90 via-white to-teal-50/80 rounded-2xl border border-emerald-200/80 p-3.5 sm:p-4 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            {siteSettings.storeLogoUrl ? (
+            {safeStoreLogoUrl ? (
               <img
-                src={siteSettings.storeLogoUrl}
+                src={safeStoreLogoUrl}
                 alt={siteSettings.title || 'Main Store Logo'}
                 className="w-12 h-12 rounded-xl object-cover border border-emerald-200 bg-white shadow-xs shrink-0"
               />

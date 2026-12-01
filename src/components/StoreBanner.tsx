@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useData } from '../context/DataContext';
 import { useAuth } from '../context/AuthContext';
+import { sanitizeSafeCatalogOrImageUrl } from '../lib/securityUtils';
 import {
   Store as StoreIcon,
   Phone,
@@ -1193,10 +1194,12 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                     <span>{currentStore.contactEmail}</span>
                   </a>
                 )}
-                {currentStore.catalogUrl && (
+                {sanitizeSafeCatalogOrImageUrl(currentStore.catalogUrl) && (
                   <a
-                    href={currentStore.catalogUrl}
+                    href={sanitizeSafeCatalogOrImageUrl(currentStore.catalogUrl)}
                     download={currentStore.catalogFileName || `${currentStore.name.replace(/[^a-zA-Z0-9]/g, '_')}_catalog`}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 hover:text-white bg-emerald-900/40 border border-emerald-500/30 px-2 py-0.5 rounded-md transition-colors"
                     title="Download Store Catalog"
                   >
@@ -2575,13 +2578,17 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                         </span>
                       </div>
                       <div className="flex items-center gap-1.5 flex-shrink-0">
-                        <a
-                          href={editCatalogUrl}
-                          download={editCatalogFileName || `${editStoreName || 'store'}-catalog`}
-                          className="px-2 py-1 rounded bg-[#0a9f35] text-white font-bold text-[11px] hover:bg-[#087e2a] transition-colors"
-                        >
-                          Preview
-                        </a>
+                        {sanitizeSafeCatalogOrImageUrl(editCatalogUrl) && (
+                          <a
+                            href={sanitizeSafeCatalogOrImageUrl(editCatalogUrl)}
+                            download={editCatalogFileName || `${editStoreName || 'store'}-catalog`}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-2 py-1 rounded bg-[#0a9f35] text-white font-bold text-[11px] hover:bg-[#087e2a] transition-colors"
+                          >
+                            Preview
+                          </a>
+                        )}
                         <button
                           type="button"
                           onClick={handleRemoveCatalog}

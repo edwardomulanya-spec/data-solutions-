@@ -49,6 +49,11 @@ import {
   updateUserCredentialEmailInSqlite,
 } from './authVerifier.js';
 import { validateHarshPassword } from '../lib/passwordPolicy.js';
+import {
+  buildSecurityHeaders,
+  sanitizeUrlForStorage,
+  validateSafePlainText,
+} from './inputSanitizer.js';
 
 export type PaymentMode = 'till' | 'paybill';
 
@@ -815,10 +820,8 @@ function sendJson(res: ServerResponse, statusCode: number, data: any, req?: Inco
       'Content-Type': 'application/json',
       'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Session-Token, X-API-Key',
-      'X-Content-Type-Options': 'nosniff',
-      'X-Frame-Options': 'DENY',
-      'Referrer-Policy': 'strict-origin-when-cross-origin',
       'Cache-Control': 'no-store',
+      ...buildSecurityHeaders({ isApi: true, req }),
     };
     if (allowedOrigin) {
       headers['Access-Control-Allow-Origin'] = allowedOrigin;
@@ -2213,8 +2216,7 @@ export async function handleApiV1Request(
     const headers: Record<string, string> = {
       'Access-Control-Allow-Methods': 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-API-Key, X-Session-Token',
-      'X-Content-Type-Options': 'nosniff',
-      'X-Frame-Options': 'DENY',
+      ...buildSecurityHeaders({ isApi: true, req }),
     };
     if (allowedOrigin) {
       headers['Access-Control-Allow-Origin'] = allowedOrigin;
@@ -2670,15 +2672,21 @@ export async function handleApiV1Request(
       if (!existingSnap.exists || !existingSnap.data) {
         const isSuper = caller.isSuperAdmin;
         const isStoreOwner = Boolean(matchedStore) || body?.accountIntent === 'store_owner';
+        const safeDisplayName = body?.displayName
+          ? validateSafePlainText(body.displayName, 'Display name', { maxLength: 128 })
+          : '';
+        const safePhone = body?.phone
+          ? validateSafePlainText(body.phone, 'Phone number', { maxLength: 30 })
+          : '';
         const newProfile: Record<string, any> = {
           uid: caller.uid!,
           internalId: generateInternalUserId(caller.uid!),
           email: cleanEmail || `${caller.uid}@user.local`,
           authEmail: cleanEmail || `${caller.uid}@user.local`,
           displayName: String(
-            body?.displayName || caller.name || cleanEmail.split('@')[0] || (isSuper ? 'Vidziko Super Admin' : 'Customer')
+            safeDisplayName || caller.name || cleanEmail.split('@')[0] || (isSuper ? 'Vidziko Super Admin' : 'Customer')
           ).trim().slice(0, 128),
-          phone: body?.phone ? String(body.phone).trim().slice(0, 30) : (matchedStore?.data?.contactPhone || null),
+          phone: safePhone || matchedStore?.data?.contactPhone || null,
           photoURL: caller.picture || null,
           authProvider: caller.signInProvider || 'password',
           status: isSuper || isStoreOwner || caller.signInProvider === 'google.com' ? 'approved' : (body?.statusOverride || 'approved'),
@@ -2786,13 +2794,20 @@ export async function handleApiV1Request(
         updatedAt: { __serverTimestamp: true },
       };
       if (typeof body?.displayName === 'string' && body.displayName.trim()) {
-        allowedUpdates.displayName = body.displayName.trim().slice(0, 128);
+        allowedUpdates.displayName = validateSafePlainText(body.displayName, 'Display name', {
+          required: true,
+          maxLength: 128,
+        });
       }
       if (body?.phone !== undefined) {
-        allowedUpdates.phone = body.phone ? String(body.phone).trim().slice(0, 30) : null;
+        allowedUpdates.phone = body.phone
+          ? validateSafePlainText(body.phone, 'Phone number', { maxLength: 30 })
+          : null;
       }
       if (body?.photoURL !== undefined) {
-        allowedUpdates.photoURL = body.photoURL ? String(body.photoURL).trim().slice(0, 512) : null;
+        allowedUpdates.photoURL = body.photoURL
+          ? sanitizeUrlForStorage('photoURL', body.photoURL)
+          : null;
       }
       await dbSetDoc('users', caller.uid!, allowedUpdates, true, null, { system: true });
       const refreshed = await dbGetDoc('users', caller.uid!, null, { system: true });
@@ -3919,17 +3934,35 @@ export async function handleApiV1Request(
       }
       if (req.method === 'POST' && !docId) {
         const body = await parseBody(req);
-        const created = await dbAddDoc(collectionName, body?.data || {}, firebaseToken);
+        const docPayload =
+          body && typeof body.data === 'object' && body.data !== null
+            ? body.data
+            : body && typeof body === 'object'
+            ? body
+            : {};
+        const created = await dbAddDoc(collectionName, docPayload, firebaseToken);
         return send(201, { success: true, ...created });
       }
       if (req.method === 'PUT' && docId) {
         const body = await parseBody(req);
-        const saved = await dbSetDoc(collectionName, docId, body?.data || {}, Boolean(body?.merge), firebaseToken);
+        const docPayload =
+          body && typeof body.data === 'object' && body.data !== null
+            ? body.data
+            : body && typeof body === 'object'
+            ? body
+            : {};
+        const saved = await dbSetDoc(collectionName, docId, docPayload, Boolean(body?.merge), firebaseToken);
         return send(200, { success: true, ...saved });
       }
       if (req.method === 'PATCH' && docId) {
         const body = await parseBody(req);
-        const updated = await dbUpdateDoc(collectionName, docId, body?.data || {}, firebaseToken);
+        const docPayload =
+          body && typeof body.data === 'object' && body.data !== null
+            ? body.data
+            : body && typeof body === 'object'
+            ? body
+            : {};
+        const updated = await dbUpdateDoc(collectionName, docId, docPayload, firebaseToken);
         return send(200, { success: true, ...updated });
       }
       if (req.method === 'DELETE' && docId) {
@@ -4615,6 +4648,29 @@ export async function handleApiV1Request(
         });
       }
 
+      const safeRecipientPhone = validateSafePlainText(recipientPhone, 'Recipient phone', {
+        required: true,
+        maxLength: 25,
+      });
+      const safePayerPhone = payerPhone
+        ? validateSafePlainText(payerPhone, 'Payer phone', { maxLength: 25 })
+        : '';
+      const safeBundleName = bundleName
+        ? validateSafePlainText(bundleName, 'Bundle name', { maxLength: 100 })
+        : '';
+      const safeNetwork = network
+        ? validateSafePlainText(network, 'Network', { maxLength: 50 })
+        : '';
+      const safeCategory = category
+        ? validateSafePlainText(category, 'Category', { maxLength: 50 })
+        : 'data';
+      const safeAccountReference = accountReference
+        ? validateSafePlainText(accountReference, 'Account reference', { maxLength: 64 })
+        : undefined;
+      const safeStoreNameInput = storeName
+        ? validateSafePlainText(storeName, 'Store name', { maxLength: 120 })
+        : null;
+
       // If bearer token is present, use verified UID/email instead of trusting spoofed body userId
       let verifiedUid: string | null = userId || null;
       let verifiedEmail: string | null = userEmail || null;
@@ -4630,13 +4686,13 @@ export async function handleApiV1Request(
 
       const pricing = await computeAuthoritativeOrderPricing({
         bundleId,
-        category,
+        category: safeCategory,
         referralCode,
         submittedAmount: Number(amount),
         quantity,
       });
 
-      const resolvedCategory = String(pricing.category || category || 'data').slice(0, 50);
+      const resolvedCategory = String(pricing.category || safeCategory || 'data').slice(0, 50);
       const effectiveStoreId =
         storeId && storeId !== 'main'
           ? String(storeId).trim()
@@ -4646,7 +4702,7 @@ export async function handleApiV1Request(
 
       // Enforce strict store subscription window before allowing customer checkout on any sub-store
       enforceExpiredStoreSubscriptions();
-      let resolvedStoreName = storeName || null;
+      let resolvedStoreName = safeStoreNameInput || null;
       if (effectiveStoreId && resolvedCategory.toLowerCase() !== 'subscription') {
         const storeSnap = await dbGetDoc('stores', effectiveStoreId, null, { system: true }).catch(() => null);
         if (!storeSnap?.exists || !storeSnap.data || !isStoreSubscriptionActiveNow(storeSnap.data)) {
@@ -4661,7 +4717,6 @@ export async function handleApiV1Request(
           resolvedStoreName = String(storeSnap.data.name);
         }
       }
-
       const resolvedPurchaseType: 'self' | 'other' = purchaseType === 'other' ? 'other' : 'self';
       const resolvedPaymentType: PaymentMode =
         paymentMethodType === 'paybill'
@@ -4671,12 +4726,12 @@ export async function handleApiV1Request(
           : resolvedPurchaseType === 'other'
           ? 'paybill'
           : 'till';
-      const effectivePayer = payerPhone || recipientPhone;
+      const effectivePayer = safePayerPhone || safeRecipientPhone;
       const credsForOrder = resolveMpesaCredentials(resolvedPaymentType, hostHeader);
 
       const storedAccountReference =
         resolvedPaymentType === 'paybill'
-          ? String(accountReference || recipientPhone).slice(0, 32)
+          ? String(safeAccountReference || safeRecipientPhone).slice(0, 32)
           : null;
 
       const isAirtime = resolvedCategory.toLowerCase() === 'airtime';
@@ -4686,14 +4741,14 @@ export async function handleApiV1Request(
         userId: verifiedUid,
         userEmail: verifiedEmail,
         purchaseType: resolvedPurchaseType,
-        recipientPhone: String(recipientPhone).slice(0, 25),
-        payerPhone: String(effectivePayer).slice(0, 25),
+        recipientPhone: safeRecipientPhone.slice(0, 25),
+        payerPhone: effectivePayer.slice(0, 25),
         paymentMethodType: resolvedPaymentType,
         shortcodeUsed: credsForOrder.partyB || null,
         accountReference: storedAccountReference,
         bundleId: bundleId || null,
-        bundleName: String(pricing.bundleName || bundleName || 'Custom Telecom Bundle').slice(0, 100),
-        network: String(pricing.network || network || 'Safaricom').slice(0, 50),
+        bundleName: String(pricing.bundleName || safeBundleName || 'Custom Telecom Bundle').slice(0, 100),
+        network: String(pricing.network || safeNetwork || 'Safaricom').slice(0, 50),
         category: resolvedCategory,
         quantity: pricing.quantity,
         unitPrice: pricing.unitPrice,
@@ -6256,7 +6311,16 @@ export async function handleApiV1Request(
     }
     return send(status >= 400 && status < 500 ? status : 500, {
       success: false,
-      error: status === 401 ? 'Unauthorized' : status === 403 ? 'Forbidden' : 'InternalServerError',
+      error:
+        status === 400
+          ? 'BadRequest'
+          : status === 401
+          ? 'Unauthorized'
+          : status === 403
+          ? 'Forbidden'
+          : status === 404
+          ? 'NotFound'
+          : 'InternalServerError',
       message: unhandledErr?.message || 'Unexpected backend error processing request.',
     });
   }

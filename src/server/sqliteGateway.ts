@@ -6,6 +6,10 @@ import {
   isSuperAdminTokenUser,
   type VerifiedFirebaseUser,
 } from './authVerifier.js';
+import {
+  sanitizeIncomingPayload,
+  validateSafePlainText,
+} from './inputSanitizer.js';
 
 export { verifyFirebaseIdToken, type VerifiedFirebaseUser };
 
@@ -1556,9 +1560,52 @@ function sanitizeIncomingDocForCaller(
   caller: CallerContext | null
 ): Record<string, any> {
   const norm = normalizeCollection(collectionName);
-  const copy = { ...(incoming || {}) };
+  const copy = sanitizeIncomingPayload(incoming || {}) as Record<string, any>;
+
+  if (norm === 'reviews') {
+    if (!existing || copy.comment !== undefined) {
+      copy.comment = validateSafePlainText(copy.comment, 'Review comment', {
+        required: !existing,
+        minLength: existing ? 0 : 3,
+        maxLength: 1000,
+      });
+    }
+    if (copy.userName !== undefined) {
+      copy.userName = validateSafePlainText(copy.userName, 'Reviewer name', {
+        maxLength: 80,
+      });
+    }
+    if (copy.bundleName !== undefined) {
+      copy.bundleName = validateSafePlainText(copy.bundleName, 'Bundle name', {
+        maxLength: 120,
+      });
+    }
+  }
+
+  if (norm === 'stores') {
+    if (!existing || copy.name !== undefined) {
+      copy.name = validateSafePlainText(copy.name, 'Store name', {
+        required: !existing,
+        maxLength: 120,
+      });
+    }
+  }
+
+  if (norm === 'users') {
+    if (copy.displayName !== undefined) {
+      copy.displayName = validateSafePlainText(copy.displayName, 'Display name', {
+        maxLength: 128,
+      });
+    }
+  }
 
   if (norm === 'bundles') {
+    if (!existing || copy.name !== undefined) {
+      copy.name = validateSafePlainText(copy.name, 'Offer name', {
+        required: !existing,
+        maxLength: 100,
+      });
+    }
     if (caller && !caller.isSuperAdmin) {
       // Only Super Admin may set or change a product's commission; store owners/staff preserve existing commission (or 0 on create)
       delete copy.commission;
@@ -1754,10 +1801,28 @@ export async function dbQueryCollection(
   }
 
   let effectiveOptions = options;
+  if (Array.isArray(options.filters)) {
+    const safeFilters: DbFilterSpec[] = [];
+    for (const f of options.filters.slice(0, 20)) {
+      if (!f || typeof f.field !== 'string' || typeof f.op !== 'string') continue;
+      if (f.field.length > 64 || /(__proto__|constructor|prototype)/i.test(f.field)) {
+        throw createGatewayError('Invalid query filter field name.', 'invalid-argument');
+      }
+      safeFilters.push(f);
+    }
+    effectiveOptions = { ...effectiveOptions, filters: safeFilters };
+  }
+  if (
+    typeof effectiveOptions.orderByField === 'string' &&
+    /(__proto__|constructor|prototype)/i.test(effectiveOptions.orderByField)
+  ) {
+    throw createGatewayError('Invalid orderBy field name.', 'invalid-argument');
+  }
+
   let caller: CallerContext | null = null;
   if (!callOptions.system) {
     caller = await resolveCallerContext(idToken);
-    effectiveOptions = enforceQueryAccess(db, collectionName, options, caller);
+    effectiveOptions = enforceQueryAccess(db, collectionName, effectiveOptions, caller);
   }
 
   let rows =

@@ -15,6 +15,7 @@ import {
   Smartphone,
 } from 'lucide-react';
 import { maskPhoneNumber } from '../lib/maskUtils';
+import { sanitizeSafeCatalogOrImageUrl } from '../lib/securityUtils';
 
 interface NavbarProps {
   onOpenAuth: () => void;
@@ -60,9 +61,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           className="flex items-center gap-3 group cursor-pointer select-none"
           title={siteSettings.title || 'Bingwa Data Solutions'}
         >
-          {!currentStore && siteSettings.storeLogoUrl ? (
+          {!currentStore && sanitizeSafeCatalogOrImageUrl(siteSettings.storeLogoUrl) ? (
             <img
-              src={siteSettings.storeLogoUrl}
+              src={sanitizeSafeCatalogOrImageUrl(siteSettings.storeLogoUrl)}
               alt={siteSettings.title || 'Main Store Logo'}
               className="h-9 w-9 rounded-xl object-cover border border-emerald-200 bg-white shadow-xs shrink-0"
             />

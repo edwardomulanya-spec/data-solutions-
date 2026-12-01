@@ -16,6 +16,7 @@ import {
   Sparkles,
   User
 } from 'lucide-react';
+import { hasDangerousHtmlOrScript, sanitizePlainText } from '../lib/securityUtils';
 
 interface BundleReviewsModalProps {
   bundle: Bundle;
@@ -79,17 +80,23 @@ export const BundleReviewsModal: React.FC<BundleReviewsModalProps> = ({
     setErrorMsg('');
     setSuccessMsg('');
 
-    const trimmedComment = comment.trim();
-    if (!trimmedComment) {
+    const rawComment = comment.trim();
+    if (!rawComment) {
       setErrorMsg('Please write a brief comment describing your experience.');
       return;
     }
+    if (hasDangerousHtmlOrScript(rawComment) || hasDangerousHtmlOrScript(userName)) {
+      setErrorMsg('HTML tags, script code, or unsafe characters are not allowed in reviews.');
+      return;
+    }
+    const trimmedComment = sanitizePlainText(rawComment, 1000);
     if (trimmedComment.length < 5) {
       setErrorMsg('Please provide a comment with at least 5 characters.');
       return;
     }
 
-    const reviewerName = userName.trim() || user?.displayName || (user?.email ? user.email.split('@')[0] : 'Verified Customer');
+    const fallbackName = user?.displayName || (user?.email ? user.email.split('@')[0] : 'Verified Customer');
+    const reviewerName = sanitizePlainText(userName, 80) || sanitizePlainText(fallbackName, 80) || 'Verified Customer';
 
     setSubmitting(true);
     try {
