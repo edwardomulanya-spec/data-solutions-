@@ -4,6 +4,11 @@ import { getSqliteDb } from './sqliteDb.js';
 import { escapeHtml } from '../lib/securityUtils.js';
 
 export const SYSTEM_SENDER_EMAIL = 'bingwadatasolutions@gmail.com';
+export const SYSTEM_SMTP_HOST = 'smtp.gmail.com';
+export const SYSTEM_SMTP_PORT = 465;
+export const SYSTEM_SMTP_SECURE = true;
+export const SYSTEM_FROM_NAME = 'Bingwa Data Solutions';
+const DEFAULT_SYSTEM_GMAIL_APP_PASSWORD = normalizeGmailAppPassword('ovvy sror ggse ozwz');
 export const SMTP_CONFIG_DOC_ID = '_smtp_mail_config';
 
 export type OtpPurpose = 'signup_verify' | 'login_verify' | 'password_reset';
@@ -65,56 +70,93 @@ function sanitizeHttpUrlForEmail(raw?: string | null): string | null {
   return null;
 }
 
-export function resolveSmtpConfig(): SmtpRuntimeConfig {
-  const envHost = readEnvAnyCase(['smtp_host', 'mail_host']) || 'smtp.gmail.com';
-  const envPortRaw = Number(readEnvAnyCase(['smtp_port', 'mail_port']) || '465');
-  const envPort = Number.isFinite(envPortRaw) && envPortRaw > 0 ? envPortRaw : 465;
-  const envUser = readEnvAnyCase(['smtp_user', 'mail_user']) || SYSTEM_SENDER_EMAIL;
-  const envPass = readEnvAnyCase(['smtp_pass', 'smtp_password', 'gmail_app_password', 'mail_pass']);
-  const envFrom = readEnvAnyCase(['mail_from', 'smtp_from']) || SYSTEM_SENDER_EMAIL;
+export function normalizeGmailAppPassword(raw: string): string {
+  return String(raw || '').replace(/[\s-]+/g, '').trim();
+}
 
+function getSmtpCipherKey(): Buffer {
+  const envSecret = readEnvAnyCase(['session_secret', 'smtp_encryption_secret']);
+  if (envSecret && envSecret.length >= 16) {
+    return crypto.createHash('sha256').update(`vidziko-smtp-key:${envSecret}`).digest();
+  }
   try {
     const db = getSqliteDb();
     const row = db
-      .prepare('SELECT data_json, updated_by, updated_at FROM api_keys WHERE id = ?')
-      .get(SMTP_CONFIG_DOC_ID) as { data_json?: string; updated_by?: string; updated_at?: string } | undefined;
+      .prepare("SELECT data_json FROM api_keys WHERE id = '_sqlite_session_secret'")
+      .get() as { data_json?: string } | undefined;
     if (row?.data_json) {
       const parsed = JSON.parse(row.data_json);
-      const dbPass = typeof parsed.pass === 'string' ? parsed.pass.trim() : '';
-      const dbHost = typeof parsed.host === 'string' && parsed.host.trim() ? parsed.host.trim() : envHost;
-      const dbPort = Number(parsed.port) > 0 ? Number(parsed.port) : envPort;
-      const dbUser = typeof parsed.user === 'string' && parsed.user.trim() ? parsed.user.trim() : envUser;
-      const dbFrom = typeof parsed.fromEmail === 'string' && parsed.fromEmail.trim() ? parsed.fromEmail.trim() : SYSTEM_SENDER_EMAIL;
-      const finalPass = dbPass || envPass;
-      return {
-        host: dbHost,
-        port: dbPort,
-        secure: dbPort === 465,
-        user: dbUser,
-        pass: finalPass,
-        fromEmail: dbFrom,
-        fromName: typeof parsed.fromName === 'string' && parsed.fromName.trim() ? parsed.fromName.trim() : 'Bingwa Data Solutions',
-        enabled: parsed.enabled !== false && Boolean(finalPass),
-        source: dbPass ? 'database' : envPass ? 'env' : 'none',
-        updatedBy: row.updated_by || null,
-        updatedAt: row.updated_at || null,
-      };
+      if (typeof parsed?.secret === 'string' && parsed.secret.length >= 32) {
+        return crypto.createHash('sha256').update(`vidziko-smtp-key:${parsed.secret}`).digest();
+      }
     }
+    const generated = crypto.randomBytes(48).toString('hex');
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      INSERT OR REPLACE INTO api_keys (id, updated_by, created_at, updated_at, data_json)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      '_sqlite_session_secret',
+      'system',
+      nowIso,
+      nowIso,
+      JSON.stringify({ keyId: '_sqlite_session_secret', secret: generated, updatedAt: nowIso })
+    );
+    return crypto.createHash('sha256').update(`vidziko-smtp-key:${generated}`).digest();
   } catch {
-    // Fallback to env-only
+    return crypto.createHash('sha256').update('vidziko-smtp-fallback-local-key').digest();
   }
+}
+
+export function encryptGmailAppPassword(plainAppPassword: string): string {
+  const normalized = normalizeGmailAppPassword(plainAppPassword);
+  const key = getSmtpCipherKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(normalized, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `v1:${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+export function decryptGmailAppPassword(payload: string): string {
+  const raw = String(payload || '').trim();
+  if (!raw) return '';
+  if (!raw.startsWith('v1:')) {
+    return normalizeGmailAppPassword(raw);
+  }
+  const parts = raw.split(':');
+  if (parts.length !== 4) return '';
+  try {
+    const iv = Buffer.from(parts[1], 'hex');
+    const tag = Buffer.from(parts[2], 'hex');
+    const encrypted = Buffer.from(parts[3], 'hex');
+    const key = getSmtpCipherKey();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    const decrypted = Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8');
+    return normalizeGmailAppPassword(decrypted);
+  } catch {
+    return '';
+  }
+}
+
+export function resolveSmtpConfig(): SmtpRuntimeConfig {
+  const envPass = normalizeGmailAppPassword(
+    readEnvAnyCase(['smtp_pass', 'smtp_password', 'gmail_app_password', 'app_password', 'mail_pass'])
+  );
+  const resolvedPass = envPass || DEFAULT_SYSTEM_GMAIL_APP_PASSWORD;
 
   return {
-    host: envHost,
-    port: envPort,
-    secure: envPort === 465,
-    user: envUser,
-    pass: envPass,
-    fromEmail: envFrom,
-    fromName: 'Bingwa Data Solutions',
-    enabled: Boolean(envPass),
-    source: envPass ? 'env' : 'none',
-    updatedBy: null,
+    host: SYSTEM_SMTP_HOST,
+    port: SYSTEM_SMTP_PORT,
+    secure: SYSTEM_SMTP_SECURE,
+    user: SYSTEM_SENDER_EMAIL,
+    pass: resolvedPass,
+    fromEmail: SYSTEM_SENDER_EMAIL,
+    fromName: SYSTEM_FROM_NAME,
+    enabled: Boolean(resolvedPass),
+    source: envPass ? 'env' : 'database',
+    updatedBy: 'system',
     updatedAt: null,
   };
 }
@@ -123,13 +165,13 @@ export function buildMaskedSmtpSummary(cfg: SmtpRuntimeConfig) {
   return {
     configured: Boolean(cfg.pass),
     enabled: cfg.enabled,
-    host: cfg.host,
-    port: cfg.port,
-    user: cfg.user,
+    host: SYSTEM_SMTP_HOST,
+    port: SYSTEM_SMTP_PORT,
+    user: SYSTEM_SENDER_EMAIL,
     fromEmail: SYSTEM_SENDER_EMAIL,
-    fromName: cfg.fromName,
+    fromName: SYSTEM_FROM_NAME,
     hasPassword: Boolean(cfg.pass),
-    passwordPreview: cfg.pass ? `••••••••${cfg.pass.slice(-4)}` : 'Not configured',
+    passwordPreview: cfg.pass ? `${'•'.repeat(12)}${cfg.pass.slice(-4)}` : 'Not configured',
     source: cfg.source,
     updatedBy: cfg.updatedBy || null,
     updatedAt: cfg.updatedAt || null,

@@ -20,12 +20,11 @@ import {
   Download,
   QrCode,
   Eye,
-  EyeOff,
-  ShieldCheck
+  EyeOff
 } from 'lucide-react';
 import { ManualPaymentType, StoreSubscriptionPlan, SubscriptionPlanItem, DEFAULT_SUBSCRIPTION_PLANS } from '../types';
 import { apiDeleteDoc, apiGetOrder, apiQueryCollection, apiSendEmailOtp, apiSendStoreDocumentsEmail, apiSetDoc, getBackendAuthHeaders, resolveApiUrl, SERVER_TIMESTAMP_SENTINEL } from '../lib/backendApi';
-import { validateHarshPassword } from '../lib/passwordPolicy';
+import { validateHarshPassword, getBrokenPasswordStrength } from '../lib/passwordPolicy';
 import { cleanFirestoreData } from '../lib/firebase';
 import { getAccountLookup, normalizeEmail, upsertAccountLookup } from '../lib/identityUtils';
 import {
@@ -263,39 +262,89 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
   const [needsPasswordRecovery, setNeedsPasswordRecovery] = useState(false);
   const [recoveryResetSent, setRecoveryResetSent] = useState(false);
 
-  // Reset transient errors and sync initialMode cleanly whenever modal opens (placed before early return)
+  const clearAllSensitiveFormFields = React.useCallback(() => {
+    setEmail('');
+    setPassword('');
+    setShowSignInPassword(false);
+    setLoginOtpState(null);
+    setLoginOtpCode('');
+    setForgotEmail('');
+    setForgotStep('email');
+    setForgotOtpMeta(null);
+    setForgotOtpCode('');
+    setForgotNewPassword('');
+    setForgotConfirmPassword('');
+    setShowForgotPassword(false);
+    setName('');
+    setRegPassword('');
+    setConfirmPassword('');
+    setShowRegPassword(false);
+    setShowConfirmPassword(false);
+    setStoreName('');
+    setStoreContactEmail('');
+    setStorePhone('');
+    setPaymentType('paybill');
+    setPaybillNumber('');
+    setAccountNumber('');
+    setTillNumber('');
+    setSignupStep('details');
+    setSignupOtpCode('');
+    setSignupOtpMeta(null);
+    setSignupOtpVerifiedEmail('');
+    setSubPhone('');
+    setSubPaymentStatus('idle');
+    setSubOrderId(null);
+    setSubCheckoutRequestId('');
+    setSubLiveGateway(false);
+    pendingSubProvisionRef.current = null;
+    setError(null);
+    setLoginNotice(null);
+    setNeedsPasswordRecovery(false);
+    setRecoveryResetSent(false);
+  }, []);
+
+  const switchFormMode = React.useCallback(
+    (nextMode: 'signin' | 'signup' | 'forgot_password') => {
+      if (loginOtpState) {
+        cancelLoginOtp().catch(() => {});
+      }
+      clearAllSensitiveFormFields();
+      setMode(nextMode);
+    },
+    [clearAllSensitiveFormFields, cancelLoginOtp, loginOtpState]
+  );
+
+  const handleCloseAndClear = React.useCallback(() => {
+    if (loginOtpState) {
+      cancelLoginOtp().catch(() => {});
+    }
+    clearAllSensitiveFormFields();
+    onClose();
+  }, [clearAllSensitiveFormFields, cancelLoginOtp, loginOtpState, onClose]);
+
+  // Reset all sensitive form fields whenever modal opens, closes, or unmounts
   useEffect(() => {
     if (isOpen) {
+      clearAllSensitiveFormFields();
       setMode(initialMode);
-      setError(null);
-      setLoginNotice(null);
-      setNeedsPasswordRecovery(false);
-      setRecoveryResetSent(false);
-      setLoginOtpState(null);
-      setLoginOtpCode('');
-      setForgotStep('email');
-      setForgotOtpCode('');
-      setForgotOtpMeta(null);
-      setForgotNewPassword('');
-      setForgotConfirmPassword('');
-      setSignupStep('details');
-      setSignupOtpCode('');
-      setSignupOtpMeta(null);
       setStoreDocsEmailedTo('');
       setCreatedStoreDocId('');
-      setSubPaymentStatus('idle');
-      setSubOrderId(null);
-      setSubCheckoutRequestId('');
-      setSubLiveGateway(false);
-      pendingSubProvisionRef.current = null;
-      if (user) {
+      if (user && initialMode === 'signup') {
         const signedInEmail = userProfile?.email || user.email || '';
         const signedInName = userProfile?.displayName || user.displayName || '';
         if (signedInEmail) setEmail(signedInEmail);
-        if (signedInName) setName((prev) => prev || signedInName);
+        if (signedInName) setName(signedInName);
       }
+    } else {
+      clearAllSensitiveFormFields();
     }
   }, [isOpen, initialMode]);
+
+  useEffect(() => {
+    return () => {
+      clearAllSensitiveFormFields();
+    };
+  }, [clearAllSensitiveFormFields]);
 
   // Surface any AuthModal error at the top of the system & auto-clear after 5 seconds
   useEffect(() => {
@@ -1083,13 +1132,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         err?.code === 'auth/user-not-found' ||
         raw.includes('user-not-found')
       ) {
-        setPassword('');
-        setEmail(typedEmail);
+        switchFormMode('signup');
         const msg = 'No account exists for this email yet. You can create a new account and store below.';
         setError(msg);
         onShowToast(msg);
-        setMode('signup');
-        setSignupStep('details');
         return;
       }
 
@@ -1174,12 +1220,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     }
   };
 
-  // 3. Password Reset Request (Step 1: Send 6-Digit OTP -> Step 2: Verify OTP & Set Strong Password)
+  // 3. Password Reset Request (Step 1: Enter Strong Password & Click Verify -> Step 2: Enter OTP & Click Save -> Login)
   const handleSendForgotOtp = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     const target = forgotEmail.trim().toLowerCase();
     if (!target) {
       setError('Please enter your registered email address.');
+      return;
+    }
+    const pwdEval = validateHarshPassword(forgotNewPassword);
+    if (!pwdEval.valid) {
+      setError(pwdEval.error || 'Password must be at least 8 characters and combine uppercase letters, lowercase letters, numbers, and special characters.');
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setError('New password and confirmation do not match.');
       return;
     }
     setError(null);
@@ -1193,7 +1248,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       });
       setForgotOtpCode('');
       setForgotStep('otp_reset');
-      onShowToast(otpRes.message);
+      onShowToast(`Check your email (${target}) for a verification code.`);
     } catch (err: any) {
       console.warn('Password reset OTP notice:', err?.code || err);
       const friendlyMsg = formatAuthError(err);
@@ -1211,22 +1266,23 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       setError('Please enter the 6-digit verification code sent to your email.');
       return;
     }
-    if (forgotNewPassword !== forgotConfirmPassword) {
-      setError('New password and confirmation do not match.');
-      return;
-    }
     const pwdEval = validateHarshPassword(forgotNewPassword);
     if (!pwdEval.valid) {
-      setError(pwdEval.error || 'Please choose a stronger password meeting all security rules.');
+      setError(pwdEval.error || 'Password must be at least 8 characters and combine uppercase letters, lowercase letters, numbers, and special characters.');
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setError('New password and confirmation do not match.');
       return;
     }
     setError(null);
     setLoading(true);
     try {
-      const res = await resetPasswordWithOtp(target, cleanCode, forgotNewPassword);
-      setForgotStep('done');
-      setEmail(target);
-      onShowToast(res.message);
+      await resetPasswordWithOtp(target, cleanCode, forgotNewPassword);
+      clearAllSensitiveFormFields();
+      setMode('signin');
+      setLoginNotice('Password updated successfully! Please log in below with your new credentials.');
+      onShowToast('Password updated! You can now log in with your new credentials.');
     } catch (err: any) {
       const friendlyMsg = formatAuthError(err);
       setError(friendlyMsg);
@@ -1269,7 +1325,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       }
       const pwdCheck = validateHarshPassword(regPassword);
       if (!pwdCheck.valid) {
-        setError(pwdCheck.error || 'Password must contain at least 8 characters with uppercase, lowercase, numbers, and special characters.');
+        setError(pwdCheck.error || 'Password must be at least 8 characters and combine uppercase letters, lowercase letters, numbers, and special characters.');
         return;
       }
     }
@@ -1712,12 +1768,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
   };
 
   const handleSendInlineRecoveryReset = async () => {
-    const clean = email.trim();
-    if (!clean) return;
-    setError(null);
-    setForgotEmail(clean);
-    await handleSendForgotOtp();
-    setMode('forgot_password');
+    switchFormMode('forgot_password');
   };
 
   const handleContinueWithGoogleInSignup = async () => {
@@ -1767,14 +1818,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         {/* Close Button */}
         <button
           type="button"
-          onClick={() => {
-            if (loginOtpState) {
-              cancelLoginOtp().catch(() => {});
-              setLoginOtpState(null);
-              setLoginOtpCode('');
-            }
-            onClose();
-          }}
+          onClick={handleCloseAndClear}
           style={{
             position: 'absolute',
             top: '16px',
@@ -1930,7 +1974,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                   Log In
                 </h2>
 
-                <form onSubmit={handleSignIn} id="loginForm">
+                <form onSubmit={handleSignIn} id="loginForm" autoComplete="off">
                   <div style={{ marginBottom: '15px' }}>
                     <label
                       htmlFor="email"
@@ -1984,13 +2028,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                       </label>
                       <button
                         type="button"
-                        onClick={() => {
-                          setError(null);
-                          if (email.trim()) setForgotEmail(email.trim());
-                          setForgotStep('email');
-                          setForgotOtpCode('');
-                          setMode('forgot_password');
-                        }}
+                        onClick={() => switchFormMode('forgot_password')}
                         style={{
                           background: 'none',
                           border: 'none',
@@ -2125,12 +2163,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                   <span>Don't have a store account? </span>
                   <button
                     type="button"
-                    onClick={() => {
-                      setError(null);
-                      setLoginNotice(null);
-                      setMode('signup');
-                      setSignupStep('details');
-                    }}
+                    onClick={() => switchFormMode('signup')}
                     style={{
                       background: 'none',
                       border: 'none',
@@ -2148,60 +2181,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           </div>
         )}
 
-        {/* ================= MODE 2: FORGOT PASSWORD VIA 6-DIGIT EMAIL OTP ================= */}
+        {/* ================= MODE 2: FORGOT PASSWORD (STEP 1: PASSWORD + VERIFY -> STEP 2: OTP + SAVE -> LOGIN) ================= */}
         {mode === 'forgot_password' && (
           <div>
-            {forgotStep === 'done' ? (
-              <div style={{ textAlign: 'center', padding: '15px 0' }}>
-                <CheckCircle2 style={{ width: '44px', height: '44px', color: '#0a9f35', margin: '0 auto 10px' }} />
-                <h4 style={{ fontWeight: 'bold', fontSize: '17px', color: '#111', marginBottom: '6px' }}>
-                  Password Updated Successfully!
-                </h4>
-                <p style={{ fontSize: '13px', color: '#555', marginBottom: '20px' }}>
-                  Your password for <strong>{forgotEmail}</strong> has been updated. Sign in with your new password and verify via OTP.
-                </p>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setForgotStep('email');
-                    setMode('signin');
-                  }}
-                  style={{
-                    width: '100%',
-                    padding: '10px',
-                    backgroundColor: '#007bff',
-                    border: 'none',
-                    color: 'white',
-                    fontSize: '15px',
-                    fontWeight: 'bold',
-                    borderRadius: '4px',
-                    cursor: 'pointer',
-                  }}
-                >
-                  Back to Login
-                </button>
-              </div>
-            ) : forgotStep === 'otp_reset' && forgotOtpMeta ? (
+            {forgotStep === 'otp_reset' && forgotOtpMeta ? (
               <OtpCodeCard
                 accent="sky"
-                badgeText="PASSWORD RESET OTP"
-                title="Reset Your Password"
-                subtitle="Enter the 6-digit verification code sent to your email and choose a strong new password."
+                badgeText="PASSWORD RESET VERIFICATION"
+                title="Verify & Save Password"
+                subtitle={`Check your email (${forgotEmail.trim()}) for a verification code, then click Save.`}
                 maskedEmail={forgotOtpMeta.maskedEmail}
-                senderEmail={forgotOtpMeta.senderEmail}
+                hideSenderEmail={true}
+                recipientNotice={
+                  <span>
+                    Check your email (<strong className="text-white font-bold">{forgotEmail.trim()}</strong>) for a verification code
+                  </span>
+                }
                 code={forgotOtpCode}
                 onCodeChange={setForgotOtpCode}
                 onVerify={handleCompleteForgotPasswordOtp}
                 onResend={async () => {
                   setForgotResending(true);
                   try {
-                    const otpRes = await sendAuthOtp(forgotEmail.trim().toLowerCase(), 'password_reset');
+                    const targetEmail = forgotEmail.trim().toLowerCase();
+                    const otpRes = await sendAuthOtp(targetEmail, 'password_reset');
                     setForgotOtpMeta({
                       maskedEmail: otpRes.maskedEmail,
                       expiresInSeconds: otpRes.expiresInSeconds,
                       senderEmail: otpRes.senderEmail,
                     });
-                    onShowToast(otpRes.message);
+                    onShowToast(`Check your email (${targetEmail}) for a verification code.`);
                   } catch (err: any) {
                     setError(formatAuthError(err));
                   } finally {
@@ -2210,55 +2219,21 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                 }}
                 onBack={() => {
                   setForgotStep('email');
+                  setForgotOtpCode('');
                   setError(null);
                 }}
                 verifying={loading}
                 resending={forgotResending}
                 expiresInSeconds={forgotOtpMeta.expiresInSeconds}
-                verifyButtonLabel="Verify Code & Update Password"
-                backLabel="Change Email"
-              >
-                <div className="space-y-2.5 pt-1">
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-200 mb-1">
-                      New Strong Password
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showForgotPassword ? 'text' : 'password'}
-                        value={forgotNewPassword}
-                        onChange={(e) => setForgotNewPassword(e.target.value)}
-                        placeholder="Min 8 chars: Upper, lower, number & symbol"
-                        className="w-full px-3 py-2 pr-9 rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder-slate-400 text-xs outline-none focus:border-sky-400"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowForgotPassword((v) => !v)}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-300 hover:text-white cursor-pointer"
-                      >
-                        {showForgotPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                      </button>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] font-bold text-slate-200 mb-1">
-                      Confirm New Password
-                    </label>
-                    <input
-                      type={showForgotPassword ? 'text' : 'password'}
-                      value={forgotConfirmPassword}
-                      onChange={(e) => setForgotConfirmPassword(e.target.value)}
-                      placeholder="Re-enter strong password"
-                      className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder-slate-400 text-xs outline-none focus:border-sky-400"
-                    />
-                  </div>
-                </div>
-              </OtpCodeCard>
+                verifyButtonLabel="Save"
+                verifyingLabel="Saving..."
+                backLabel="Back"
+              />
             ) : (
               <div>
                 <h2
                   style={{
-                    marginBottom: '15px',
+                    marginBottom: '12px',
                     textAlign: 'center',
                     color: '#333',
                     fontSize: '22px',
@@ -2267,68 +2242,212 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                 >
                   Reset Password
                 </h2>
-                <p style={{ textAlign: 'center', fontSize: '13px', color: '#666', marginBottom: '20px' }}>
-                  Enter your registered email and we will send a 6-digit verification code from <strong>bingwadatasolutions@gmail.com</strong>.
+                <p style={{ textAlign: 'center', fontSize: '13px', color: '#666', marginBottom: '18px' }}>
+                  Enter your email and new password below, then click Verify to get your verification code.
                 </p>
 
-                <form onSubmit={handleSendForgotOtp}>
-                  <div style={{ marginBottom: '15px' }}>
+                <form onSubmit={handleSendForgotOtp} autoComplete="off">
+                  <div style={{ marginBottom: '14px' }}>
                     <label
                       htmlFor="forgotEmail"
                       style={{
                         display: 'block',
                         marginBottom: '5px',
-                        fontSize: '14px',
-                        color: '#555',
-                        fontWeight: 500,
+                        fontSize: '13px',
+                        color: '#444',
+                        fontWeight: 600,
                       }}
                     >
-                      Registered Email Address
+                      Registered Email Address *
                     </label>
                     <input
                       type="email"
                       id="forgotEmail"
                       required
+                      autoComplete="off"
                       placeholder="Enter your email"
                       value={forgotEmail}
-                      onChange={(e) => setForgotEmail(e.target.value)}
+                      onChange={(e) => {
+                        setForgotEmail(e.target.value);
+                        if (error) setError(null);
+                      }}
                       style={{
                         width: '100%',
                         padding: '10px',
                         border: '1px solid #ccc',
                         borderRadius: '4px',
                         boxSizing: 'border-box',
-                        fontSize: '15px',
+                        fontSize: '14px',
                       }}
                     />
                   </div>
 
-                  <button
-                    type="submit"
-                    disabled={loading}
-                    style={{
-                      width: '100%',
-                      padding: '10px',
-                      backgroundColor: '#007bff',
-                      border: 'none',
-                      color: 'white',
-                      fontSize: '16px',
-                      fontWeight: 'bold',
-                      borderRadius: '4px',
-                      cursor: loading ? 'not-allowed' : 'pointer',
-                      marginTop: '10px',
-                    }}
-                  >
-                    {loading ? 'Sending 6-Digit OTP...' : 'Send 6-Digit Reset OTP'}
-                  </button>
+                  <div style={{ marginBottom: '14px' }}>
+                    <label
+                      htmlFor="forgotNewPassword"
+                      style={{
+                        display: 'block',
+                        marginBottom: '5px',
+                        fontSize: '13px',
+                        color: '#444',
+                        fontWeight: 600,
+                      }}
+                    >
+                      New Password *
+                    </label>
+                    <div style={{ position: 'relative' }}>
+                      <input
+                        type={showForgotPassword ? 'text' : 'password'}
+                        id="forgotNewPassword"
+                        required
+                        autoComplete="new-password"
+                        value={forgotNewPassword}
+                        onChange={(e) => {
+                          setForgotNewPassword(e.target.value);
+                          if (error) setError(null);
+                        }}
+                        placeholder="8+ chars, letters, numbers & symbol"
+                        style={{
+                          width: '100%',
+                          padding: '10px 36px 10px 10px',
+                          border: '1px solid #ccc',
+                          borderRadius: '4px',
+                          boxSizing: 'border-box',
+                          fontSize: '14px',
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowForgotPassword((v) => !v)}
+                        aria-label={showForgotPassword ? 'Hide password' : 'Show password'}
+                        style={{
+                          position: 'absolute',
+                          right: '8px',
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          background: 'none',
+                          border: 'none',
+                          color: '#64748b',
+                          cursor: 'pointer',
+                          padding: '2px',
+                          display: 'flex',
+                          alignItems: 'center',
+                        }}
+                      >
+                        {showForgotPassword ? <EyeOff style={{ width: '16px', height: '16px' }} /> : <Eye style={{ width: '16px', height: '16px' }} />}
+                      </button>
+                    </div>
+                    {(() => {
+                      const pwdStrength = getBrokenPasswordStrength(forgotNewPassword);
+                      return (
+                        <div style={{ marginTop: '6px' }}>
+                          <div
+                            style={{ display: 'flex', gap: '6px' }}
+                            role="progressbar"
+                            aria-label="Password strength"
+                            aria-valuemin={0}
+                            aria-valuemax={3}
+                            aria-valuenow={pwdStrength.tier}
+                          >
+                            {pwdStrength.segments.map((segColor, idx) => (
+                              <div
+                                key={idx}
+                                style={{
+                                  flex: 1,
+                                  height: '6px',
+                                  borderRadius: '999px',
+                                  backgroundColor: segColor,
+                                  transition: 'background-color 0.2s ease',
+                                }}
+                              />
+                            ))}
+                          </div>
+                          {pwdStrength.label && (
+                            <div
+                              style={{
+                                fontSize: '11px',
+                                fontWeight: 700,
+                                color: pwdStrength.textColor,
+                                marginTop: '3px',
+                              }}
+                            >
+                              {pwdStrength.label}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  <div style={{ marginBottom: '14px' }}>
+                    <label
+                      htmlFor="forgotConfirmPassword"
+                      style={{
+                        display: 'block',
+                        marginBottom: '5px',
+                        fontSize: '13px',
+                        color: '#444',
+                        fontWeight: 600,
+                      }}
+                    >
+                      Confirm New Password *
+                    </label>
+                    <input
+                      type={showForgotPassword ? 'text' : 'password'}
+                      id="forgotConfirmPassword"
+                      required
+                      autoComplete="new-password"
+                      value={forgotConfirmPassword}
+                      onChange={(e) => {
+                        setForgotConfirmPassword(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      placeholder="Re-enter new password"
+                      style={{
+                        width: '100%',
+                        padding: '10px',
+                        border: '1px solid #ccc',
+                        borderRadius: '4px',
+                        boxSizing: 'border-box',
+                        fontSize: '14px',
+                      }}
+                    />
+                    {forgotConfirmPassword.length > 0 && forgotNewPassword !== forgotConfirmPassword && (
+                      <div style={{ fontSize: '11px', fontWeight: 600, color: '#dc2626', marginTop: '4px' }}>
+                        Passwords do not match.
+                      </div>
+                    )}
+                  </div>
+
+                  {(() => {
+                    const isForgotPwdStrong = validateHarshPassword(forgotNewPassword).valid;
+                    const canVerify = !loading && isForgotPwdStrong;
+                    return (
+                      <button
+                        type="submit"
+                        disabled={!canVerify}
+                        style={{
+                          width: '100%',
+                          padding: '10px',
+                          backgroundColor: canVerify ? '#007bff' : '#93c5fd',
+                          border: 'none',
+                          color: 'white',
+                          fontSize: '16px',
+                          fontWeight: 'bold',
+                          borderRadius: '4px',
+                          cursor: canVerify ? 'pointer' : 'not-allowed',
+                          marginTop: '6px',
+                        }}
+                      >
+                        {loading ? 'Sending Verification Code...' : 'Verify'}
+                      </button>
+                    );
+                  })()}
 
                   <div style={{ marginTop: '15px', textAlign: 'center' }}>
                     <button
                       type="button"
-                      onClick={() => {
-                        setError(null);
-                        setMode('signin');
-                      }}
+                      onClick={() => switchFormMode('signin')}
                       style={{
                         background: 'none',
                         border: 'none',
@@ -2365,7 +2484,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
               </h2>
               <button
                 type="button"
-                onClick={() => setMode('signin')}
+                onClick={() => switchFormMode('signin')}
                 style={{
                   background: 'none',
                   border: 'none',
@@ -2379,7 +2498,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
             </div>
 
             {signupStep === 'details' && (
-              <form onSubmit={handleSignUpStep1} style={{ fontSize: '13px' }}>
+              <form onSubmit={handleSignUpStep1} autoComplete="off" style={{ fontSize: '13px' }}>
                 <p style={{ color: '#666', fontSize: '12px', marginBottom: '15px' }}>
                   Your store will be provisioned 100% blank so you can add products, set custom prices, and receive direct M-Pesa orders.
                 </p>
@@ -2473,14 +2592,15 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                   </div>
                 ) : (
                   <div style={{ marginBottom: '10px' }}>
-                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', marginBottom: '8px' }}>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '10px', alignItems: 'start' }}>
                       <div>
                         <label style={{ display: 'block', marginBottom: '3px', fontWeight: 600, color: '#444' }}>Password *</label>
                         <div style={{ position: 'relative' }}>
                           <input
                             type={showRegPassword ? 'text' : 'password'}
                             required
-                            placeholder="Letters, numbers & symbol"
+                            autoComplete="new-password"
+                            placeholder="8+ chars, letters, numbers & symbol"
                             value={regPassword}
                             onChange={(e) => setRegPassword(e.target.value)}
                             style={{ width: '100%', padding: '8px 32px 8px 8px', border: '1px solid #ccc', borderRadius: '4px', boxSizing: 'border-box' }}
@@ -2506,6 +2626,48 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                             {showRegPassword ? <EyeOff style={{ width: '14px', height: '14px' }} /> : <Eye style={{ width: '14px', height: '14px' }} />}
                           </button>
                         </div>
+
+                        {/* 3-Piece Broken Password Strength Progress Bar */}
+                        {(() => {
+                          const pwdStrength = getBrokenPasswordStrength(regPassword);
+                          return (
+                            <div style={{ marginTop: '6px' }}>
+                              <div
+                                style={{ display: 'flex', gap: '6px' }}
+                                role="progressbar"
+                                aria-label="Password strength"
+                                aria-valuemin={0}
+                                aria-valuemax={3}
+                                aria-valuenow={pwdStrength.tier}
+                              >
+                                {pwdStrength.segments.map((segColor, idx) => (
+                                  <div
+                                    key={idx}
+                                    style={{
+                                      flex: 1,
+                                      height: '6px',
+                                      borderRadius: '999px',
+                                      backgroundColor: segColor,
+                                      transition: 'background-color 0.2s ease',
+                                    }}
+                                  />
+                                ))}
+                              </div>
+                              {pwdStrength.label && (
+                                <div
+                                  style={{
+                                    fontSize: '11px',
+                                    fontWeight: 700,
+                                    color: pwdStrength.textColor,
+                                    marginTop: '3px',
+                                  }}
+                                >
+                                  {pwdStrength.label}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                       </div>
                       <div>
                         <label style={{ display: 'block', marginBottom: '3px', fontWeight: 600, color: '#444' }}>Confirm Password *</label>
@@ -2513,7 +2675,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                           <input
                             type={showConfirmPassword ? 'text' : 'password'}
                             required
-                            placeholder="Re-enter strong password"
+                            autoComplete="new-password"
+                            placeholder="Re-enter password"
                             value={confirmPassword}
                             onChange={(e) => setConfirmPassword(e.target.value)}
                             style={{ width: '100%', padding: '8px 32px 8px 8px', border: '1px solid #ccc', borderRadius: '4px', boxSizing: 'border-box' }}
@@ -2541,65 +2704,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                         </div>
                       </div>
                     </div>
-
-                    {/* Live Harsh Password Strength Meter & Checklist */}
-                    {(() => {
-                      const pwdEval = validateHarshPassword(regPassword);
-                      const barColor =
-                        pwdEval.score >= 85
-                          ? '#059669'
-                          : pwdEval.score >= 60
-                          ? '#d97706'
-                          : '#dc2626';
-                      return (
-                        <div
-                          style={{
-                            backgroundColor: '#f8fafc',
-                            border: `1px solid ${regPassword ? (pwdEval.valid ? '#a7f3d0' : '#fecaca') : '#e2e8f0'}`,
-                            borderRadius: '8px',
-                            padding: '8px 10px',
-                            fontSize: '11px',
-                          }}
-                        >
-                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '5px' }}>
-                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontWeight: 700, color: '#334155' }}>
-                              <ShieldCheck style={{ width: '13px', height: '13px', color: barColor }} />
-                              <span>Harsh Password Policy</span>
-                            </span>
-                            <span style={{ fontWeight: 800, color: regPassword ? barColor : '#64748b' }}>
-                              {pwdEval.label}
-                            </span>
-                          </div>
-                          <div style={{ height: '4px', backgroundColor: '#e2e8f0', borderRadius: '99px', overflow: 'hidden', marginBottom: '6px' }}>
-                            <div
-                              style={{
-                                height: '100%',
-                                width: `${pwdEval.score}%`,
-                                backgroundColor: barColor,
-                                transition: 'width 0.2s ease',
-                              }}
-                            />
-                          </div>
-                          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '3px 8px' }}>
-                            {pwdEval.checks.map((item) => (
-                              <div
-                                key={item.id}
-                                style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '4px',
-                                  color: item.passed ? '#047857' : '#64748b',
-                                  fontWeight: item.passed ? 700 : 500,
-                                }}
-                              >
-                                <span>{item.passed ? '✓' : '○'}</span>
-                                <span>{item.label}</span>
-                              </div>
-                            ))}
-                          </div>
-                        </div>
-                      );
-                    })()}
                   </div>
                 )}
 
@@ -2784,18 +2888,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                                 Popular
                               </span>
                             )}
-                            <span
-                              style={{
-                                fontSize: '10px',
-                                fontWeight: 800,
-                                backgroundColor: planIsFree ? '#fef3c7' : '#dcfce7',
-                                color: planIsFree ? '#92400e' : '#166534',
-                                padding: '2px 6px',
-                                borderRadius: '4px',
-                              }}
-                            >
-                              {planIsFree ? '50% Commission (Half)' : '100% Full Commission'}
-                            </span>
                           </div>
                           <div style={{ fontSize: '11px', color: '#666', marginTop: '3px', lineHeight: 1.4 }}>
                             {plan.features?.join(' • ')}
@@ -2814,23 +2906,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                   })}
                 </div>
 
-                {isSelectedPlanFree ? (
-                  <div
-                    style={{
-                      padding: '10px 12px',
-                      backgroundColor: '#fffbeb',
-                      border: '1px solid #fcd34d',
-                      borderRadius: '8px',
-                      marginBottom: '15px',
-                      fontSize: '12px',
-                      color: '#78350f',
-                      fontWeight: 600,
-                      lineHeight: 1.45,
-                    }}
-                  >
-                    Free plan (KSh 0) requires no payment to launch — on every completed product sale, your store wallet automatically receives <strong>50% (half)</strong> of the product&apos;s Super Admin commission. Upgrade anytime to a paid plan to earn <strong>100% full commission</strong>.
-                  </div>
-                ) : (
+                {!isSelectedPlanFree && (
                   <div style={{ marginBottom: '15px' }}>
                     <div
                       style={{
@@ -3389,12 +3465,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                   <button
                     type="button"
                     onClick={() => {
-                      onClose();
-                      setActiveStoreSlug(createdStoreSlug);
+                      const targetSlug = createdStoreSlug;
+                      const createdName = storeName;
+                      handleCloseAndClear();
+                      setActiveStoreSlug(targetSlug);
                       const url = new URL(window.location.href);
-                      url.searchParams.set('store', createdStoreSlug);
+                      url.searchParams.set('store', targetSlug);
                       window.history.pushState({}, '', url.toString());
-                      onShowToast(`Welcome to ${storeName}! Your store is active and ready.`);
+                      onShowToast(`Welcome to ${createdName}! Your store is active and ready.`);
                     }}
                     style={{
                       width: '100%',

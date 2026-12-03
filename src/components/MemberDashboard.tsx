@@ -506,7 +506,7 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
             <span>Account Password Security</span>
           </h4>
           <p className="text-xs text-gray-500 mt-1">
-            Enforces harsh password complexity (minimum 8 characters, uppercase &amp; lowercase letters, numbers, and special characters) validated by both frontend and backend security layers.
+            Requires at least 8 characters combining uppercase &amp; lowercase letters, numbers, and special characters.
           </p>
         </div>
 

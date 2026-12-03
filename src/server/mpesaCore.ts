@@ -53,9 +53,15 @@ import {
 } from './authVerifier.js';
 import {
   SYSTEM_SENDER_EMAIL,
+  SYSTEM_SMTP_HOST,
+  SYSTEM_SMTP_PORT,
+  SYSTEM_SMTP_SECURE,
+  SYSTEM_FROM_NAME,
   SMTP_CONFIG_DOC_ID,
   resolveSmtpConfig,
   buildMaskedSmtpSummary,
+  encryptGmailAppPassword,
+  normalizeGmailAppPassword,
   sendSystemEmail,
   dispatchUserNotificationAndEmail,
   createAndSendEmailOtp,
@@ -2622,8 +2628,11 @@ export async function handleApiV1Request(
         otpId: otpRes.otpId,
         maskedEmail: otpRes.maskedEmail,
         expiresInSeconds: otpRes.expiresInSeconds,
-        senderEmail: SYSTEM_SENDER_EMAIL,
-        message: `A 6-digit verification code has been sent from ${SYSTEM_SENDER_EMAIL} to ${otpRes.maskedEmail}.`,
+        senderEmail: rawPurpose === 'password_reset' ? undefined : SYSTEM_SENDER_EMAIL,
+        message:
+          rawPurpose === 'password_reset'
+            ? `Check your email (${cleanEmail}) for a verification code.`
+            : `A 6-digit verification code has been sent from ${SYSTEM_SENDER_EMAIL} to ${otpRes.maskedEmail}.`,
       });
     }
 
@@ -3206,21 +3215,44 @@ export async function handleApiV1Request(
       if (req.method === 'PUT' || req.method === 'POST') {
         const body = await parseBody(req);
         const current = resolveSmtpConfig();
-        const nextHost = typeof body?.host === 'string' && body.host.trim() ? body.host.trim().slice(0, 128) : current.host || 'smtp.gmail.com';
-        const nextPort = Number(body?.port) > 0 ? Number(body.port) : current.port || 465;
-        const nextPass = typeof body?.pass === 'string' && body.pass.trim() ? body.pass.trim() : current.pass;
-        const nextFromName = typeof body?.fromName === 'string' && body.fromName.trim() ? body.fromName.trim().slice(0, 80) : current.fromName || 'Bingwa Data Solutions';
+        const rawIncoming =
+          typeof body?.app_password === 'string'
+            ? body.app_password
+            : typeof body?.appPassword === 'string'
+            ? body.appPassword
+            : typeof body?.pass === 'string'
+            ? body.pass
+            : '';
+        const cleanedIncoming = normalizeGmailAppPassword(rawIncoming);
+
+        if (rawIncoming.trim().length > 0 && !/^[a-zA-Z0-9]{16}$/.test(cleanedIncoming)) {
+          return send(400, {
+            success: false,
+            message: 'Gmail App Password must be exactly 16 unique alphanumeric characters (spaces are stripped automatically).',
+          });
+        }
+
+        const effectivePlainPass = cleanedIncoming || current.pass;
+        if (!effectivePlainPass) {
+          return send(400, {
+            success: false,
+            message: 'Please enter your 16-character Gmail App Password.',
+          });
+        }
+
+        const encryptedAppPass = encryptGmailAppPassword(effectivePlainPass);
         const nextEnabled = typeof body?.enabled === 'boolean' ? body.enabled : true;
 
         const nowIso = new Date().toISOString();
         const docPayload = {
           keyId: SMTP_CONFIG_DOC_ID,
-          host: nextHost,
-          port: nextPort,
+          host: SYSTEM_SMTP_HOST,
+          port: SYSTEM_SMTP_PORT,
+          secure: SYSTEM_SMTP_SECURE,
           user: SYSTEM_SENDER_EMAIL,
           fromEmail: SYSTEM_SENDER_EMAIL,
-          fromName: nextFromName,
-          pass: nextPass,
+          fromName: SYSTEM_FROM_NAME,
+          appPasswordEnc: encryptedAppPass,
           enabled: nextEnabled,
           updatedBy: authCheck.user.email || authCheck.user.uid,
           updatedAt: nowIso,
@@ -3232,11 +3264,11 @@ export async function handleApiV1Request(
           action: 'UPDATE_SMTP_CONFIG',
           targetType: 'api_keys',
           targetId: SMTP_CONFIG_DOC_ID,
-          details: { host: nextHost, port: nextPort, fromEmail: SYSTEM_SENDER_EMAIL },
+          details: { host: SYSTEM_SMTP_HOST, port: SYSTEM_SMTP_PORT, fromEmail: SYSTEM_SENDER_EMAIL, appPasswordConfigured: true },
         });
         return send(200, {
           success: true,
-          message: `Official SMTP configuration saved for ${SYSTEM_SENDER_EMAIL}.`,
+          message: `Gmail App Password saved & encrypted for ${SYSTEM_SENDER_EMAIL} (${SYSTEM_SMTP_HOST}:${SYSTEM_SMTP_PORT}).`,
           config: buildMaskedSmtpSummary(resolveSmtpConfig()),
         });
       }

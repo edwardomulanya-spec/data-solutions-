@@ -1,5 +1,5 @@
 export interface PasswordCheckItem {
-  id: 'length' | 'upper' | 'lower' | 'number' | 'special' | 'no_space';
+  id: 'length' | 'upper' | 'lower' | 'number' | 'special';
   label: string;
   passed: boolean;
 }
@@ -12,30 +12,18 @@ export interface PasswordValidationResult {
   error?: string;
 }
 
-const COMMON_WEAK_PASSWORDS = new Set([
-  'password',
-  'password1',
-  'password123',
-  '12345678',
-  '123456789',
-  'qwerty123',
-  'admin123',
-  'welcome1',
-  'letmein1',
-  'vidziko1',
-  'Pass123!',
-  'P@ssw0rd',
-  'Password1!',
-]);
+export interface BrokenPasswordStrength {
+  tier: 0 | 1 | 2 | 3;
+  label: string;
+  segments: [string, string, string];
+  textColor: string;
+  valid: boolean;
+}
 
 /**
- * Enforces a harsh password policy:
- * - Minimum 8 characters (up to 128)
- * - At least 1 uppercase letter (A-Z)
- * - At least 1 lowercase letter (a-z)
- * - At least 1 numeric digit (0-9)
- * - At least 1 special character (!@#$%^&* etc.)
- * - No spaces or common leaked dictionary patterns
+ * Enforces system-wide password policy:
+ * - 8 characters and above (up to 128)
+ * - Combination of uppercase letters (A-Z), lowercase letters (a-z), numbers (0-9), and special characters
  */
 export function validateHarshPassword(password: string): PasswordValidationResult {
   const pwd = typeof password === 'string' ? password : '';
@@ -43,33 +31,28 @@ export function validateHarshPassword(password: string): PasswordValidationResul
   const checks: PasswordCheckItem[] = [
     {
       id: 'length',
-      label: 'At least 8 characters',
+      label: '8 characters or more',
       passed: pwd.length >= 8 && pwd.length <= 128,
     },
     {
       id: 'upper',
-      label: 'At least 1 uppercase letter (A–Z)',
+      label: 'Uppercase letter (A–Z)',
       passed: /[A-Z]/.test(pwd),
     },
     {
       id: 'lower',
-      label: 'At least 1 lowercase letter (a–z)',
+      label: 'Lowercase letter (a–z)',
       passed: /[a-z]/.test(pwd),
     },
     {
       id: 'number',
-      label: 'At least 1 number (0–9)',
+      label: 'Number (0–9)',
       passed: /[0-9]/.test(pwd),
     },
     {
       id: 'special',
-      label: 'At least 1 special character (!@#$%^&*...)',
+      label: 'Special character (!@#$%^&*...)',
       passed: /[^A-Za-z0-9\s]/.test(pwd),
-    },
-    {
-      id: 'no_space',
-      label: 'No spaces or whitespace',
-      passed: pwd.length > 0 && !/\s/.test(pwd),
     },
   ];
 
@@ -79,19 +62,16 @@ export function validateHarshPassword(password: string): PasswordValidationResul
       score: 0,
       label: 'Empty',
       checks,
-      error: 'Please enter a strong password containing letters, numbers, and special characters.',
+      error: 'Password must be at least 8 characters and combine uppercase letters, lowercase letters, numbers, and special characters.',
     };
   }
 
   const passedCount = checks.filter((c) => c.passed).length;
-  const isCommonWeak = COMMON_WEAK_PASSWORDS.has(pwd) || COMMON_WEAK_PASSWORDS.has(pwd.toLowerCase());
-  const allChecksPassed = passedCount === checks.length;
-  const valid = allChecksPassed && !isCommonWeak;
+  const valid = passedCount === checks.length;
 
   let score = Math.round((passedCount / checks.length) * 85);
-  if (pwd.length >= 12 && allChecksPassed) score = 100;
-  else if (pwd.length >= 10 && allChecksPassed) score = 92;
-  if (isCommonWeak) score = Math.min(score, 25);
+  if (pwd.length >= 12 && valid) score = 100;
+  else if (pwd.length >= 10 && valid) score = 92;
 
   let label: PasswordValidationResult['label'] = 'Very Weak';
   if (score >= 95) label = 'Very Strong';
@@ -101,12 +81,8 @@ export function validateHarshPassword(password: string): PasswordValidationResul
 
   let error: string | undefined;
   if (!valid) {
-    if (isCommonWeak) {
-      error = 'This password is too common and easy to guess. Choose a unique combination of letters, numbers, and special characters.';
-    } else {
-      const missing = checks.filter((c) => !c.passed).map((c) => c.label.toLowerCase());
-      error = `Password does not meet security requirements: must include ${missing.join(', ')}.`;
-    }
+    const missing = checks.filter((c) => !c.passed).map((c) => c.label.toLowerCase());
+    error = `Password must include ${missing.join(', ')}.`;
   }
 
   return {
@@ -115,5 +91,63 @@ export function validateHarshPassword(password: string): PasswordValidationResul
     label,
     checks,
     error,
+  };
+}
+
+/**
+ * Computes the 3-piece broken progress bar state:
+ * - Weak (tier 1): 1st portion Red (#ef4444)
+ * - Fair (tier 2): 2 portions Orange (#f97316) when numbers + mixed capital & small letters are present
+ * - Strong (tier 3): 3 portions Green (#16a34a) when small letters, capital letters, numbers, special characters & 8+ characters are met
+ */
+export function getBrokenPasswordStrength(password: string): BrokenPasswordStrength {
+  const pwd = typeof password === 'string' ? password : '';
+  const neutral = '#e2e8f0';
+
+  if (!pwd) {
+    return {
+      tier: 0,
+      label: '',
+      segments: [neutral, neutral, neutral],
+      textColor: '#64748b',
+      valid: false,
+    };
+  }
+
+  const hasLower = /[a-z]/.test(pwd);
+  const hasUpper = /[A-Z]/.test(pwd);
+  const hasNumber = /[0-9]/.test(pwd);
+  const hasSpecial = /[^A-Za-z0-9\s]/.test(pwd);
+  const hasMinLength = pwd.length >= 8 && pwd.length <= 128;
+
+  const hasMixedLettersAndNumbers = hasLower && hasUpper && hasNumber;
+  const isStrongValid = hasMixedLettersAndNumbers && hasSpecial && hasMinLength;
+
+  if (isStrongValid) {
+    return {
+      tier: 3,
+      label: 'Strong password',
+      segments: ['#16a34a', '#16a34a', '#16a34a'],
+      textColor: '#16a34a',
+      valid: true,
+    };
+  }
+
+  if (hasMixedLettersAndNumbers) {
+    return {
+      tier: 2,
+      label: hasSpecial && !hasMinLength ? 'Fair password (need 8+ characters)' : 'Fair password',
+      segments: ['#f97316', '#f97316', neutral],
+      textColor: '#ea580c',
+      valid: false,
+    };
+  }
+
+  return {
+    tier: 1,
+    label: 'Weak password',
+    segments: ['#ef4444', neutral, neutral],
+    textColor: '#dc2626',
+    valid: false,
   };
 }

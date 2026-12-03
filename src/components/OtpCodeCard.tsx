@@ -6,6 +6,8 @@ export interface OtpCodeCardProps {
   subtitle: string;
   maskedEmail: string;
   senderEmail?: string;
+  hideSenderEmail?: boolean;
+  recipientNotice?: React.ReactNode;
   badgeText?: string;
   accent?: 'emerald' | 'indigo' | 'sky' | 'amber';
   code: string;
@@ -17,6 +19,7 @@ export interface OtpCodeCardProps {
   resending?: boolean;
   expiresInSeconds?: number;
   verifyButtonLabel?: string;
+  verifyingLabel?: string;
   backLabel?: string;
   children?: React.ReactNode;
 }
@@ -69,6 +72,8 @@ export const OtpCodeCard: React.FC<OtpCodeCardProps> = ({
   subtitle,
   maskedEmail,
   senderEmail = 'bingwadatasolutions@gmail.com',
+  hideSenderEmail = false,
+  recipientNotice,
   badgeText = '6-DIGIT SECURITY VERIFICATION',
   accent = 'indigo',
   code,
@@ -80,6 +85,7 @@ export const OtpCodeCard: React.FC<OtpCodeCardProps> = ({
   resending = false,
   expiresInSeconds = 600,
   verifyButtonLabel = 'Verify 6-Digit Code',
+  verifyingLabel = 'Verifying 6-Digit Code...',
   backLabel = 'Back',
   children,
 }) => {
@@ -220,13 +226,19 @@ export const OtpCodeCard: React.FC<OtpCodeCardProps> = ({
         <div className="rounded-xl bg-white/8 border border-white/15 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[11px]">
           <div className="flex items-center gap-2 text-slate-200">
             <Mail className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-            <span>
-              Sent to <strong className="text-white font-bold">{maskedEmail}</strong>
-            </span>
+            {recipientNotice ? (
+              recipientNotice
+            ) : (
+              <span>
+                Sent to <strong className="text-white font-bold">{maskedEmail}</strong>
+              </span>
+            )}
           </div>
-          <span className="text-[10px] text-slate-300 font-mono">
-            From: {senderEmail}
-          </span>
+          {!hideSenderEmail && senderEmail && (
+            <span className="text-[10px] text-slate-300 font-mono">
+              From: {senderEmail}
+            </span>
+          )}
         </div>
 
         {/* 6-Digit Verification Boxes */}
@@ -279,7 +291,7 @@ export const OtpCodeCard: React.FC<OtpCodeCardProps> = ({
             className={`w-full py-2.5 px-4 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-lg ${palette.button}`}
           >
             <CheckCircle2 className="w-4 h-4" />
-            <span>{verifying ? 'Verifying 6-Digit Code...' : verifyButtonLabel}</span>
+            <span>{verifying ? verifyingLabel : verifyButtonLabel}</span>
           </button>
 
           <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">

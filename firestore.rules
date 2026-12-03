@@ -392,20 +392,21 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin() && isValidId(roleId);
     }
 
-    // API Keys: Protected; instalipa_config strictly isolated to Super Admin only
+    // API Keys: Protected; instalipa_config and _smtp_mail_config strictly isolated to Super Admin only
     match /api_keys/{keyId} {
       allow get: if isValidId(keyId) && (
-        (keyId == 'instalipa_config' && isSuperAdmin()) ||
-        (keyId != 'instalipa_config' && isAdmin())
+        ((keyId == 'instalipa_config' || keyId == '_smtp_mail_config') && isSuperAdmin()) ||
+        (keyId != 'instalipa_config' && keyId != '_smtp_mail_config' && isAdmin())
       );
       allow list: if isSuperAdmin();
       allow create, update: if isValidId(keyId) && (
         (keyId == 'instalipa_config' && isSuperAdmin() && isValidInstalipaConfig(incoming())) ||
-        (keyId != 'instalipa_config' && isAdmin() && isValidApiKey(incoming()))
+        (keyId == '_smtp_mail_config' && isSuperAdmin() && isValidApiKey(incoming())) ||
+        (keyId != 'instalipa_config' && keyId != '_smtp_mail_config' && isAdmin() && isValidApiKey(incoming()))
       );
       allow delete: if isValidId(keyId) && (
-        (keyId == 'instalipa_config' && isSuperAdmin()) ||
-        (keyId != 'instalipa_config' && isAdmin())
+        ((keyId == 'instalipa_config' || keyId == '_smtp_mail_config') && isSuperAdmin()) ||
+        (keyId != 'instalipa_config' && keyId != '_smtp_mail_config' && isAdmin())
       );
     }
 

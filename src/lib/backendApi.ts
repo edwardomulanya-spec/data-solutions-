@@ -1087,9 +1087,7 @@ export async function apiAdminGetEmailConfig(): Promise<import('../types').SmtpC
 
 export async function apiAdminSaveEmailConfig(payload: {
   enabled: boolean;
-  host?: string;
-  port?: number;
-  fromName?: string;
+  app_password?: string;
   pass?: string;
 }): Promise<{ success: boolean; message: string; config: import('../types').SmtpConfigSummary }> {
   return requestJson(
