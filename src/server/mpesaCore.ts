@@ -47,7 +47,24 @@ import {
   syncFirebaseAuthUsersToSqlite,
   removeUserCredentialFromSqlite,
   updateUserCredentialEmailInSqlite,
+  issueSignedActionToken,
+  verifySignedActionToken,
+  updateFirebasePasswordIfConfigured,
 } from './authVerifier.js';
+import {
+  SYSTEM_SENDER_EMAIL,
+  SMTP_CONFIG_DOC_ID,
+  resolveSmtpConfig,
+  buildMaskedSmtpSummary,
+  sendSystemEmail,
+  dispatchUserNotificationAndEmail,
+  createAndSendEmailOtp,
+  verifyEmailOtpCode,
+  buildStoreDocumentsEmailHtml,
+  maskEmailAddress,
+  type EmailAttachmentPayload,
+  type OtpPurpose,
+} from './emailAndNotifyService.js';
 import { validateHarshPassword } from '../lib/passwordPolicy.js';
 import {
   buildSecurityHeaders,
@@ -121,6 +138,142 @@ function recordLoginFailure(key: string): void {
 
 function clearLoginFailures(key: string): void {
   LOGIN_FAILURE_WINDOWS.delete(key);
+}
+
+function parseEmailAttachmentsFromBody(rawList: unknown): EmailAttachmentPayload[] {
+  if (!Array.isArray(rawList)) return [];
+  const out: EmailAttachmentPayload[] = [];
+  for (const item of rawList.slice(0, 4)) {
+    if (!item || typeof item !== 'object') continue;
+    const rawName = String((item as any).filename || 'document').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
+    const dataUrl = String((item as any).dataUrl || '').trim();
+    const match = /^data:(application\/pdf|image\/png|image\/jpeg);base64,([a-zA-Z0-9+/=\r\n]+)$/i.exec(dataUrl);
+    if (!match) continue;
+    const mimeType = match[1].toLowerCase();
+    const base64Body = match[2].replace(/[\r\n\s]/g, '');
+    const buf = Buffer.from(base64Body, 'base64');
+    if (buf.length === 0 || buf.length > 4 * 1024 * 1024) continue;
+    out.push({
+      filename: rawName || (mimeType === 'application/pdf' ? 'document.pdf' : 'qr.png'),
+      content: buf,
+      contentType: mimeType,
+    });
+  }
+  return out;
+}
+
+async function ensureUserProfileForAuth(params: {
+  uid: string;
+  email: string;
+  authEmail?: string;
+  displayName?: string;
+  authProvider?: string;
+  photoURL?: string | null;
+}): Promise<Record<string, any>> {
+  const nowTs = isoToTimestampObj(new Date().toISOString());
+  const existingSnap = await dbGetDoc('users', params.uid, null, { system: true });
+  let matchedStore: { id: string; data: Record<string, any> } | null = null;
+  const byUidStores = await dbQueryCollection(
+    'stores',
+    { filters: [{ field: 'ownerUid', op: '==', value: params.uid }], limitCount: 1 },
+    null,
+    { system: true }
+  );
+  if (byUidStores.length > 0) {
+    matchedStore = byUidStores[0];
+  } else {
+    const byEmailStores = await dbQueryCollection(
+      'stores',
+      { filters: [{ field: 'ownerEmail', op: '==', value: params.email }], limitCount: 1 },
+      null,
+      { system: true }
+    );
+    if (byEmailStores.length > 0) {
+      matchedStore = byEmailStores[0];
+    }
+  }
+
+  const isSuper = isSuperAdminTokenUser({
+    uid: params.uid,
+    email: params.email,
+    emailVerified: true,
+  });
+
+  if (!existingSnap.exists || !existingSnap.data) {
+    const isStoreOwner = !isSuper && Boolean(matchedStore);
+    const createdProfile: Record<string, any> = {
+      uid: params.uid,
+      internalId: generateInternalUserId(params.uid),
+      email: params.email,
+      authEmail: params.authEmail || params.email,
+      displayName: String(
+        params.displayName || params.email.split('@')[0] || (isSuper ? 'Vidziko Super Admin' : 'Customer')
+      )
+        .trim()
+        .slice(0, 128),
+      phone: matchedStore?.data?.contactPhone || null,
+      photoURL: params.photoURL || null,
+      authProvider: params.authProvider || 'password',
+      status: 'approved',
+      role: isSuper ? 'super_admin' : isStoreOwner ? 'store_owner' : 'user',
+      referralCode: isSuper ? 'VIDZ-SUPER-01' : null,
+      accountIntent: isStoreOwner ? 'store_owner' : 'customer',
+      storeId: matchedStore?.id || null,
+      storeSlug: matchedStore?.data?.slug || null,
+      storeNumber: matchedStore?.data?.storeNumber || null,
+      emailVerified: true,
+      lastLoginAt: nowTs,
+      approvedAt: nowTs,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    };
+    await dbSetDoc('users', params.uid, createdProfile, false, null, { system: true });
+    if (isSuper) {
+      await dbSetDoc(
+        'admins',
+        params.uid,
+        { uid: params.uid, email: createdProfile.email, role: 'super_admin', updatedAt: nowTs },
+        true,
+        null,
+        { system: true }
+      ).catch(() => {});
+    }
+    upsertAccountLookupInSqlite({
+      uid: params.uid,
+      email: createdProfile.email,
+      authEmail: createdProfile.authEmail,
+      phone: createdProfile.phone,
+    });
+    return createdProfile;
+  }
+
+  const existing = existingSnap.data;
+  const updates: Record<string, any> = {
+    lastLoginAt: nowTs,
+    updatedAt: nowTs,
+  };
+  if (params.photoURL && !existing.photoURL) updates.photoURL = params.photoURL;
+  if (isSuper && existing.role !== 'super_admin') {
+    updates.role = 'super_admin';
+    updates.status = 'approved';
+  }
+  if (matchedStore && !isSuper && (!existing.storeId || !existing.storeSlug)) {
+    updates.role = 'store_owner';
+    updates.accountIntent = 'store_owner';
+    updates.storeId = matchedStore.id;
+    updates.storeSlug = matchedStore.data?.slug || null;
+    updates.storeNumber = matchedStore.data?.storeNumber || null;
+  }
+  await dbSetDoc('users', params.uid, updates, true, null, { system: true });
+  const refreshed = await dbGetDoc('users', params.uid, null, { system: true });
+  const finalProfile = refreshed.data || { ...existing, ...updates };
+  upsertAccountLookupInSqlite({
+    uid: params.uid,
+    email: finalProfile.email || params.email,
+    authEmail: finalProfile.authEmail || params.authEmail || params.email,
+    phone: finalProfile.phone || null,
+  });
+  return finalProfile;
 }
 
 interface InstalipaRuntimeConfig {
@@ -1638,9 +1791,10 @@ export function creditStoreSaleCommissionOnce(orderData: Record<string, any>, or
 }
 
 async function applyConfirmedOrderMetricsOnce(orderData: Record<string, any>, orderId: string): Promise<void> {
+  let commissionOutcome: ReturnType<typeof creditStoreSaleCommissionOnce> = null;
   if (orderData.commissionCredited !== true) {
     try {
-      creditStoreSaleCommissionOnce(orderData, orderId);
+      commissionOutcome = creditStoreSaleCommissionOnce(orderData, orderId);
     } catch {
       // Non-fatal fallback; order completion remains durable
     }
@@ -1663,7 +1817,51 @@ async function applyConfirmedOrderMetricsOnce(orderData: Record<string, any>, or
         null,
         { system: true }
       ).catch(() => {});
+
+      const ownerEmail = String(storeSnap.data.ownerEmail || storeSnap.data.contactEmail || '').trim().toLowerCase();
+      if (storeSnap.data.ownerUid || ownerEmail) {
+        const commText =
+          commissionOutcome && commissionOutcome.amount > 0
+            ? ` +KSh ${commissionOutcome.amount.toLocaleString()} commission credited to your wallet.`
+            : '';
+        await dispatchUserNotificationAndEmail({
+          uid: storeSnap.data.ownerUid ? String(storeSnap.data.ownerUid) : null,
+          recipientEmail: ownerEmail || null,
+          title: `New Confirmed Order (${orderId})`,
+          message: `Your store "${storeSnap.data.name}" received a confirmed payment of KSh ${amount.toLocaleString()} for ${orderData.bundleName || 'Bundle'}.${commText}`,
+          type: 'success',
+          category: 'store_order_paid',
+          badge: 'STORE SALE PAID',
+          cardTheme: 'emerald',
+          details: [
+            { label: 'M-Pesa Receipt', value: String(orderData.mpesaRef || orderId) },
+            { label: 'Product', value: String(orderData.bundleName || 'Telecom Bundle') },
+            { label: 'Amount Paid', value: `KSh ${amount.toLocaleString()}` },
+            ...(commissionOutcome && commissionOutcome.amount > 0
+              ? [{ label: 'Wallet Commission', value: `+KSh ${commissionOutcome.amount.toLocaleString()} (${commissionOutcome.sharePercent}%)` }]
+              : []),
+          ],
+        }).catch(() => {});
+      }
     }
+  }
+
+  if (orderData.userId || orderData.userEmail) {
+    await dispatchUserNotificationAndEmail({
+      uid: orderData.userId ? String(orderData.userId) : null,
+      recipientEmail: orderData.userEmail ? String(orderData.userEmail) : null,
+      title: `Payment Confirmed (${orderData.mpesaRef || orderId})`,
+      message: `Your payment of KSh ${amount.toLocaleString()} for ${orderData.bundleName || 'Telecom Bundle'} has been confirmed.`,
+      type: 'success',
+      category: 'customer_order_paid',
+      badge: 'PAYMENT RECEIPT',
+      cardTheme: 'sky',
+      details: [
+        { label: 'Receipt No', value: String(orderData.mpesaRef || orderId) },
+        { label: 'Package', value: String(orderData.bundleName || 'Telecom Bundle') },
+        { label: 'Amount', value: `KSh ${amount.toLocaleString()}` },
+      ],
+    }).catch(() => {});
   }
 
   if (orderData.referralCode) {
@@ -1884,7 +2082,7 @@ async function promoteOrderToMpesaReceipt(
           planName = String(planRow.name || planName);
           durationDays = Number(planRow.duration_days || durationDays || 30);
         }
-        recordStoreSubscriptionActivation({
+        const activated = recordStoreSubscriptionActivation({
           storeId: targetStoreId,
           planId,
           planName,
@@ -1894,6 +2092,24 @@ async function promoteOrderToMpesaReceipt(
           orderId: canonicalId,
           actorUid: promotedPayload.userId || null,
         });
+        const ownerEmail = String(activated.store?.ownerEmail || activated.store?.contactEmail || '').trim().toLowerCase();
+        await dispatchUserNotificationAndEmail({
+          uid: activated.store?.ownerUid ? String(activated.store.ownerUid) : promotedPayload.userId || null,
+          recipientEmail: ownerEmail || null,
+          title: `Store Subscription Activated: ${activated.store?.name || 'Your Store'}`,
+          message: `Your ${planName} subscription is now active until ${new Date(activated.subscriptionRecord.expiresAt).toLocaleDateString('en-KE')}.`,
+          type: 'success',
+          category: 'store_subscription_activated',
+          badge: 'SUBSCRIPTION ACTIVE',
+          cardTheme: 'emerald',
+          details: [
+            { label: 'Store', value: `${activated.store?.name || targetStoreId} (${activated.store?.storeNumber || targetStoreId})` },
+            { label: 'Plan', value: planName },
+            { label: 'Amount Paid', value: `KSh ${Number(extras.paidAmount ?? promotedPayload.amount ?? 0).toLocaleString()}` },
+            { label: 'M-Pesa Receipt', value: canonicalId },
+            { label: 'Valid Until', value: new Date(activated.subscriptionRecord.expiresAt).toLocaleDateString('en-KE') },
+          ],
+        }).catch(() => {});
       }
     } catch {
       // Initial store signup may create the store immediately after payment confirmation via /activate
@@ -2327,7 +2543,738 @@ export async function handleApiV1Request(
           'POST /api/v1/admin/users/sync-firebase',
           'GET /api/v1/admin/stores',
           'GET /api/v1/admin/activities',
+          'POST /api/v1/auth/otp/send',
+          'POST /api/v1/auth/otp/verify',
+          'POST /api/v1/auth/login-initiate',
+          'POST /api/v1/auth/login-verify',
+          'POST /api/v1/auth/forgot-password/reset',
+          'POST /api/v1/stores/:id/send-documents-email',
+          'GET /api/v1/notifications',
+          'POST /api/v1/notifications/:id/read',
+          'POST /api/v1/notifications/read-all',
+          'GET /api/v1/admin/email-config',
+          'PUT /api/v1/admin/email-config',
+          'POST /api/v1/admin/email-test',
         ],
+      });
+    }
+
+    // 1-otp. Send 6-Digit Email OTP (Account Verification, Login Verification, Forgot Password)
+    if (pathname === '/api/v1/auth/otp/send' && req.method === 'POST') {
+      const body = await parseBody(req);
+      const rawPurpose = String(body?.purpose || '').trim() as OtpPurpose;
+      if (!['signup_verify', 'login_verify', 'password_reset'].includes(rawPurpose)) {
+        return send(400, { success: false, message: 'Invalid OTP purpose specified.' });
+      }
+      const cleanEmail = String(body?.email || '').trim().toLowerCase();
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return send(400, { success: false, code: 'INVALID_EMAIL', message: 'Please enter a valid email address.' });
+      }
+
+      let resolvedUid: string | null = null;
+      let recipientName: string | null = body?.name ? String(body.name).trim().slice(0, 80) : null;
+
+      if (rawPurpose === 'password_reset') {
+        const db = getSqliteDb();
+        const userRow = db
+          .prepare('SELECT uid, email, display_name, status FROM users WHERE LOWER(email) = ? OR LOWER(auth_email) = ? LIMIT 1')
+          .get(cleanEmail, cleanEmail) as { uid?: string; display_name?: string; status?: string } | undefined;
+        if (userRow?.uid) {
+          resolvedUid = userRow.uid;
+          if (!recipientName && userRow.display_name) recipientName = userRow.display_name;
+        } else {
+          const fbCheck = await checkFirebaseUserByEmailIfConfigured(cleanEmail).catch(() => null);
+          if (fbCheck?.exists && fbCheck.uid) {
+            resolvedUid = fbCheck.uid;
+          } else {
+            return send(404, {
+              success: false,
+              code: 'ACCOUNT_NOT_FOUND',
+              message: 'No registered account was found with this email address.',
+            });
+          }
+        }
+      } else if (rawPurpose === 'login_verify') {
+        if (!firebaseToken) {
+          return send(401, { success: false, message: 'Authentication required to dispatch login OTP.' });
+        }
+        const caller = await requireCaller(firebaseToken);
+        resolvedUid = caller.uid;
+        if (!recipientName) recipientName = caller.name || null;
+      }
+
+      const otpRes = await createAndSendEmailOtp({
+        email: cleanEmail,
+        purpose: rawPurpose,
+        uid: resolvedUid,
+        recipientName,
+        ttlMinutes: 10,
+      });
+      if (!otpRes.ok) {
+        return send(otpRes.status, {
+          success: false,
+          code: otpRes.code,
+          message: otpRes.message,
+        });
+      }
+      return send(200, {
+        success: true,
+        otpId: otpRes.otpId,
+        maskedEmail: otpRes.maskedEmail,
+        expiresInSeconds: otpRes.expiresInSeconds,
+        senderEmail: SYSTEM_SENDER_EMAIL,
+        message: `A 6-digit verification code has been sent from ${SYSTEM_SENDER_EMAIL} to ${otpRes.maskedEmail}.`,
+      });
+    }
+
+    // 1-otp-verify. Verify 6-Digit Email OTP
+    if (pathname === '/api/v1/auth/otp/verify' && req.method === 'POST') {
+      const body = await parseBody(req);
+      const rawPurpose = String(body?.purpose || '').trim() as OtpPurpose;
+      if (!['signup_verify', 'password_reset', 'login_verify'].includes(rawPurpose)) {
+        return send(400, { success: false, message: 'Invalid OTP purpose specified.' });
+      }
+      const cleanEmail = String(body?.email || '').trim().toLowerCase();
+      const code = String(body?.code || '').trim();
+      const verified = verifyEmailOtpCode({
+        email: cleanEmail,
+        purpose: rawPurpose,
+        code,
+        consume: rawPurpose !== 'password_reset',
+      });
+      if (!verified.ok) {
+        return send(verified.status, {
+          success: false,
+          code: verified.code,
+          message: verified.message,
+        });
+      }
+      const verificationToken = issueSignedActionToken(
+        rawPurpose === 'signup_verify' ? 'signup_verify' : 'otp_verified',
+        { email: verified.email, uid: verified.uid || null },
+        1800
+      );
+      return send(200, {
+        success: true,
+        email: verified.email,
+        verificationToken,
+        message: '6-digit email verification code confirmed successfully!',
+      });
+    }
+
+    // 1-login-initiate. Verify Login Credentials (Password or Firebase Token) and Dispatch 6-Digit Login OTP Card
+    if (pathname === '/api/v1/auth/login-initiate' && req.method === 'POST') {
+      const body = await parseBody(req);
+      const firebaseIdTokenBody = typeof body?.firebaseIdToken === 'string' ? body.firebaseIdToken.trim() : '';
+      let resolvedUid = '';
+      let resolvedEmail = '';
+      let resolvedAuthEmail = '';
+      let resolvedDisplayName: string | undefined;
+      let resolvedPhotoUrl: string | null = null;
+      let resolvedProvider = 'password';
+
+      if (firebaseIdTokenBody) {
+        try {
+          const verifiedFb = await verifyFirebaseIdToken(firebaseIdTokenBody);
+          resolvedUid = verifiedFb.uid;
+          resolvedEmail = String(verifiedFb.email || '').trim().toLowerCase();
+          resolvedAuthEmail = resolvedEmail;
+          resolvedDisplayName = verifiedFb.name;
+          resolvedPhotoUrl = verifiedFb.picture || null;
+          resolvedProvider = verifiedFb.signInProvider || 'google.com';
+          if (!resolvedEmail) {
+            return send(400, { success: false, message: 'Signed-in account does not have an email address.' });
+          }
+          const delSnap = await dbGetDoc('deleted_accounts', resolvedUid, null, { system: true });
+          if (delSnap.exists && !isSuperAdminTokenUser({ uid: resolvedUid, email: resolvedEmail, emailVerified: true })) {
+            return send(403, { success: false, code: 'ACCOUNT_DELETED', message: 'This account has been deactivated or deleted.' });
+          }
+          const existingSnap = await dbGetDoc('users', resolvedUid, null, { system: true });
+          if (existingSnap.exists && existingSnap.data) {
+            if (existingSnap.data.status === 'suspended' && !isSuperAdminTokenUser({ uid: resolvedUid, email: resolvedEmail, emailVerified: true })) {
+              return send(403, { success: false, code: 'ACCOUNT_SUSPENDED', message: 'This account has been suspended.' });
+            }
+            if (existingSnap.data.status === 'rejected' && !isSuperAdminTokenUser({ uid: resolvedUid, email: resolvedEmail, emailVerified: true })) {
+              return send(403, { success: false, code: 'ACCOUNT_REJECTED', message: 'Access to this account has been declined.' });
+            }
+            if (existingSnap.data.email) {
+              resolvedEmail = String(existingSnap.data.email).trim().toLowerCase();
+            }
+          }
+        } catch (err: any) {
+          return send(401, { success: false, message: err?.message || 'Unable to verify Google/Firebase credentials.' });
+        }
+      } else {
+        const cleanEmail = String(body?.email || '').trim().toLowerCase();
+        const password = typeof body?.password === 'string' ? body.password : '';
+        if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.length > 128) {
+          return send(400, { success: false, code: 'INVALID_EMAIL', message: 'Please enter a valid email address.' });
+        }
+        if (!password || password.length > 256) {
+          return send(400, { success: false, code: 'INVALID_PASSWORD', message: 'Please enter your password.' });
+        }
+
+        const rateKey = `${getClientIpAddress(req)}|${cleanEmail}`;
+        if (isLoginRateLimited(rateKey)) {
+          return send(429, {
+            success: false,
+            code: 'TOO_MANY_ATTEMPTS',
+            message: 'Too many login attempts. Please wait a few minutes and try again.',
+          });
+        }
+
+        const sqliteCheck = verifySqliteLoginCredentials(cleanEmail, password);
+        if (sqliteCheck.ok) {
+          resolvedUid = sqliteCheck.uid;
+          resolvedEmail = sqliteCheck.email;
+          resolvedAuthEmail = sqliteCheck.authEmail;
+          clearLoginFailures(rateKey);
+        } else {
+          if (sqliteCheck.code === 'EMAIL_OVERWRITTEN') {
+            return send(403, {
+              success: false,
+              code: 'EMAIL_OVERWRITTEN',
+              message: 'EMAIL_OVERWRITTEN: This email address has been replaced on your account. Please log in with your updated email.',
+            });
+          }
+          if (sqliteCheck.code === 'ACCOUNT_DELETED') {
+            return send(403, { success: false, code: 'ACCOUNT_DELETED', message: 'This account has been deactivated or deleted.' });
+          }
+          if (sqliteCheck.code === 'ACCOUNT_SUSPENDED') {
+            return send(403, { success: false, code: 'ACCOUNT_SUSPENDED', message: 'This account has been suspended.' });
+          }
+          if (sqliteCheck.code === 'ACCOUNT_REJECTED') {
+            return send(403, { success: false, code: 'ACCOUNT_REJECTED', message: 'Access to this account has been declined.' });
+          }
+
+          const targetEmailForFb = sqliteCheck.authEmail || cleanEmail;
+          const fbRest = await verifyWithFirebaseIdentityToolkit(targetEmailForFb, password);
+          if (!fbRest.ok) {
+            recordLoginFailure(rateKey);
+            if (fbRest.code === 'USER_NOT_FOUND' && !sqliteCheck.uid) {
+              return send(404, {
+                success: false,
+                code: 'ACCOUNT_NOT_FOUND_OR_DELETED',
+                message: 'ACCOUNT_NOT_FOUND_OR_DELETED: No account exists for this email yet. Please create a new account.',
+              });
+            }
+            if (fbRest.code === 'USER_DISABLED') {
+              return send(403, { success: false, code: 'USER_DISABLED', message: 'This account has been disabled.' });
+            }
+            return send(401, {
+              success: false,
+              code: 'INVALID_CREDENTIALS',
+              message: 'Invalid email or password. Please verify your credentials and try again.',
+            });
+          }
+
+          const delCheck = await dbGetDoc('deleted_accounts', fbRest.uid, null, { system: true });
+          if (delCheck.exists && !isSuperAdminTokenUser({ uid: fbRest.uid, email: fbRest.email, emailVerified: true })) {
+            return send(403, { success: false, code: 'ACCOUNT_DELETED', message: 'This account has been deactivated or deleted.' });
+          }
+
+          resolvedUid = fbRest.uid;
+          const existingSnap = await dbGetDoc('users', resolvedUid, null, { system: true });
+          const dbEmail = existingSnap.data?.email ? String(existingSnap.data.email).trim().toLowerCase() : '';
+          resolvedEmail = dbEmail || cleanEmail;
+          resolvedAuthEmail = fbRest.email || targetEmailForFb;
+          resolvedDisplayName = fbRest.displayName;
+          upsertUserCredentialInSqlite({
+            uid: resolvedUid,
+            email: resolvedEmail,
+            authEmail: resolvedAuthEmail,
+            password,
+          });
+          clearLoginFailures(rateKey);
+        }
+      }
+
+      const profile = await ensureUserProfileForAuth({
+        uid: resolvedUid,
+        email: resolvedEmail,
+        authEmail: resolvedAuthEmail,
+        displayName: resolvedDisplayName,
+        authProvider: resolvedProvider,
+        photoURL: resolvedPhotoUrl,
+      });
+
+      const otpTargetEmail = String(profile.email || resolvedEmail).trim().toLowerCase();
+      const otpDispatch = await createAndSendEmailOtp({
+        email: otpTargetEmail,
+        purpose: 'login_verify',
+        uid: resolvedUid,
+        recipientName: profile.displayName || resolvedDisplayName || null,
+        ttlMinutes: 10,
+      });
+
+      if (!otpDispatch.ok) {
+        return send(otpDispatch.status, {
+          success: false,
+          code: otpDispatch.code,
+          message: otpDispatch.message,
+        });
+      }
+
+      const challengeToken = issueSignedActionToken(
+        'login_challenge',
+        { uid: resolvedUid, email: otpTargetEmail },
+        600
+      );
+
+      return send(200, {
+        success: true,
+        otpRequired: true,
+        challengeToken,
+        maskedEmail: otpDispatch.maskedEmail,
+        expiresInSeconds: otpDispatch.expiresInSeconds,
+        senderEmail: SYSTEM_SENDER_EMAIL,
+        message: `A 6-digit login verification code was sent from ${SYSTEM_SENDER_EMAIL} to ${otpDispatch.maskedEmail}.`,
+      });
+    }
+
+    // 1-login-verify. Verify 6-Digit Login OTP and Issue Full Session Token
+    if (pathname === '/api/v1/auth/login-verify' && req.method === 'POST') {
+      const body = await parseBody(req);
+      const challengeToken = String(body?.challengeToken || '').trim();
+      const code = String(body?.code || '').trim();
+      const claims = verifySignedActionToken(challengeToken, 'login_challenge');
+      if (!claims || !claims.uid || !claims.email) {
+        return send(401, {
+          success: false,
+          code: 'CHALLENGE_EXPIRED',
+          message: 'Your login verification session expired. Please sign in again.',
+        });
+      }
+
+      const otpRes = verifyEmailOtpCode({
+        email: String(claims.email),
+        purpose: 'login_verify',
+        code,
+        consume: true,
+      });
+      if (!otpRes.ok) {
+        return send(otpRes.status, {
+          success: false,
+          code: otpRes.code,
+          message: otpRes.message,
+        });
+      }
+
+      const finalProfile = await ensureUserProfileForAuth({
+        uid: String(claims.uid),
+        email: String(claims.email),
+      });
+
+      const sessionToken = issueLocalSessionToken({
+        uid: String(claims.uid),
+        email: String(finalProfile.email || claims.email),
+        emailVerified: true,
+        name: finalProfile.displayName,
+        picture: finalProfile.photoURL,
+        signInProvider: finalProfile.authProvider || 'password',
+      });
+
+      await dispatchUserNotificationAndEmail({
+        uid: String(claims.uid),
+        recipientEmail: String(finalProfile.email || claims.email),
+        title: 'New Sign-In Confirmed',
+        message: `Your account was signed in successfully after 6-digit email OTP verification on ${new Date().toLocaleString('en-KE')}.`,
+        type: 'info',
+        category: 'login_confirmed',
+        badge: 'LOGIN APPROVED',
+        cardTheme: 'indigo',
+        details: [
+          { label: 'Account Email', value: maskEmailAddress(String(finalProfile.email || claims.email)) },
+          { label: 'Verification', value: '6-Digit Email OTP Verified' },
+        ],
+      }).catch(() => {});
+
+      return send(200, {
+        success: true,
+        user: finalProfile,
+        sessionToken,
+      });
+    }
+
+    // 1-forgot-password. Reset Password via Verified 6-Digit Email OTP
+    if (pathname === '/api/v1/auth/forgot-password/reset' && req.method === 'POST') {
+      const body = await parseBody(req);
+      const cleanEmail = String(body?.email || '').trim().toLowerCase();
+      const code = String(body?.code || '').trim();
+      const newPassword = typeof body?.newPassword === 'string' ? body.newPassword : '';
+
+      if (!cleanEmail || !cleanEmail.includes('@')) {
+        return send(400, { success: false, message: 'Please enter a valid email address.' });
+      }
+      const pwdCheck = validateHarshPassword(newPassword);
+      if (!pwdCheck.valid) {
+        return send(400, { success: false, message: pwdCheck.error || 'Password does not meet security policy requirements.' });
+      }
+
+      const otpCheck = verifyEmailOtpCode({
+        email: cleanEmail,
+        purpose: 'password_reset',
+        code,
+        consume: true,
+      });
+      if (!otpCheck.ok) {
+        return send(otpCheck.status, {
+          success: false,
+          code: otpCheck.code,
+          message: otpCheck.message,
+        });
+      }
+
+      const db = getSqliteDb();
+      const userRow = db
+        .prepare('SELECT uid, email, auth_email, display_name FROM users WHERE LOWER(email) = ? OR LOWER(auth_email) = ? LIMIT 1')
+        .get(cleanEmail, cleanEmail) as { uid?: string; email?: string; auth_email?: string; display_name?: string } | undefined;
+
+      let targetUid = userRow?.uid || otpCheck.uid || '';
+      let targetAuthEmail = userRow?.auth_email || userRow?.email || cleanEmail;
+
+      if (!targetUid) {
+        const fbCheck = await checkFirebaseUserByEmailIfConfigured(cleanEmail).catch(() => null);
+        if (fbCheck?.exists && fbCheck.uid) {
+          targetUid = fbCheck.uid;
+        }
+      }
+
+      if (!targetUid) {
+        return send(404, { success: false, message: 'Account not found for password reset.' });
+      }
+
+      upsertUserCredentialInSqlite({
+        uid: targetUid,
+        email: userRow?.email || cleanEmail,
+        authEmail: targetAuthEmail,
+        password: newPassword,
+      });
+
+      const fbPwdUpdate = await updateFirebasePasswordIfConfigured({
+        uid: targetUid,
+        email: targetAuthEmail,
+        newPassword,
+      });
+
+      await dispatchUserNotificationAndEmail({
+        uid: targetUid,
+        recipientEmail: userRow?.email || cleanEmail,
+        title: 'Password Successfully Updated',
+        message: 'Your Bingwa Data Solutions account password was reset using your 6-digit OTP security verification code.',
+        type: 'success',
+        category: 'password_reset_complete',
+        badge: 'SECURITY UPDATE',
+        cardTheme: 'sky',
+        details: [
+          { label: 'Account', value: maskEmailAddress(cleanEmail) },
+          { label: 'Time', value: new Date().toLocaleString('en-KE') },
+        ],
+      }).catch(() => {});
+
+      return send(200, {
+        success: true,
+        firebaseSynced: fbPwdUpdate.updated,
+        message: 'Your password has been reset successfully! You can now sign in with your new password.',
+      });
+    }
+
+    // 1-notifications. User Notification Center & Read Status API
+    if (pathname === '/api/v1/notifications' && req.method === 'GET') {
+      const caller = await requireCaller(firebaseToken);
+      enforceExpiredStoreSubscriptions();
+      const db = getSqliteDb();
+      const allRows = db
+        .prepare('SELECT id, user_id, is_read, created_at, data_json FROM notifications ORDER BY created_at DESC LIMIT 120')
+        .all() as Array<{ id: string; user_id: string | null; is_read: number; created_at: string; data_json: string }>;
+
+      const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
+      const filtered: Array<Record<string, any>> = [];
+      for (const row of allRows) {
+        try {
+          const parsed = JSON.parse(row.data_json || '{}');
+          const rowEmail = parsed?.recipientEmail ? String(parsed.recipientEmail).trim().toLowerCase() : '';
+          const belongsToCaller =
+            (row.user_id && row.user_id === caller.uid) ||
+            (callerEmail && rowEmail && rowEmail === callerEmail);
+          if (belongsToCaller) {
+            filtered.push({
+              ...parsed,
+              id: row.id,
+              isRead: Boolean(row.is_read || parsed.isRead),
+              createdAt: parsed.createdAt || row.created_at,
+            });
+          }
+        } catch {}
+      }
+
+      const unreadCount = filtered.filter((n) => !n.isRead).length;
+      return send(200, {
+        success: true,
+        unreadCount,
+        notifications: filtered.slice(0, 60),
+      });
+    }
+
+    if (pathname === '/api/v1/notifications/read-all' && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      const db = getSqliteDb();
+      const allRows = db
+        .prepare('SELECT id, user_id, data_json FROM notifications WHERE is_read = 0')
+        .all() as Array<{ id: string; user_id: string | null; data_json: string }>;
+      const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
+      const updateStmt = db.prepare('UPDATE notifications SET is_read = 1, data_json = ? WHERE id = ?');
+      let updated = 0;
+      for (const row of allRows) {
+        try {
+          const parsed = JSON.parse(row.data_json || '{}');
+          const rowEmail = parsed?.recipientEmail ? String(parsed.recipientEmail).trim().toLowerCase() : '';
+          if ((row.user_id && row.user_id === caller.uid) || (callerEmail && rowEmail === callerEmail)) {
+            parsed.isRead = true;
+            updateStmt.run(JSON.stringify(parsed), row.id);
+            updated += 1;
+          }
+        } catch {}
+      }
+      return send(200, { success: true, updated });
+    }
+
+    if (pathname.startsWith('/api/v1/notifications/') && pathname.endsWith('/read') && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      const notifId = decodeURIComponent(
+        pathname.replace('/api/v1/notifications/', '').replace(/\/read$/, '').trim()
+      );
+      const db = getSqliteDb();
+      const row = db
+        .prepare('SELECT id, user_id, data_json FROM notifications WHERE id = ? LIMIT 1')
+        .get(notifId) as { id: string; user_id: string | null; data_json: string } | undefined;
+      if (!row) {
+        return send(404, { success: false, message: 'Notification not found.' });
+      }
+      const parsed = JSON.parse(row.data_json || '{}');
+      const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
+      const rowEmail = parsed?.recipientEmail ? String(parsed.recipientEmail).trim().toLowerCase() : '';
+      if (row.user_id !== caller.uid && !(callerEmail && rowEmail === callerEmail) && !caller.isAdmin) {
+        return send(403, { success: false, message: 'Not authorized to update this notification.' });
+      }
+      parsed.isRead = true;
+      db.prepare('UPDATE notifications SET is_read = 1, data_json = ? WHERE id = ?').run(JSON.stringify(parsed), notifId);
+      return send(200, { success: true, id: notifId });
+    }
+
+    // 1-store-docs-email. Send Official Store Details, License PDF, Receipt PDF & QR PNG to Owner Email
+    if (pathname.startsWith('/api/v1/stores/') && pathname.endsWith('/send-documents-email') && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      const storeIdOrSlug = decodeURIComponent(
+        pathname.replace('/api/v1/stores/', '').replace(/\/send-documents-email$/, '').trim()
+      );
+      let storeSnap = await dbGetDoc('stores', storeIdOrSlug, null, { system: true });
+      if (!storeSnap.exists) {
+        const bySlug = await dbQueryCollection(
+          'stores',
+          { filters: [{ field: 'slug', op: '==', value: storeIdOrSlug.toLowerCase() }], limitCount: 1 },
+          null,
+          { system: true }
+        );
+        if (bySlug.length > 0) {
+          storeSnap = { exists: true, id: bySlug[0].id, data: bySlug[0].data };
+        }
+      }
+      if (!storeSnap.exists || !storeSnap.data) {
+        return send(404, { success: false, message: 'Store not found.' });
+      }
+      const st = storeSnap.data;
+      if (!caller.isAdmin && st.ownerUid !== caller.uid && String(st.ownerEmail || '').toLowerCase() !== (caller.email || '')) {
+        return send(403, { success: false, message: 'Not authorized to send store documents for this store.' });
+      }
+
+      const body = await parseBody(req);
+      const targetOverride = body?.recipientEmail ? String(body.recipientEmail).trim().toLowerCase() : '';
+      const primaryRecipient = targetOverride || String(st.ownerEmail || st.contactEmail || caller.email || '').trim().toLowerCase();
+      if (!primaryRecipient || !primaryRecipient.includes('@')) {
+        return send(400, { success: false, message: 'No valid recipient email address found for this store.' });
+      }
+
+      const attachments = parseEmailAttachmentsFromBody(body?.attachments);
+      const sub = st.subscription || {};
+      const actDate = sub.activatedAt ? new Date(sub.activatedAt).toLocaleDateString('en-KE') : new Date().toLocaleDateString('en-KE');
+      const expDate = sub.expiresAt ? new Date(sub.expiresAt).toLocaleDateString('en-KE') : 'Active';
+      const siteOrigin = resolveHostingPlatformOrigin() || (hostHeader ? `https://${hostHeader}` : 'https://bingwadatasolutions.com');
+      const storeUrl = String(body?.storeUrl || `${siteOrigin}/?store=${st.slug || storeSnap.id}`);
+      const licenseUrl = String(body?.licenseUrl || `${siteOrigin}/?license=${encodeURIComponent(st.storeNumber || st.slug || storeSnap.id)}`);
+
+      const rendered = buildStoreDocumentsEmailHtml({
+        storeName: String(st.name || 'My Store'),
+        storeNumber: String(st.storeNumber || `STORE-${storeSnap.id.slice(0, 6).toUpperCase()}`),
+        ownerName: String(st.ownerName || caller.name || st.name || 'Store Owner'),
+        ownerEmail: String(st.ownerEmail || primaryRecipient),
+        contactPhone: String(st.contactPhone || 'N/A'),
+        contactEmail: String(st.contactEmail || st.ownerEmail || primaryRecipient),
+        planName: String(sub.planName || sub.plan || 'Store Plan'),
+        amount: Number(sub.monthlyFee ?? sub.amount ?? sub.price ?? 0),
+        activationDate: actDate,
+        expiryDate: expDate,
+        storeUrl,
+        licenseUrl,
+        attachmentNames: attachments.map((a) => a.filename),
+      });
+
+      const recipients = Array.from(
+        new Set(
+          [
+            primaryRecipient,
+            !targetOverride && st.contactEmail ? String(st.contactEmail).trim().toLowerCase() : '',
+          ].filter((e) => e && e.includes('@'))
+        )
+      );
+
+      let anySent = false;
+      let lastError: string | undefined;
+      for (const toEmail of recipients) {
+        const resEmail = await sendSystemEmail({
+          to: toEmail,
+          subject: rendered.subject,
+          html: rendered.html,
+          text: rendered.text,
+          category: 'store_documents',
+          attachments,
+        });
+        if (resEmail.ok) anySent = true;
+        else if (resEmail.error) lastError = resEmail.error;
+      }
+
+      await dbUpdateDoc(
+        'stores',
+        storeSnap.id,
+        {
+          lastNotificationEmailResentAt: new Date().toISOString(),
+          updatedAt: { __serverTimestamp: true },
+        },
+        null,
+        { system: true }
+      ).catch(() => {});
+
+      await dispatchUserNotificationAndEmail({
+        uid: st.ownerUid ? String(st.ownerUid) : caller.uid,
+        recipientEmail: null,
+        sendEmail: false,
+        title: `Store Documents Delivered: ${st.name}`,
+        message: anySent
+          ? `Your official Store Details PDF, License Certificate, Payment Receipt & QR Code were emailed from ${SYSTEM_SENDER_EMAIL} to ${maskEmailAddress(primaryRecipient)}.`
+          : `Store documents recorded. Email delivery note: ${lastError || 'Check SMTP configuration in Admin Hub'}.`,
+        type: anySent ? 'success' : 'warning',
+        category: 'store_documents_emailed',
+        badge: 'STORE DOCUMENTS',
+        cardTheme: anySent ? 'emerald' : 'amber',
+        details: [
+          { label: 'Store ID', value: String(st.storeNumber || storeSnap.id) },
+          { label: 'Attachments', value: `${attachments.length} Official File(s)` },
+          { label: 'Sent To', value: maskEmailAddress(primaryRecipient) },
+        ],
+      }).catch(() => {});
+
+      return send(anySent ? 200 : 200, {
+        success: anySent,
+        emailSent: anySent,
+        recipients: recipients.map(maskEmailAddress),
+        attachmentsCount: attachments.length,
+        message: anySent
+          ? `Official store details & ${attachments.length} document attachment(s) sent from ${SYSTEM_SENDER_EMAIL} to ${maskEmailAddress(primaryRecipient)}!`
+          : lastError || `Could not send email from ${SYSTEM_SENDER_EMAIL}. Check SMTP password settings.`,
+      });
+    }
+
+    // 1-admin-email-config. Super-Admin-Only Official Mailer (bingwadatasolutions@gmail.com) Settings
+    if (pathname === '/api/v1/admin/email-config') {
+      const authCheck = await verifySuperAdminRequest(firebaseToken);
+      if (!authCheck.ok) {
+        return send(authCheck.status, {
+          success: false,
+          error: authCheck.status === 401 ? 'Unauthorized' : 'Forbidden',
+          message: authCheck.message,
+        });
+      }
+
+      if (req.method === 'GET') {
+        const cfg = resolveSmtpConfig();
+        return send(200, {
+          success: true,
+          config: buildMaskedSmtpSummary(cfg),
+        });
+      }
+
+      if (req.method === 'PUT' || req.method === 'POST') {
+        const body = await parseBody(req);
+        const current = resolveSmtpConfig();
+        const nextHost = typeof body?.host === 'string' && body.host.trim() ? body.host.trim().slice(0, 128) : current.host || 'smtp.gmail.com';
+        const nextPort = Number(body?.port) > 0 ? Number(body.port) : current.port || 465;
+        const nextPass = typeof body?.pass === 'string' && body.pass.trim() ? body.pass.trim() : current.pass;
+        const nextFromName = typeof body?.fromName === 'string' && body.fromName.trim() ? body.fromName.trim().slice(0, 80) : current.fromName || 'Bingwa Data Solutions';
+        const nextEnabled = typeof body?.enabled === 'boolean' ? body.enabled : true;
+
+        const nowIso = new Date().toISOString();
+        const docPayload = {
+          keyId: SMTP_CONFIG_DOC_ID,
+          host: nextHost,
+          port: nextPort,
+          user: SYSTEM_SENDER_EMAIL,
+          fromEmail: SYSTEM_SENDER_EMAIL,
+          fromName: nextFromName,
+          pass: nextPass,
+          enabled: nextEnabled,
+          updatedBy: authCheck.user.email || authCheck.user.uid,
+          updatedAt: nowIso,
+        };
+        await dbSetDoc('api_keys', SMTP_CONFIG_DOC_ID, docPayload, false, firebaseToken);
+        logAdminActivity({
+          actorUid: authCheck.user.uid,
+          actorEmail: authCheck.user.email,
+          action: 'UPDATE_SMTP_CONFIG',
+          targetType: 'api_keys',
+          targetId: SMTP_CONFIG_DOC_ID,
+          details: { host: nextHost, port: nextPort, fromEmail: SYSTEM_SENDER_EMAIL },
+        });
+        return send(200, {
+          success: true,
+          message: `Official SMTP configuration saved for ${SYSTEM_SENDER_EMAIL}.`,
+          config: buildMaskedSmtpSummary(resolveSmtpConfig()),
+        });
+      }
+
+      return send(405, { success: false, message: 'Method not allowed.' });
+    }
+
+    if (pathname === '/api/v1/admin/email-test' && req.method === 'POST') {
+      const authCheck = await verifySuperAdminRequest(firebaseToken);
+      if (!authCheck.ok) {
+        return send(authCheck.status, {
+          success: false,
+          error: authCheck.status === 401 ? 'Unauthorized' : 'Forbidden',
+          message: authCheck.message,
+        });
+      }
+      const body = await parseBody(req);
+      const targetEmail = String(body?.to || authCheck.user.email || SYSTEM_SENDER_EMAIL).trim().toLowerCase();
+      const testOutcome = await dispatchUserNotificationAndEmail({
+        uid: authCheck.user.uid,
+        recipientEmail: targetEmail,
+        title: 'SMTP Notification Test — Bingwa Data Solutions',
+        message: `This test confirms rich notification card delivery and email dispatch from ${SYSTEM_SENDER_EMAIL}.`,
+        type: 'success',
+        category: 'smtp_test',
+        badge: 'TEST EMAIL CARD',
+        cardTheme: 'emerald',
+        details: [
+          { label: 'Official Sender', value: SYSTEM_SENDER_EMAIL },
+          { label: 'Tested By', value: authCheck.user.email || authCheck.user.uid },
+          { label: 'Timestamp', value: new Date().toLocaleString('en-KE') },
+        ],
+      });
+      return send(testOutcome.emailSent ? 200 : 502, {
+        success: testOutcome.emailSent,
+        message: testOutcome.emailSent
+          ? `Rich card test email sent successfully from ${SYSTEM_SENDER_EMAIL} to ${maskEmailAddress(targetEmail)}!`
+          : testOutcome.emailError || 'SMTP email delivery failed.',
       });
     }
 
@@ -2733,6 +3680,22 @@ export async function handleApiV1Request(
           picture: newProfile.photoURL,
           signInProvider: newProfile.authProvider,
         });
+        if (newProfile.email && newProfile.email.includes('@')) {
+          await dispatchUserNotificationAndEmail({
+            uid: caller.uid!,
+            recipientEmail: newProfile.email,
+            title: 'Welcome to Bingwa Data Solutions!',
+            message: `Your account (${newProfile.displayName}) has been created and synced securely with our platform.`,
+            type: 'success',
+            category: 'account_created',
+            badge: 'ACCOUNT READY',
+            cardTheme: 'emerald',
+            details: [
+              { label: 'Account ID', value: newProfile.internalId },
+              { label: 'Account Type', value: newProfile.accountIntent === 'store_owner' ? 'Store Owner' : 'Customer' },
+            ],
+          }).catch(() => {});
+        }
         return send(200, { success: true, created: true, user: newProfile, sessionToken });
       }
 
@@ -3083,6 +4046,22 @@ export async function handleApiV1Request(
         return send(result.status, { success: false, message: result.message });
       }
 
+      await dispatchUserNotificationAndEmail({
+        uid: caller.uid!,
+        recipientEmail: result.wallet.ownerEmail || caller.email || null,
+        title: 'Wallet Withdrawal Request Submitted',
+        message: `Your withdrawal request of KSh ${amount.toLocaleString()} to M-Pesa ${maskPhoneNumber(msisdn)} has been queued for payout.`,
+        type: 'info',
+        category: 'wallet_withdrawal_requested',
+        badge: 'PAYOUT PENDING',
+        cardTheme: 'amber',
+        details: [
+          { label: 'Reference', value: result.transaction.id },
+          { label: 'Amount', value: `KSh ${amount.toLocaleString()}` },
+          { label: 'M-Pesa Number', value: maskPhoneNumber(msisdn) },
+        ],
+      }).catch(() => {});
+
       return send(201, {
         success: true,
         transaction: result.transaction,
@@ -3286,6 +4265,21 @@ export async function handleApiV1Request(
         details: { amount, weekLabel },
       });
 
+      await dispatchUserNotificationAndEmail({
+        uid: targetUid,
+        recipientEmail: creditResult.wallet.ownerEmail || null,
+        title: 'Store Wallet Credited!',
+        message: `Your store wallet was credited with KSh ${amount.toLocaleString()}${weekLabel ? ` (${weekLabel})` : ''}.`,
+        type: 'success',
+        category: 'wallet_credited',
+        badge: 'WALLET CREDIT',
+        cardTheme: 'emerald',
+        details: [
+          { label: 'Credited Amount', value: `+KSh ${amount.toLocaleString()}` },
+          { label: 'Available Balance', value: `KSh ${Number(creditResult.wallet.availableBalance || 0).toLocaleString()}` },
+        ],
+      }).catch(() => {});
+
       return send(201, { success: true, ...creditResult });
     }
 
@@ -3408,6 +4402,24 @@ export async function handleApiV1Request(
         targetId: txId,
         details: { mpesaReceipt },
       });
+
+      await dispatchUserNotificationAndEmail({
+        uid: out.transaction.uid,
+        recipientEmail: out.transaction.ownerEmail || out.wallet.ownerEmail || null,
+        title: action === 'approve' ? 'Wallet Payout Completed' : 'Wallet Withdrawal Declined',
+        message:
+          action === 'approve'
+            ? `Your M-Pesa payout of KSh ${Number(out.transaction.amount || 0).toLocaleString()} has been approved and sent.${mpesaReceipt ? ` Receipt: ${mpesaReceipt}` : ''}`
+            : `Your withdrawal request of KSh ${Number(out.transaction.amount || 0).toLocaleString()} was declined and funds returned to your available balance.`,
+        type: action === 'approve' ? 'success' : 'error',
+        category: action === 'approve' ? 'wallet_withdrawal_approved' : 'wallet_withdrawal_rejected',
+        badge: action === 'approve' ? 'PAYOUT SENT' : 'PAYOUT DECLINED',
+        cardTheme: action === 'approve' ? 'emerald' : 'crimson',
+        details: [
+          { label: 'Amount', value: `KSh ${Number(out.transaction.amount || 0).toLocaleString()}` },
+          ...(mpesaReceipt ? [{ label: 'M-Pesa Receipt', value: mpesaReceipt }] : []),
+        ],
+      }).catch(() => {});
 
       return send(200, { success: true, transaction: out.transaction, wallet: out.wallet });
     }
@@ -3562,6 +4574,24 @@ export async function handleApiV1Request(
           mpesaReceipt: activated.subscriptionRecord.mpesaReceipt,
         },
       });
+
+      const subOwnerEmail = String(stData.ownerEmail || stData.contactEmail || '').trim().toLowerCase();
+      await dispatchUserNotificationAndEmail({
+        uid: stData.ownerUid ? String(stData.ownerUid) : caller.uid,
+        recipientEmail: subOwnerEmail || null,
+        title: `Store Subscription Active: ${stData.name || storeSnap.id}`,
+        message: `Your ${planName} subscription is active until ${new Date(activated.subscriptionRecord.expiresAt).toLocaleDateString('en-KE')}.`,
+        type: 'success',
+        category: 'store_subscription_activated',
+        badge: 'SUBSCRIPTION ACTIVE',
+        cardTheme: 'emerald',
+        details: [
+          { label: 'Store', value: `${stData.name || storeSnap.id} (${stData.storeNumber || storeSnap.id})` },
+          { label: 'Plan', value: planName },
+          { label: 'Amount', value: authoritativeAmount > 0 ? `KSh ${authoritativeAmount.toLocaleString()}` : 'Free Plan' },
+          { label: 'Expires On', value: new Date(activated.subscriptionRecord.expiresAt).toLocaleDateString('en-KE') },
+        ],
+      }).catch(() => {});
 
       return send(200, {
         success: true,

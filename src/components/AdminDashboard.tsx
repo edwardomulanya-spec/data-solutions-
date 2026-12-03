@@ -22,6 +22,7 @@ import {
   InstalipaConfigSummary,
   StoreWallet,
   WalletTransaction,
+  SmtpConfigSummary,
 } from '../types';
 import {
   DEFAULT_CHECKOUT_GUIDE,
@@ -43,6 +44,10 @@ import {
   apiAdminProcessWalletWithdrawal,
   apiAdminSetOfferCommission,
   apiAdminSyncFirebaseUsers,
+  apiAdminGetEmailConfig,
+  apiAdminSaveEmailConfig,
+  apiAdminSendTestEmail,
+  apiSendStoreDocumentsEmail,
   resolveApiUrl,
 } from '../lib/backendApi';
 import {
@@ -631,6 +636,77 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     }
   };
 
+  // Super Admin Official SMTP Emailer State (bingwadatasolutions@gmail.com)
+  const [emailSummary, setEmailSummary] = useState<SmtpConfigSummary | null>(null);
+  const [emailLoading, setEmailLoading] = useState(false);
+  const [emailSaving, setEmailSaving] = useState(false);
+  const [emailTesting, setEmailTesting] = useState(false);
+  const [smtpHostInput, setSmtpHostInput] = useState('smtp.gmail.com');
+  const [smtpPortInput, setSmtpPortInput] = useState('587');
+  const [smtpFromNameInput, setSmtpFromNameInput] = useState('Bingwa Data Solutions');
+  const [smtpPassInput, setSmtpPassInput] = useState('');
+  const [smtpEnabledInput, setSmtpEnabledInput] = useState(true);
+  const [smtpTestToInput, setSmtpTestToInput] = useState('');
+
+  const fetchEmailConfig = async () => {
+    if (!isSuperAdminAccount) return;
+    setEmailLoading(true);
+    try {
+      const cfg = await apiAdminGetEmailConfig();
+      setEmailSummary(cfg);
+      setSmtpEnabledInput(cfg.enabled);
+      if (cfg.host) setSmtpHostInput(cfg.host);
+      if (cfg.port) setSmtpPortInput(String(cfg.port));
+      if (cfg.fromName) setSmtpFromNameInput(cfg.fromName);
+      if (!smtpTestToInput && cfg.fromEmail) {
+        setSmtpTestToInput(userProfile?.email || user?.email || cfg.fromEmail);
+      }
+    } catch (err: any) {
+      console.warn('Email config notice:', err?.message || err);
+    } finally {
+      setEmailLoading(false);
+    }
+  };
+
+  const handleSaveEmailConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!isSuperAdminAccount) {
+      onShowToast('Access denied: Only Super Admin can update email mailer settings.');
+      return;
+    }
+    setEmailSaving(true);
+    try {
+      const res = await apiAdminSaveEmailConfig({
+        enabled: smtpEnabledInput,
+        host: smtpHostInput.trim() || 'smtp.gmail.com',
+        port: Number(smtpPortInput) || 587,
+        fromName: smtpFromNameInput.trim() || 'Bingwa Data Solutions',
+        ...(smtpPassInput.trim() ? { pass: smtpPassInput.trim() } : {}),
+      });
+      setEmailSummary(res.config);
+      setSmtpPassInput('');
+      onShowToast(res.message || 'Official email configuration saved securely!');
+    } catch (err: any) {
+      onShowToast('Failed to save email settings: ' + (err?.message || 'Error'));
+    } finally {
+      setEmailSaving(false);
+    }
+  };
+
+  const handleTestEmailConfig = async () => {
+    if (!isSuperAdminAccount) return;
+    setEmailTesting(true);
+    try {
+      const target = smtpTestToInput.trim() || userProfile?.email || user?.email || 'bingwadatasolutions@gmail.com';
+      const res = await apiAdminSendTestEmail(target);
+      onShowToast(res.message || `Test notification card dispatched to ${target}.`);
+    } catch (err: any) {
+      onShowToast('Test email error: ' + (err?.message || 'Failed'));
+    } finally {
+      setEmailTesting(false);
+    }
+  };
+
   useEffect(() => {
     if (isOpen && isAdmin) {
       refreshAdminData();
@@ -781,6 +857,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
       fetchAdminPaymentsLedger();
       if (isSuperAdminAccount) {
         fetchInstalipaConfig();
+        fetchEmailConfig();
       }
     }
     if (isOpen && activeTab === 'wallets') {
@@ -5643,6 +5720,161 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                 </div>
               )}
 
+              {/* SUPER ADMIN ONLY: OFFICIAL EMAIL & 6-DIGIT OTP MAILER (bingwadatasolutions@gmail.com) */}
+              {isSuperAdminAccount && (
+                <div className="bg-white rounded-2xl border-2 border-blue-200 shadow-xs overflow-hidden">
+                  <div className="p-5 bg-linear-to-r from-blue-950 via-indigo-950 to-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-blue-500/20 border border-blue-400/30 text-blue-200 text-[10px] font-black uppercase tracking-wider mb-1.5">
+                        <Mail className="w-3 h-3" />
+                        <span>Super Admin Exclusive</span>
+                      </div>
+                      <h4 className="text-base sm:text-lg font-black">
+                        Official Email, 6-Digit OTP &amp; Store Document Mailer
+                      </h4>
+                      <p className="text-xs text-slate-300 mt-0.5">
+                        Dispatches 6-digit OTP cards (Signup, Login &amp; Password Reset), notification alert cards, 2-day expiry alerts, and PDF store documents from <span className="font-bold text-white">bingwadatasolutions@gmail.com</span>.
+                      </p>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={fetchEmailConfig}
+                      disabled={emailLoading}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-xs font-bold cursor-pointer self-start sm:self-center"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${emailLoading ? 'animate-spin' : ''}`} />
+                      <span>Refresh Mailer</span>
+                    </button>
+                  </div>
+
+                  <form onSubmit={handleSaveEmailConfig} className="p-5 space-y-4">
+                    <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 text-xs">
+                      <div className="p-3 rounded-xl border border-gray-200 bg-gray-50">
+                        <div className="text-[10px] font-bold uppercase text-gray-500">Mailer Status</div>
+                        <div className="mt-1 font-black text-gray-900">
+                          {emailSummary?.configured ? 'SMTP Password Ready' : 'Set Gmail App Password'}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl border border-gray-200 bg-gray-50">
+                        <div className="text-[10px] font-bold uppercase text-gray-500">Sender Account</div>
+                        <div className="mt-1 font-mono font-bold text-blue-700 break-all">
+                          {emailSummary?.fromEmail || 'bingwadatasolutions@gmail.com'}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl border border-gray-200 bg-gray-50">
+                        <div className="text-[10px] font-bold uppercase text-gray-500">SMTP Host / Port</div>
+                        <div className="mt-1 font-mono font-bold text-gray-800">
+                          {emailSummary ? `${emailSummary.host}:${emailSummary.port}` : 'smtp.gmail.com:587'}
+                        </div>
+                      </div>
+                      <div className="p-3 rounded-xl border border-gray-200 bg-gray-50">
+                        <div className="text-[10px] font-bold uppercase text-gray-500">Secret Credential</div>
+                        <div className="mt-1 font-mono font-bold text-gray-800">
+                          {emailSummary?.passwordPreview || 'Not Configured'}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                      <div>
+                        <label className="block text-[11px] font-extrabold text-gray-700 uppercase mb-1">
+                          SMTP Host
+                        </label>
+                        <input
+                          type="text"
+                          value={smtpHostInput}
+                          onChange={(e) => setSmtpHostInput(e.target.value)}
+                          placeholder="smtp.gmail.com"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-mono focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-extrabold text-gray-700 uppercase mb-1">
+                          SMTP Port
+                        </label>
+                        <input
+                          type="number"
+                          value={smtpPortInput}
+                          onChange={(e) => setSmtpPortInput(e.target.value)}
+                          placeholder="587"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-mono focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-extrabold text-gray-700 uppercase mb-1">
+                          Sender Display Name
+                        </label>
+                        <input
+                          type="text"
+                          value={smtpFromNameInput}
+                          onChange={(e) => setSmtpFromNameInput(e.target.value)}
+                          placeholder="Bingwa Data Solutions"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-semibold focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-extrabold text-gray-700 uppercase mb-1">
+                          Gmail App Password (Leave blank to keep)
+                        </label>
+                        <input
+                          type="password"
+                          value={smtpPassInput}
+                          onChange={(e) => setSmtpPassInput(e.target.value)}
+                          placeholder={emailSummary?.passwordPreview ? `Saved (${emailSummary.passwordPreview})` : '16-char Gmail App Password'}
+                          autoComplete="new-password"
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 text-xs font-mono focus:ring-2 focus:ring-blue-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-2 border-t border-gray-100">
+                      <div className="flex flex-wrap items-center gap-3">
+                        <label className="inline-flex items-center gap-2 text-xs font-bold text-gray-800 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={smtpEnabledInput}
+                            onChange={(e) => setSmtpEnabledInput(e.target.checked)}
+                            className="w-4 h-4 rounded text-blue-600"
+                          />
+                          <span>Enable Automated OTP &amp; Notification Emails</span>
+                        </label>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2">
+                        <input
+                          type="email"
+                          value={smtpTestToInput}
+                          onChange={(e) => setSmtpTestToInput(e.target.value)}
+                          placeholder="Test recipient email..."
+                          className="px-3 py-2 rounded-xl border border-gray-300 text-xs min-w-[200px]"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleTestEmailConfig}
+                          disabled={emailTesting}
+                          className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-black text-xs cursor-pointer disabled:opacity-60"
+                        >
+                          <Send className="w-3.5 h-3.5" />
+                          <span>{emailTesting ? 'Sending Test...' : 'Send Test Card Email'}</span>
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={emailSaving}
+                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gray-900 hover:bg-black text-white font-black text-xs cursor-pointer disabled:opacity-60"
+                        >
+                          <Save className="w-3.5 h-3.5 text-blue-400" />
+                          <span>{emailSaving ? 'Saving Mailer...' : 'Save Mailer Config'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </form>
+                </div>
+              )}
+
               {/* SQLITE PAYMENT LEDGER & MANUAL RECONCILIATION */}
               <div className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
                 <div className="p-5 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gray-50/60">
@@ -8252,13 +8484,87 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                     }
                     setIsResendingEmail(true);
                     try {
-                      await updateStore(resendingStoreNotification.id, {
+                      const targetStore = resendingStoreNotification;
+                      const storeNum = targetStore.storeNumber || ('STORE-' + targetStore.id.slice(0, 6).toUpperCase());
+                      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://vidziko.co.ke';
+                      const directStoreUrl = `${origin}/?store=${targetStore.slug}`;
+                      const licenseVerifyUrl = `${origin}/?license=${encodeURIComponent(targetStore.slug)}`;
+                      const paidDate = targetStore.subscription?.paidAt || new Date().toLocaleDateString('en-KE');
+                      const expDate = targetStore.subscription?.expiresAt
+                        ? new Date(targetStore.subscription.expiresAt).toLocaleDateString('en-KE')
+                        : 'Active (30 Days)';
+                      const planAmount = Number(targetStore.subscription?.monthlyFee || targetStore.subscription?.price || 0);
+                      const planLabel = targetStore.subscription?.planName || targetStore.subscription?.plan || 'Starter Store';
+                      const qrImg = resendQrDataUrl || (await generateQrCodeDataUrl(directStoreUrl).catch(() => ''));
+                      const licQr = await generateQrCodeDataUrl(licenseVerifyUrl).catch(() => qrImg);
+
+                      const detailsPdf = await generateStoreDetailsPdfWithQr({
+                        storeNumber: storeNum,
+                        storeName: targetStore.name,
+                        ownerName: targetStore.ownerEmail?.split('@')[0] || targetStore.name,
+                        storeUrl: directStoreUrl,
+                        storeEmail: targetStore.ownerEmail || targetStore.contactEmail,
+                        contactPhone: targetStore.contactPhone || '',
+                        contactEmail: targetStore.contactEmail || targetStore.ownerEmail,
+                        activationDate: paidDate,
+                        expiryDate: expDate,
+                        planName: planLabel,
+                        qrCodeDataUrl: qrImg || undefined,
+                      });
+                      const licenseData = getStoreLicenseData(targetStore, origin, licQr || qrImg || undefined);
+                      const licensePdf = await generateStoreLicensePdfWithQr(licenseData);
+
+                      const attachments: Array<{ filename: string; dataUrl: string }> = [
+                        {
+                          filename: `${storeNum}_Store_Details.pdf`,
+                          dataUrl: detailsPdf.output('datauristring'),
+                        },
+                        {
+                          filename: `${licenseData.licenseNumber}_Store_License.pdf`,
+                          dataUrl: licensePdf.output('datauristring'),
+                        },
+                      ];
+
+                      const receiptPdf = await generatePaymentReceiptPdfWithQr({
+                        receiptNo: targetStore.subscription?.mpesaReceipt || `SUB-${targetStore.id.slice(0, 7).toUpperCase()}`,
+                        storeName: targetStore.name,
+                        storeNumber: storeNum,
+                        ownerName: targetStore.ownerEmail?.split('@')[0] || targetStore.name,
+                        ownerEmail: targetStore.ownerEmail || targetStore.contactEmail,
+                        payerPhone: targetStore.contactPhone || '0700000000',
+                        planName: planLabel,
+                        amount: planAmount,
+                        paidAt: paidDate,
+                        expiresAt: expDate,
+                        storeUrl: directStoreUrl,
+                        qrCodeDataUrl: qrImg || undefined,
+                      });
+                      attachments.push({
+                        filename: `${storeNum}_Payment_Receipt.pdf`,
+                        dataUrl: receiptPdf.output('datauristring'),
+                      });
+
+                      if (qrImg) {
+                        attachments.push({
+                          filename: `${storeNum}_QR_Code.png`,
+                          dataUrl: qrImg,
+                        });
+                      }
+
+                      const emailRes = await apiSendStoreDocumentsEmail(targetStore.id, {
+                        recipientEmail: resendEmailTarget.trim(),
+                        storeUrl: directStoreUrl,
+                        licenseUrl: licenseVerifyUrl,
+                        attachments,
+                      });
+
+                      await updateStore(targetStore.id, {
                         lastNotificationEmailResentAt: new Date().toISOString(),
                       });
-                      onShowToast(`Store activation notification email & PDF attachments resent to ${resendEmailTarget.trim()}!`);
+                      onShowToast(emailRes?.message || `Store documents & PDFs emailed from bingwadatasolutions@gmail.com to ${resendEmailTarget.trim()}!`);
                       setResendingStoreNotification(null);
                     } catch (err: any) {
-                      onShowToast('Error resending email: ' + (err.message || 'Failed'));
+                      onShowToast('Error sending store documents email: ' + (err.message || 'Failed'));
                     } finally {
                       setIsResendingEmail(false);
                     }

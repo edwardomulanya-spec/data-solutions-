@@ -24,17 +24,22 @@ import {
   ShieldCheck
 } from 'lucide-react';
 import { ManualPaymentType, StoreSubscriptionPlan, SubscriptionPlanItem, DEFAULT_SUBSCRIPTION_PLANS } from '../types';
-import { apiDeleteDoc, apiGetOrder, apiQueryCollection, apiSetDoc, getBackendAuthHeaders, resolveApiUrl, SERVER_TIMESTAMP_SENTINEL } from '../lib/backendApi';
+import { apiDeleteDoc, apiGetOrder, apiQueryCollection, apiSendEmailOtp, apiSendStoreDocumentsEmail, apiSetDoc, getBackendAuthHeaders, resolveApiUrl, SERVER_TIMESTAMP_SENTINEL } from '../lib/backendApi';
 import { validateHarshPassword } from '../lib/passwordPolicy';
 import { cleanFirestoreData } from '../lib/firebase';
 import { getAccountLookup, normalizeEmail, upsertAccountLookup } from '../lib/identityUtils';
 import {
   generatePaymentReceiptPdf,
   generateStoreDetailsPdf,
+  generatePaymentReceiptPdfWithQr,
+  generateStoreDetailsPdfWithQr,
+  generateStoreLicensePdfWithQr,
+  getStoreLicenseData,
   generateQrCodeDataUrl,
   PaymentReceiptData,
   StoreDetailsData
 } from '../lib/pdfGenerator';
+import { OtpCodeCard } from './OtpCodeCard';
 import { maskPhoneNumber } from '../lib/maskUtils';
 import {
   trackPendingStkCheckout,
@@ -130,7 +135,19 @@ const formatAuthError = (err: any): string => {
 };
 
 export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'signin', onClose, onShowToast }) => {
-  const { user, userProfile, signInWithGoogle, signInWithEmail, signUpWithEmail, resetPassword } = useAuth();
+  const {
+    user,
+    userProfile,
+    signInWithEmail,
+    initiateEmailLogin,
+    initiateGoogleLoginOtp,
+    verifyLoginOtp,
+    cancelLoginOtp,
+    sendAuthOtp,
+    verifySignupOtp,
+    resetPasswordWithOtp,
+    signUpWithEmail,
+  } = useAuth();
   const { stores, createStore, activateStoreSubscription, setActiveStoreSlug, subscriptionPlans, checkIdentityAvailability, createOrder, updateOrderStatus, promoteOrderId } = useData();
 
   // Active plans configured by admin (falling back to standard defaults if empty)
@@ -142,16 +159,36 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
   // Mode: 'signin' | 'signup' | 'forgot_password'
   const [mode, setMode] = useState<'signin' | 'signup' | 'forgot_password'>(initialMode);
 
-  // Signin fields
+  // Signin fields + 6-digit Login OTP Challenge
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showSignInPassword, setShowSignInPassword] = useState(false);
+  const [loginOtpState, setLoginOtpState] = useState<{
+    challengeToken: string;
+    maskedEmail: string;
+    expiresInSeconds: number;
+    senderEmail: string;
+    email: string;
+    method: 'password' | 'google';
+  } | null>(null);
+  const [loginOtpCode, setLoginOtpCode] = useState('');
+  const [loginOtpResending, setLoginOtpResending] = useState(false);
 
-  // Forgot password
+  // Forgot password via 6-digit OTP
   const [forgotEmail, setForgotEmail] = useState('');
-  const [resetSent, setResetSent] = useState(false);
+  const [forgotStep, setForgotStep] = useState<'email' | 'otp_reset' | 'done'>('email');
+  const [forgotOtpMeta, setForgotOtpMeta] = useState<{
+    maskedEmail: string;
+    expiresInSeconds: number;
+    senderEmail: string;
+  } | null>(null);
+  const [forgotOtpCode, setForgotOtpCode] = useState('');
+  const [forgotNewPassword, setForgotNewPassword] = useState('');
+  const [forgotConfirmPassword, setForgotConfirmPassword] = useState('');
+  const [showForgotPassword, setShowForgotPassword] = useState(false);
+  const [forgotResending, setForgotResending] = useState(false);
 
-  // Store Owner Signup fields
+  // Store Owner Signup fields + 6-Digit Email Verification OTP
   const [name, setName] = useState('');
   const [regPassword, setRegPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -165,8 +202,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
   const [accountNumber, setAccountNumber] = useState('');
   const [tillNumber, setTillNumber] = useState('');
 
-  // Subscription step
-  const [signupStep, setSignupStep] = useState<'details' | 'subscription' | 'created'>('details');
+  // Subscription & Email OTP Verification steps
+  const [signupStep, setSignupStep] = useState<'details' | 'email_otp' | 'subscription' | 'created'>('details');
+  const [signupOtpCode, setSignupOtpCode] = useState('');
+  const [signupOtpMeta, setSignupOtpMeta] = useState<{
+    maskedEmail: string;
+    expiresInSeconds: number;
+    senderEmail: string;
+  } | null>(null);
+  const [signupOtpVerifiedEmail, setSignupOtpVerifiedEmail] = useState<string>('');
+  const [signupOtpResending, setSignupOtpResending] = useState(false);
+  const [createdStoreDocId, setCreatedStoreDocId] = useState<string>('');
+  const [sendingStoreDocsEmail, setSendingStoreDocsEmail] = useState(false);
+  const [storeDocsEmailedTo, setStoreDocsEmailedTo] = useState<string>('');
+
   const [selectedPlan, setSelectedPlan] = useState<StoreSubscriptionPlan>('starter');
   const [subPhone, setSubPhone] = useState('');
   const [subPaymentStatus, setSubPaymentStatus] = useState<'idle' | 'initiating' | 'waiting' | 'success'>('idle');
@@ -222,7 +271,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       setLoginNotice(null);
       setNeedsPasswordRecovery(false);
       setRecoveryResetSent(false);
+      setLoginOtpState(null);
+      setLoginOtpCode('');
+      setForgotStep('email');
+      setForgotOtpCode('');
+      setForgotOtpMeta(null);
+      setForgotNewPassword('');
+      setForgotConfirmPassword('');
       setSignupStep('details');
+      setSignupOtpCode('');
+      setSignupOtpMeta(null);
+      setStoreDocsEmailedTo('');
+      setCreatedStoreDocId('');
       setSubPaymentStatus('idle');
       setSubOrderId(null);
       setSubCheckoutRequestId('');
@@ -414,6 +474,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         });
 
         setCreatedStoreSlug(uniqueSlug);
+        setCreatedStoreDocId(storeDocId);
         setGeneratedStoreNumber(storeNumber);
         setActivationDateDisplay(activationDateStr);
         setExpiryDateDisplay(expiryDateStr);
@@ -426,7 +487,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           console.warn('QR code generation notice:', qrErr);
         }
 
-        setPaymentReceiptDoc({
+        const receiptDocPayload: PaymentReceiptData = {
           receiptNo: confirmedReceipt,
           storeName: storeName.trim(),
           storeNumber,
@@ -439,8 +500,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           expiresAt: expiryDateStr,
           storeUrl: fullStoreUrl,
           qrCodeDataUrl: storeQrDataUrl || undefined,
-        });
-        setStoreDetailsDoc({
+        };
+        const detailsDocPayload: StoreDetailsData = {
           storeNumber,
           storeName: storeName.trim(),
           ownerName: name || storeName.trim(),
@@ -452,7 +513,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           expiryDate: expiryDateStr,
           planName: ctx.planInfo.name,
           qrCodeDataUrl: storeQrDataUrl || undefined,
-        });
+        };
+
+        setPaymentReceiptDoc(receiptDocPayload);
+        setStoreDetailsDoc(detailsDocPayload);
+
+        // Automatically generate and email Store Details PDF, License PDF, Receipt PDF & QR PNG
+        dispatchCreatedStoreDocumentsEmail({
+          storeId: storeDocId,
+          storeSlug: uniqueSlug,
+          storeNumber,
+          storeName: storeName.trim(),
+          ownerUid: ctx.ownerUid,
+          ownerEmail: ctx.cleanEmail,
+          contactEmail: storeContactEmail.trim() || ctx.cleanEmail,
+          contactPhone: storePhone.trim(),
+          planId: ctx.planInfo.id,
+          planName: ctx.planInfo.name,
+          planFee: ctx.planFee,
+          planDuration: ctx.planDuration,
+          paidAtIso: now.toISOString(),
+          expiresAtIso: planExpires,
+          receiptDoc: receiptDocPayload,
+          detailsDoc: detailsDocPayload,
+          qrDataUrl: storeQrDataUrl,
+        }).catch(() => {});
 
         setActiveStoreSlug(uniqueSlug);
         const url = new URL(window.location.href);
@@ -463,10 +548,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           setSubPaymentStatus('success');
           setSignupStep('created');
           setSubOrderId(null);
-          onShowToast(`Store ${storeNumber} is now ACTIVE! Receipt ${confirmedReceipt}. Opening ${storeName.trim()}...`);
+          onShowToast(`Store ${storeNumber} is now ACTIVE! Documents emailed to ${ctx.cleanEmail}.`);
           setTimeout(() => {
             onClose();
-          }, 1500);
+          }, 2600);
         }
       } catch (err: any) {
         if (isMounted) {
@@ -812,41 +897,140 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     switchToStoreLoginScreen(existingStore, cleanEmail);
   };
 
-  // 1. Google Sign-In
+  const dispatchCreatedStoreDocumentsEmail = async (opts: {
+    storeId: string;
+    storeSlug: string;
+    storeNumber: string;
+    storeName: string;
+    ownerUid: string;
+    ownerEmail: string;
+    contactEmail: string;
+    contactPhone: string;
+    planId: string;
+    planName: string;
+    planFee: number;
+    planDuration: number;
+    paidAtIso: string;
+    expiresAtIso: string;
+    receiptDoc: PaymentReceiptData;
+    detailsDoc: StoreDetailsData;
+    qrDataUrl?: string;
+  }) => {
+    setSendingStoreDocsEmail(true);
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://bingwadatasolutions.com';
+      const licenseVerifyUrl = `${origin}/?license=${encodeURIComponent(opts.storeSlug)}`;
+      const qrImg = opts.qrDataUrl || (await generateQrCodeDataUrl(opts.detailsDoc.storeUrl).catch(() => ''));
+      const licQr = await generateQrCodeDataUrl(licenseVerifyUrl).catch(() => qrImg);
+
+      const [detailsPdf, receiptPdf] = await Promise.all([
+        generateStoreDetailsPdfWithQr({ ...opts.detailsDoc, qrCodeDataUrl: qrImg || undefined }),
+        generatePaymentReceiptPdfWithQr({ ...opts.receiptDoc, qrCodeDataUrl: qrImg || undefined }),
+      ]);
+
+      const licenseData = getStoreLicenseData(
+        {
+          id: opts.storeId,
+          storeNumber: opts.storeNumber,
+          slug: opts.storeSlug,
+          name: opts.storeName,
+          ownerUid: opts.ownerUid,
+          ownerEmail: opts.ownerEmail,
+          contactEmail: opts.contactEmail,
+          contactPhone: opts.contactPhone,
+          active: true,
+          subscription: {
+            plan: opts.planId,
+            planName: opts.planName,
+            status: 'active',
+            paidAt: opts.paidAtIso,
+            expiresAt: opts.expiresAtIso,
+            mpesaReceipt: opts.receiptDoc.receiptNo,
+          },
+        },
+        origin,
+        licQr || qrImg || undefined
+      );
+      const licensePdf = await generateStoreLicensePdfWithQr(licenseData);
+
+      const attachments: Array<{ filename: string; dataUrl: string }> = [
+        { filename: `${opts.storeNumber}_Store_Details.pdf`, dataUrl: detailsPdf.output('datauristring') },
+        { filename: `${licenseData.licenseNumber}_Store_License.pdf`, dataUrl: licensePdf.output('datauristring') },
+        { filename: `${opts.storeNumber}_Payment_Receipt.pdf`, dataUrl: receiptPdf.output('datauristring') },
+      ];
+      if (qrImg) {
+        attachments.push({ filename: `${opts.storeNumber}_QR_Code.png`, dataUrl: qrImg });
+      }
+
+      const res = await apiSendStoreDocumentsEmail(opts.storeId, {
+        recipientEmail: opts.ownerEmail,
+        storeUrl: opts.detailsDoc.storeUrl,
+        licenseUrl: licenseVerifyUrl,
+        attachments,
+      });
+      if (res?.emailSent) {
+        setStoreDocsEmailedTo(opts.ownerEmail);
+      }
+    } catch (docErr) {
+      console.warn('Auto store documents email notice:', docErr);
+    } finally {
+      setSendingStoreDocsEmail(false);
+    }
+  };
+
+  const completeLoginRedirection = async (loggedUser: { uid: string; email?: string | null }) => {
+    setLoginNotice(null);
+    const cleanEmail = String(loggedUser?.email || email).trim().toLowerCase();
+    const userUid = loggedUser?.uid;
+
+    const isSuper =
+      isSuperAdminIdentity(loggedUser) ||
+      userUid === 'fgCRw7s42WVIbOQ7p2GnJTbrVHe2';
+
+    if (isSuper) {
+      setActiveStoreSlug(null);
+      const url = new URL(window.location.href);
+      url.searchParams.delete('store');
+      window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
+      onShowToast('Welcome Super Admin! Directing you to the main store...');
+    } else {
+      const matchingStore = await findRegisteredStore(userUid, cleanEmail);
+      if (matchingStore) {
+        setActiveStoreSlug(matchingStore.slug);
+        const url = new URL(window.location.href);
+        url.searchParams.set('store', matchingStore.slug);
+        window.history.pushState({}, '', url.toString());
+        onShowToast(`Welcome back! Directing you to your store "${matchingStore.name}"...`);
+      } else {
+        setActiveStoreSlug(null);
+        const url = new URL(window.location.href);
+        url.searchParams.delete('store');
+        window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
+        onShowToast('Signed in successfully after 6-digit OTP verification!');
+      }
+    }
+    setLoginOtpState(null);
+    setLoginOtpCode('');
+    onClose();
+  };
+
+  // 1. Google Sign-In (With 6-Digit Email OTP Notification Gate)
   const handleGoogleLogin = async () => {
     setError(null);
     setLoading(true);
     try {
-      const loggedUser = await signInWithGoogle();
-      if (loggedUser) {
-        const isSuper = isSuperAdminIdentity(loggedUser);
-
-        if (isSuper) {
-          // Super admin is ALWAYS directed to the main store
-          setActiveStoreSlug(null);
-          const url = new URL(window.location.href);
-          url.searchParams.delete('store');
-          window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
-          onShowToast('Welcome Super Admin! Directing you to the main store...');
-        } else {
-          const matchingStore = await findRegisteredStore(loggedUser.uid, loggedUser.email);
-          if (matchingStore) {
-            // Direct strictly to their own store and NOT to a store registered to a different email
-            setActiveStoreSlug(matchingStore.slug);
-            const url = new URL(window.location.href);
-            url.searchParams.set('store', matchingStore.slug);
-            window.history.pushState({}, '', url.toString());
-            onShowToast(`Welcome back! Directing you to your store "${matchingStore.name}"...`);
-          } else {
-            // Normal user without a store -> Ensure they are at main store
-            setActiveStoreSlug(null);
-            const url = new URL(window.location.href);
-            url.searchParams.delete('store');
-            window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
-            onShowToast('Signed in successfully with Google!');
-          }
-        }
-        onClose();
+      const challenge = await initiateGoogleLoginOtp();
+      if (challenge) {
+        setLoginOtpState({
+          challengeToken: challenge.challengeToken,
+          maskedEmail: challenge.maskedEmail,
+          expiresInSeconds: challenge.expiresInSeconds,
+          senderEmail: challenge.senderEmail,
+          email: challenge.email,
+          method: 'google',
+        });
+        setLoginOtpCode('');
+        onShowToast(challenge.message);
       }
     } catch (err: any) {
       if (
@@ -863,56 +1047,28 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     }
   };
 
-  // 2. Email & Password Sign-In
+  // 2. Email & Password Sign-In (Step A: Verify Password & Send 6-Digit Login OTP Card)
   const handleSignIn = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setLoading(true);
     try {
-      const loggedUser = await signInWithEmail(email, password);
-      setLoginNotice(null);
-      const cleanEmail = email.trim().toLowerCase();
-      const userUid = loggedUser?.uid;
-
-      const isSuper =
-        isSuperAdminIdentity(loggedUser) ||
-        userUid === 'fgCRw7s42WVIbOQ7p2GnJTbrVHe2';
-
-      if (isSuper) {
-        // Super Admin is ALWAYS directed to the central / main store
-        setActiveStoreSlug(null);
-        const url = new URL(window.location.href);
-        url.searchParams.delete('store');
-        window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
-        onShowToast('Welcome Super Admin! Directing you to the main store...');
-      } else {
-        // Find store registered to this specific user's email or UID
-        const matchingStore = await findRegisteredStore(userUid, cleanEmail);
-
-        if (matchingStore) {
-          // Direct strictly to their own store and NOT to a store registered to a different email
-          setActiveStoreSlug(matchingStore.slug);
-          const url = new URL(window.location.href);
-          url.searchParams.set('store', matchingStore.slug);
-          window.history.pushState({}, '', url.toString());
-          onShowToast(`Welcome back! Directing you to your store "${matchingStore.name}"...`);
-        } else {
-          // User has no personal store -> Direct to main marketplace
-          setActiveStoreSlug(null);
-          const url = new URL(window.location.href);
-          url.searchParams.delete('store');
-          window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
-          onShowToast('Signed in successfully!');
-        }
-      }
-
-      onClose();
+      const challenge = await initiateEmailLogin(email, password);
+      setLoginOtpState({
+        challengeToken: challenge.challengeToken,
+        maskedEmail: challenge.maskedEmail,
+        expiresInSeconds: challenge.expiresInSeconds,
+        senderEmail: challenge.senderEmail,
+        email: email.trim().toLowerCase(),
+        method: 'password',
+      });
+      setLoginOtpCode('');
+      onShowToast(challenge.message);
     } catch (err: any) {
       console.warn('Authentication notice:', err?.code || err);
       const raw = String(err?.message || err?.code || err);
       const typedEmail = email.trim();
 
-      // Requirement: Reject login with replaced/overwritten login email
       if (raw.includes('EMAIL_OVERWRITTEN')) {
         setEmail('');
         setPassword('');
@@ -922,7 +1078,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         return;
       }
 
-      // If no account exists yet in auth, preserve email and guide user cleanly to Create Account
       if (
         raw.includes('ACCOUNT_NOT_FOUND_OR_DELETED') ||
         err?.code === 'auth/user-not-found' ||
@@ -938,15 +1093,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         return;
       }
 
-      // On wrong details or failed login, clear password (preserve email when guiding into a specific store)
       if (!loginNotice) {
         setEmail('');
       }
       setPassword('');
 
-      // Requirement: Deny login if store account is pending confirmation email activation
       if (raw.includes('PENDING_ACTIVATION')) {
-        const msg = 'Access Denied: Your store account is awaiting email confirmation. Please check your inbox and click the activation link before logging in.';
+        const msg = 'Access Denied: Your store account is awaiting email verification.';
         setError(msg);
         onShowToast(msg);
         return;
@@ -960,21 +1113,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     }
   };
 
-  // 3. Password Reset Request
-  const handleResetPassword = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!forgotEmail.trim()) {
-      setError('Please enter your email address to receive reset instructions.');
+  // 2B. Complete Login via 6-Digit OTP Card
+  const handleVerifyLoginOtpSubmit = async (submittedCode?: string) => {
+    if (!loginOtpState) return;
+    const cleanCode = (submittedCode ?? loginOtpCode).replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      setError('Please enter the 6-digit verification code sent to your email.');
       return;
     }
     setError(null);
     setLoading(true);
     try {
-      await resetPassword(forgotEmail.trim());
-      setResetSent(true);
-      onShowToast(`Password reset link sent to ${forgotEmail.trim()}! Please check your inbox.`);
+      const profile = await verifyLoginOtp(loginOtpState.challengeToken, cleanCode);
+      await completeLoginRedirection(profile);
     } catch (err: any) {
-      console.warn('Password reset notice:', err?.code || err);
       const friendlyMsg = formatAuthError(err);
       setError(friendlyMsg);
       onShowToast(friendlyMsg);
@@ -983,7 +1135,108 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     }
   };
 
-  // 4. Store Owner Registration Step 1
+  const handleResendLoginOtp = async () => {
+    if (!loginOtpState) return;
+    setLoginOtpResending(true);
+    setError(null);
+    try {
+      if (loginOtpState.method === 'password' && password) {
+        const challenge = await initiateEmailLogin(loginOtpState.email, password);
+        setLoginOtpState({
+          challengeToken: challenge.challengeToken,
+          maskedEmail: challenge.maskedEmail,
+          expiresInSeconds: challenge.expiresInSeconds,
+          senderEmail: challenge.senderEmail,
+          email: loginOtpState.email,
+          method: 'password',
+        });
+        onShowToast(challenge.message);
+      } else {
+        const res = await apiSendEmailOtp({ email: loginOtpState.email, purpose: 'login_verify' });
+        setLoginOtpState((prev) =>
+          prev
+            ? {
+                ...prev,
+                maskedEmail: res.maskedEmail,
+                expiresInSeconds: res.expiresInSeconds,
+                senderEmail: res.senderEmail,
+              }
+            : prev
+        );
+        onShowToast(res.message);
+      }
+    } catch (err: any) {
+      const msg = formatAuthError(err);
+      setError(msg);
+      onShowToast(msg);
+    } finally {
+      setLoginOtpResending(false);
+    }
+  };
+
+  // 3. Password Reset Request (Step 1: Send 6-Digit OTP -> Step 2: Verify OTP & Set Strong Password)
+  const handleSendForgotOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    const target = forgotEmail.trim().toLowerCase();
+    if (!target) {
+      setError('Please enter your registered email address.');
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const otpRes = await sendAuthOtp(target, 'password_reset');
+      setForgotOtpMeta({
+        maskedEmail: otpRes.maskedEmail,
+        expiresInSeconds: otpRes.expiresInSeconds,
+        senderEmail: otpRes.senderEmail,
+      });
+      setForgotOtpCode('');
+      setForgotStep('otp_reset');
+      onShowToast(otpRes.message);
+    } catch (err: any) {
+      console.warn('Password reset OTP notice:', err?.code || err);
+      const friendlyMsg = formatAuthError(err);
+      setError(friendlyMsg);
+      onShowToast(friendlyMsg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleCompleteForgotPasswordOtp = async (submittedCode?: string) => {
+    const target = forgotEmail.trim().toLowerCase();
+    const cleanCode = (submittedCode ?? forgotOtpCode).replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      setError('Please enter the 6-digit verification code sent to your email.');
+      return;
+    }
+    if (forgotNewPassword !== forgotConfirmPassword) {
+      setError('New password and confirmation do not match.');
+      return;
+    }
+    const pwdEval = validateHarshPassword(forgotNewPassword);
+    if (!pwdEval.valid) {
+      setError(pwdEval.error || 'Please choose a stronger password meeting all security rules.');
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await resetPasswordWithOtp(target, cleanCode, forgotNewPassword);
+      setForgotStep('done');
+      setEmail(target);
+      onShowToast(res.message);
+    } catch (err: any) {
+      const friendlyMsg = formatAuthError(err);
+      setError(friendlyMsg);
+      onShowToast(friendlyMsg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // 4. Store Owner Registration Step 1 (Validates details & Dispatches 6-Digit Email Verification OTP)
   const handleSignUpStep1 = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -995,7 +1248,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       return;
     }
 
-    // Reject previous overwritten emails immediately
     const typedLookup = await getAccountLookup('email', cleanEmail);
     if (typedLookup && typedLookup.active === false) {
       const msg = 'This email address has been replaced on your account and is no longer accepted. Please log in using your updated email address.';
@@ -1004,7 +1256,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       return;
     }
 
-    // If this email already has an active store registered, log the user directly into that store (never return an error)
     const existingStore = await findRegisteredStore(undefined, cleanEmail);
     if (existingStore) {
       await handleExistingStoreAccess(existingStore, cleanEmail);
@@ -1031,7 +1282,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       return;
     }
 
-    // Check identity uniqueness excluding current signed-in user (and only enforce orphaned email lookup if another active user/store owns it)
     const identityCheck = await checkIdentityAvailability(cleanEmail, storePhone.trim(), user?.uid);
     if (identityCheck.phoneTaken) {
       const msg = identityCheck.message || 'This phone number is already registered to another account.';
@@ -1066,7 +1316,74 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     setNeedsPasswordRecovery(false);
     setRecoveryResetSent(false);
     setSubPhone(storePhone.trim());
-    setSignupStep('subscription');
+
+    if (isUsingSignedInAccount || signupOtpVerifiedEmail === cleanEmail) {
+      setSignupStep('subscription');
+      return;
+    }
+
+    setLoading(true);
+    try {
+      const otpRes = await sendAuthOtp(cleanEmail, 'signup_verify', name.trim() || storeName.trim());
+      setSignupOtpMeta({
+        maskedEmail: otpRes.maskedEmail,
+        expiresInSeconds: otpRes.expiresInSeconds,
+        senderEmail: otpRes.senderEmail,
+      });
+      setSignupOtpCode('');
+      setSignupStep('email_otp');
+      onShowToast(otpRes.message);
+    } catch (otpErr: any) {
+      const msg = formatAuthError(otpErr);
+      setError(msg);
+      onShowToast(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifySignupOtpSubmit = async (submittedCode?: string) => {
+    const cleanEmail = email.trim().toLowerCase();
+    const cleanCode = (submittedCode ?? signupOtpCode).replace(/\D/g, '');
+    if (cleanCode.length !== 6) {
+      setError('Please enter the 6-digit email verification code.');
+      return;
+    }
+    setError(null);
+    setLoading(true);
+    try {
+      const res = await verifySignupOtp(cleanEmail, cleanCode);
+      setSignupOtpVerifiedEmail(cleanEmail);
+      onShowToast(res.message || 'Email verified! Select your store plan below.');
+      setSignupStep('subscription');
+    } catch (err: any) {
+      const msg = formatAuthError(err);
+      setError(msg);
+      onShowToast(msg);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendSignupOtp = async () => {
+    const cleanEmail = email.trim().toLowerCase();
+    setSignupOtpResending(true);
+    setError(null);
+    try {
+      const otpRes = await sendAuthOtp(cleanEmail, 'signup_verify', name.trim() || storeName.trim());
+      setSignupOtpMeta({
+        maskedEmail: otpRes.maskedEmail,
+        expiresInSeconds: otpRes.expiresInSeconds,
+        senderEmail: otpRes.senderEmail,
+      });
+      onShowToast(otpRes.message);
+    } catch (err: any) {
+      const msg = formatAuthError(err);
+      setError(msg);
+      onShowToast(msg);
+    } finally {
+      setSignupOtpResending(false);
+    }
   };
 
   // 5. Store Owner Subscription Payment & Provisioning
@@ -1219,6 +1536,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         });
 
         setCreatedStoreSlug(uniqueSlug);
+        setCreatedStoreDocId(storeDocId);
         setGeneratedStoreNumber(storeNumber);
         setActivationDateDisplay(activationDateStr);
         setExpiryDateDisplay(expiryDateStr);
@@ -1231,7 +1549,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           console.warn('QR code generation notice:', qrErr);
         }
 
-        setPaymentReceiptDoc({
+        const freeReceiptDoc: PaymentReceiptData = {
           receiptNo: mpesaReceiptCode,
           storeName: storeName.trim(),
           storeNumber,
@@ -1244,8 +1562,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           expiresAt: expiryDateStr,
           storeUrl: fullStoreUrl,
           qrCodeDataUrl: storeQrDataUrl || undefined,
-        });
-        setStoreDetailsDoc({
+        };
+        const freeDetailsDoc: StoreDetailsData = {
           storeNumber,
           storeName: storeName.trim(),
           ownerName: name || storeName.trim(),
@@ -1257,7 +1575,31 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           expiryDate: expiryDateStr,
           planName: planInfo.name,
           qrCodeDataUrl: storeQrDataUrl || undefined,
-        });
+        };
+
+        setPaymentReceiptDoc(freeReceiptDoc);
+        setStoreDetailsDoc(freeDetailsDoc);
+
+        // Automatically generate and email Store Details PDF, License PDF, Receipt PDF & QR PNG
+        dispatchCreatedStoreDocumentsEmail({
+          storeId: storeDocId,
+          storeSlug: uniqueSlug,
+          storeNumber,
+          storeName: storeName.trim(),
+          ownerUid,
+          ownerEmail: cleanEmail,
+          contactEmail: storeContactEmail.trim() || cleanEmail,
+          contactPhone: storePhone.trim(),
+          planId: planInfo.id,
+          planName: planInfo.name,
+          planFee: 0,
+          planDuration,
+          paidAtIso: now.toISOString(),
+          expiresAtIso: planExpires,
+          receiptDoc: freeReceiptDoc,
+          detailsDoc: freeDetailsDoc,
+          qrDataUrl: storeQrDataUrl,
+        }).catch(() => {});
 
         setActiveStoreSlug(uniqueSlug);
         const url = new URL(window.location.href);
@@ -1267,10 +1609,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         setSubPaymentStatus('success');
         setSignupStep('created');
 
-        onShowToast(`Store ${storeNumber} created and activated! Opening ${storeName.trim()}...`);
+        onShowToast(`Store ${storeNumber} created & documents emailed to ${cleanEmail}! Opening ${storeName.trim()}...`);
         setTimeout(() => {
           onClose();
-        }, 1500);
+        }, 2600);
         return;
       }
 
@@ -1372,50 +1714,16 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
   const handleSendInlineRecoveryReset = async () => {
     const clean = email.trim();
     if (!clean) return;
-    setLoading(true);
-    try {
-      await resetPassword(clean);
-      setRecoveryResetSent(true);
-      onShowToast(`Password reset email sent to ${clean}! Reset your password via the link, then sign in or complete store creation.`);
-    } catch (err: any) {
-      onShowToast(formatAuthError(err));
-    } finally {
-      setLoading(false);
-    }
+    setError(null);
+    setForgotEmail(clean);
+    await handleSendForgotOtp();
+    setMode('forgot_password');
   };
 
   const handleContinueWithGoogleInSignup = async () => {
-    setLoading(true);
     setError(null);
-    setLoginNotice(null);
-    try {
-      const loggedUser = await signInWithGoogle();
-      if (loggedUser) {
-        if (isSuperAdminIdentity(loggedUser)) {
-          setActiveStoreSlug(null);
-          const url = new URL(window.location.href);
-          url.searchParams.delete('store');
-          window.history.pushState({}, '', url.pathname + (url.search ? url.search : ''));
-          onShowToast('Welcome Super Admin! Directing you to the main store...');
-          onClose();
-          return;
-        }
-        const matchingStore = await findRegisteredStore(loggedUser.uid, loggedUser.email);
-        if (matchingStore) {
-          redirectToStore(matchingStore, `Welcome back! Directing you to your store "${matchingStore.name}"...`);
-          return;
-        }
-        const gEmail = normalizeEmail(loggedUser.email);
-        if (gEmail) setEmail(gEmail);
-        if (loggedUser.displayName && !name) setName(loggedUser.displayName);
-        setNeedsPasswordRecovery(false);
-        onShowToast('Signed in with Google! Click "Pay & Activate Store" to finish creating your store.');
-      }
-    } catch (err: any) {
-      setError(formatAuthError(err));
-    } finally {
-      setLoading(false);
-    }
+    await handleGoogleLogin();
+    setMode('signin');
   };
 
   return (
@@ -1459,7 +1767,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         {/* Close Button */}
         <button
           type="button"
-          onClick={onClose}
+          onClick={() => {
+            if (loginOtpState) {
+              cancelLoginOtp().catch(() => {});
+              setLoginOtpState(null);
+              setLoginOtpCode('');
+            }
+            onClose();
+          }}
           style={{
             position: 'absolute',
             top: '16px',
@@ -1572,266 +1887,283 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           </div>
         )}
 
-        {/* ================= MODE 1: LOGIN (EXACT USER SPEC) ================= */}
+        {/* ================= MODE 1: LOGIN (WITH 6-DIGIT EMAIL OTP CARD) ================= */}
         {mode === 'signin' && (
           <div>
-            <h2
-              style={{
-                marginBottom: '20px',
-                textAlign: 'center',
-                color: '#333',
-                fontSize: '22px',
-                fontWeight: 'bold',
-              }}
-            >
-              Log In
-            </h2>
-
-            <form onSubmit={handleSignIn} id="loginForm">
-              <div style={{ marginBottom: '15px' }}>
-                <label
-                  htmlFor="email"
+            {loginOtpState ? (
+              <div className="space-y-3">
+                <OtpCodeCard
+                  accent="indigo"
+                  badgeText="LOGIN SECURITY NOTIFICATION"
+                  title="Verify Login Code"
+                  subtitle="We sent a 6-digit login verification card to your email so only you can access this account."
+                  maskedEmail={loginOtpState.maskedEmail}
+                  senderEmail={loginOtpState.senderEmail}
+                  code={loginOtpCode}
+                  onCodeChange={setLoginOtpCode}
+                  onVerify={handleVerifyLoginOtpSubmit}
+                  onResend={handleResendLoginOtp}
+                  onBack={async () => {
+                    await cancelLoginOtp();
+                    setLoginOtpState(null);
+                    setLoginOtpCode('');
+                    setError(null);
+                  }}
+                  verifying={loading}
+                  resending={loginOtpResending}
+                  expiresInSeconds={loginOtpState.expiresInSeconds}
+                  verifyButtonLabel="Confirm 6-Digit Code & Sign In"
+                  backLabel="Cancel Login"
+                />
+              </div>
+            ) : (
+              <div>
+                <h2
                   style={{
-                    display: 'block',
-                    marginTop: '5px',
-                    marginBottom: '5px',
-                    fontSize: '14px',
-                    color: '#555',
-                    fontWeight: 500,
+                    marginBottom: '20px',
+                    textAlign: 'center',
+                    color: '#333',
+                    fontSize: '22px',
+                    fontWeight: 'bold',
                   }}
                 >
-                  Email
-                </label>
-                <input
-                  type="email"
-                  id="email"
-                  name="email"
-                  required
-                  placeholder="Enter your email"
-                  value={email}
-                  onChange={(e) => {
-                    setEmail(e.target.value);
-                    if (error) setError(null);
+                  Log In
+                </h2>
+
+                <form onSubmit={handleSignIn} id="loginForm">
+                  <div style={{ marginBottom: '15px' }}>
+                    <label
+                      htmlFor="email"
+                      style={{
+                        display: 'block',
+                        marginTop: '5px',
+                        marginBottom: '5px',
+                        fontSize: '14px',
+                        color: '#555',
+                        fontWeight: 500,
+                      }}
+                    >
+                      Email
+                    </label>
+                    <input
+                      type="email"
+                      id="email"
+                      name="email"
+                      required
+                      placeholder="Enter your email"
+                      value={email}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        if (error) setError(null);
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '10px',
+                        border: '1px solid #ccc',
+                        borderRadius: '4px',
+                        boxSizing: 'border-box',
+                        fontSize: '15px',
+                      }}
+                    />
+                  </div>
+
+                  <div style={{ marginBottom: '15px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                      <label
+                        htmlFor="password"
+                        style={{
+                          display: 'block',
+                          marginTop: '5px',
+                          marginBottom: '5px',
+                          fontSize: '14px',
+                          color: '#555',
+                          fontWeight: 500,
+                        }}
+                      >
+                        Password
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setError(null);
+                          if (email.trim()) setForgotEmail(email.trim());
+                          setForgotStep('email');
+                          setForgotOtpCode('');
+                          setMode('forgot_password');
+                        }}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: '#007bff',
+                          fontSize: '13px',
+                          cursor: 'pointer',
+                          padding: 0,
+                        }}
+                      >
+                        Forgot Password?
+                      </button>
+                    </div>
+                    <div style={{ position: 'relative' }}>
+                      <input
+                        type={showSignInPassword ? 'text' : 'password'}
+                        id="password"
+                        name="password"
+                        required
+                        placeholder="Enter your password"
+                        value={password}
+                        onChange={(e) => {
+                          setPassword(e.target.value);
+                          if (error) setError(null);
+                        }}
+                        style={{
+                          width: '100%',
+                          padding: '10px 38px 10px 10px',
+                          border: '1px solid #ccc',
+                          borderRadius: '4px',
+                          boxSizing: 'border-box',
+                          fontSize: '15px',
+                        }}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowSignInPassword((v) => !v)}
+                        aria-label={showSignInPassword ? 'Hide password' : 'Show password'}
+                        style={{
+                          position: 'absolute',
+                          right: '8px',
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          background: 'none',
+                          border: 'none',
+                          color: '#64748b',
+                          cursor: 'pointer',
+                          padding: '4px',
+                          display: 'flex',
+                          alignItems: 'center',
+                        }}
+                      >
+                        {showSignInPassword ? <EyeOff style={{ width: '16px', height: '16px' }} /> : <Eye style={{ width: '16px', height: '16px' }} />}
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading}
+                    style={{
+                      width: '100%',
+                      padding: '10px',
+                      backgroundColor: '#007bff',
+                      border: 'none',
+                      color: 'white',
+                      fontSize: '16px',
+                      fontWeight: 'bold',
+                      borderRadius: '4px',
+                      cursor: loading ? 'not-allowed' : 'pointer',
+                      marginTop: '10px',
+                    }}
+                  >
+                    {loading ? 'Verifying & Sending OTP...' : 'Login with 6-Digit OTP'}
+                  </button>
+                </form>
+
+                <div
+                  style={{
+                    textAlign: 'center',
+                    margin: '15px 0',
+                    position: 'relative',
+                    color: '#777',
+                    fontSize: '14px',
                   }}
+                >
+                  <span style={{ background: '#fff', padding: '0 10px', position: 'relative', zIndex: 1 }}>OR</span>
+                  <div
+                    style={{
+                      position: 'absolute',
+                      top: '50%',
+                      left: 0,
+                      right: 0,
+                      height: '1px',
+                      background: '#ddd',
+                      zIndex: 0,
+                    }}
+                  />
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleGoogleLogin}
+                  disabled={loading}
+                  id="googleSignInBtn"
                   style={{
                     width: '100%',
                     padding: '10px',
+                    backgroundColor: '#ffffff',
                     border: '1px solid #ccc',
-                    borderRadius: '4px',
-                    boxSizing: 'border-box',
+                    color: '#333',
                     fontSize: '15px',
+                    fontWeight: 500,
+                    borderRadius: '4px',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    justifyContent: 'center',
+                    alignItems: 'center',
+                    gap: '10px',
                   }}
-                />
-              </div>
+                >
+                  <svg width="18" height="18" viewBox="0 0 48 48">
+                    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
+                    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
+                    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
+                    <path fill="#34A835" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
+                  </svg>
+                  <span>Sign in with Google (OTP Verified)</span>
+                </button>
 
-              <div style={{ marginBottom: '15px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <label
-                    htmlFor="password"
-                    style={{
-                      display: 'block',
-                      marginTop: '5px',
-                      marginBottom: '5px',
-                      fontSize: '14px',
-                      color: '#555',
-                      fontWeight: 500,
-                    }}
-                  >
-                    Password
-                  </label>
+                {/* Switch to Create Store */}
+                <div style={{ marginTop: '20px', textAlign: 'center', fontSize: '13px', color: '#666' }}>
+                  <span>Don't have a store account? </span>
                   <button
                     type="button"
                     onClick={() => {
                       setError(null);
-                      if (email.trim()) setForgotEmail(email.trim());
-                      setMode('forgot_password');
+                      setLoginNotice(null);
+                      setMode('signup');
+                      setSignupStep('details');
                     }}
                     style={{
                       background: 'none',
                       border: 'none',
                       color: '#007bff',
-                      fontSize: '13px',
+                      fontWeight: 'bold',
                       cursor: 'pointer',
                       padding: 0,
                     }}
                   >
-                    Forgot Password?
-                  </button>
-                </div>
-                <div style={{ position: 'relative' }}>
-                  <input
-                    type={showSignInPassword ? 'text' : 'password'}
-                    id="password"
-                    name="password"
-                    required
-                    placeholder="Enter your password"
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value);
-                      if (error) setError(null);
-                    }}
-                    style={{
-                      width: '100%',
-                      padding: '10px 38px 10px 10px',
-                      border: '1px solid #ccc',
-                      borderRadius: '4px',
-                      boxSizing: 'border-box',
-                      fontSize: '15px',
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowSignInPassword((v) => !v)}
-                    aria-label={showSignInPassword ? 'Hide password' : 'Show password'}
-                    style={{
-                      position: 'absolute',
-                      right: '8px',
-                      top: '50%',
-                      transform: 'translateY(-50%)',
-                      background: 'none',
-                      border: 'none',
-                      color: '#64748b',
-                      cursor: 'pointer',
-                      padding: '4px',
-                      display: 'flex',
-                      alignItems: 'center',
-                    }}
-                  >
-                    {showSignInPassword ? <EyeOff style={{ width: '16px', height: '16px' }} /> : <Eye style={{ width: '16px', height: '16px' }} />}
+                    Create Store / Register
                   </button>
                 </div>
               </div>
-
-              <button
-                type="submit"
-                disabled={loading}
-                style={{
-                  width: '100%',
-                  padding: '10px',
-                  backgroundColor: '#007bff',
-                  border: 'none',
-                  color: 'white',
-                  fontSize: '16px',
-                  fontWeight: 'bold',
-                  borderRadius: '4px',
-                  cursor: loading ? 'not-allowed' : 'pointer',
-                  marginTop: '10px',
-                }}
-              >
-                {loading ? 'Logging in...' : 'Login'}
-              </button>
-            </form>
-
-            <div
-              style={{
-                textAlign: 'center',
-                margin: '15px 0',
-                position: 'relative',
-                color: '#777',
-                fontSize: '14px',
-              }}
-            >
-              <span style={{ background: '#fff', padding: '0 10px', position: 'relative', zIndex: 1 }}>OR</span>
-              <div
-                style={{
-                  position: 'absolute',
-                  top: '50%',
-                  left: 0,
-                  right: 0,
-                  height: '1px',
-                  background: '#ddd',
-                  zIndex: 0,
-                }}
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={handleGoogleLogin}
-              disabled={loading}
-              id="googleSignInBtn"
-              style={{
-                width: '100%',
-                padding: '10px',
-                backgroundColor: '#ffffff',
-                border: '1px solid #ccc',
-                color: '#333',
-                fontSize: '15px',
-                fontWeight: 500,
-                borderRadius: '4px',
-                cursor: 'pointer',
-                display: 'flex',
-                justifyContent: 'center',
-                alignItems: 'center',
-                gap: '10px',
-              }}
-            >
-              <svg width="18" height="18" viewBox="0 0 48 48">
-                <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/>
-                <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/>
-                <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/>
-                <path fill="#34A835" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/>
-              </svg>
-              <span>Sign in with Google</span>
-            </button>
-
-            {/* Switch to Create Store */}
-            <div style={{ marginTop: '20px', textAlign: 'center', fontSize: '13px', color: '#666' }}>
-              <span>Don't have a store account? </span>
-              <button
-                type="button"
-                onClick={() => {
-                  setError(null);
-                  setLoginNotice(null);
-                  setMode('signup');
-                  setSignupStep('details');
-                }}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#007bff',
-                  fontWeight: 'bold',
-                  cursor: 'pointer',
-                  padding: 0,
-                }}
-              >
-                Create Store / Register
-              </button>
-            </div>
+            )}
           </div>
         )}
 
-        {/* ================= MODE 2: FORGOT PASSWORD ================= */}
+        {/* ================= MODE 2: FORGOT PASSWORD VIA 6-DIGIT EMAIL OTP ================= */}
         {mode === 'forgot_password' && (
           <div>
-            <h2
-              style={{
-                marginBottom: '15px',
-                textAlign: 'center',
-                color: '#333',
-                fontSize: '22px',
-                fontWeight: 'bold',
-              }}
-            >
-              Reset Password
-            </h2>
-            <p style={{ textAlign: 'center', fontSize: '13px', color: '#666', marginBottom: '20px' }}>
-              Enter your registered email and we will send you a secure link to reset your password.
-            </p>
-
-            {resetSent ? (
+            {forgotStep === 'done' ? (
               <div style={{ textAlign: 'center', padding: '15px 0' }}>
-                <CheckCircle2 style={{ width: '40px', height: '40px', color: '#0a9f35', margin: '0 auto 10px' }} />
-                <h4 style={{ fontWeight: 'bold', fontSize: '16px', color: '#111', marginBottom: '6px' }}>
-                  Reset Email Dispatched!
+                <CheckCircle2 style={{ width: '44px', height: '44px', color: '#0a9f35', margin: '0 auto 10px' }} />
+                <h4 style={{ fontWeight: 'bold', fontSize: '17px', color: '#111', marginBottom: '6px' }}>
+                  Password Updated Successfully!
                 </h4>
                 <p style={{ fontSize: '13px', color: '#555', marginBottom: '20px' }}>
-                  Check <strong>{forgotEmail}</strong> for instructions to update your password.
+                  Your password for <strong>{forgotEmail}</strong> has been updated. Sign in with your new password and verify via OTP.
                 </p>
                 <button
                   type="button"
                   onClick={() => {
-                    setResetSent(false);
+                    setForgotStep('email');
                     setMode('signin');
                   }}
                   style={{
@@ -1849,77 +2181,167 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                   Back to Login
                 </button>
               </div>
+            ) : forgotStep === 'otp_reset' && forgotOtpMeta ? (
+              <OtpCodeCard
+                accent="sky"
+                badgeText="PASSWORD RESET OTP"
+                title="Reset Your Password"
+                subtitle="Enter the 6-digit verification code sent to your email and choose a strong new password."
+                maskedEmail={forgotOtpMeta.maskedEmail}
+                senderEmail={forgotOtpMeta.senderEmail}
+                code={forgotOtpCode}
+                onCodeChange={setForgotOtpCode}
+                onVerify={handleCompleteForgotPasswordOtp}
+                onResend={async () => {
+                  setForgotResending(true);
+                  try {
+                    const otpRes = await sendAuthOtp(forgotEmail.trim().toLowerCase(), 'password_reset');
+                    setForgotOtpMeta({
+                      maskedEmail: otpRes.maskedEmail,
+                      expiresInSeconds: otpRes.expiresInSeconds,
+                      senderEmail: otpRes.senderEmail,
+                    });
+                    onShowToast(otpRes.message);
+                  } catch (err: any) {
+                    setError(formatAuthError(err));
+                  } finally {
+                    setForgotResending(false);
+                  }
+                }}
+                onBack={() => {
+                  setForgotStep('email');
+                  setError(null);
+                }}
+                verifying={loading}
+                resending={forgotResending}
+                expiresInSeconds={forgotOtpMeta.expiresInSeconds}
+                verifyButtonLabel="Verify Code & Update Password"
+                backLabel="Change Email"
+              >
+                <div className="space-y-2.5 pt-1">
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-200 mb-1">
+                      New Strong Password
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showForgotPassword ? 'text' : 'password'}
+                        value={forgotNewPassword}
+                        onChange={(e) => setForgotNewPassword(e.target.value)}
+                        placeholder="Min 8 chars: Upper, lower, number & symbol"
+                        className="w-full px-3 py-2 pr-9 rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder-slate-400 text-xs outline-none focus:border-sky-400"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowForgotPassword((v) => !v)}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-300 hover:text-white cursor-pointer"
+                      >
+                        {showForgotPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      </button>
+                    </div>
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-bold text-slate-200 mb-1">
+                      Confirm New Password
+                    </label>
+                    <input
+                      type={showForgotPassword ? 'text' : 'password'}
+                      value={forgotConfirmPassword}
+                      onChange={(e) => setForgotConfirmPassword(e.target.value)}
+                      placeholder="Re-enter strong password"
+                      className="w-full px-3 py-2 rounded-xl bg-slate-900/80 border border-white/20 text-white placeholder-slate-400 text-xs outline-none focus:border-sky-400"
+                    />
+                  </div>
+                </div>
+              </OtpCodeCard>
             ) : (
-              <form onSubmit={handleResetPassword}>
-                <div style={{ marginBottom: '15px' }}>
-                  <label
-                    htmlFor="forgotEmail"
-                    style={{
-                      display: 'block',
-                      marginBottom: '5px',
-                      fontSize: '14px',
-                      color: '#555',
-                      fontWeight: 500,
-                    }}
-                  >
-                    Registered Email Address
-                  </label>
-                  <input
-                    type="email"
-                    id="forgotEmail"
-                    required
-                    placeholder="Enter your email"
-                    value={forgotEmail}
-                    onChange={(e) => setForgotEmail(e.target.value)}
+              <div>
+                <h2
+                  style={{
+                    marginBottom: '15px',
+                    textAlign: 'center',
+                    color: '#333',
+                    fontSize: '22px',
+                    fontWeight: 'bold',
+                  }}
+                >
+                  Reset Password
+                </h2>
+                <p style={{ textAlign: 'center', fontSize: '13px', color: '#666', marginBottom: '20px' }}>
+                  Enter your registered email and we will send a 6-digit verification code from <strong>bingwadatasolutions@gmail.com</strong>.
+                </p>
+
+                <form onSubmit={handleSendForgotOtp}>
+                  <div style={{ marginBottom: '15px' }}>
+                    <label
+                      htmlFor="forgotEmail"
+                      style={{
+                        display: 'block',
+                        marginBottom: '5px',
+                        fontSize: '14px',
+                        color: '#555',
+                        fontWeight: 500,
+                      }}
+                    >
+                      Registered Email Address
+                    </label>
+                    <input
+                      type="email"
+                      id="forgotEmail"
+                      required
+                      placeholder="Enter your email"
+                      value={forgotEmail}
+                      onChange={(e) => setForgotEmail(e.target.value)}
+                      style={{
+                        width: '100%',
+                        padding: '10px',
+                        border: '1px solid #ccc',
+                        borderRadius: '4px',
+                        boxSizing: 'border-box',
+                        fontSize: '15px',
+                      }}
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={loading}
                     style={{
                       width: '100%',
                       padding: '10px',
-                      border: '1px solid #ccc',
-                      borderRadius: '4px',
-                      boxSizing: 'border-box',
-                      fontSize: '15px',
-                    }}
-                  />
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={loading}
-                  style={{
-                    width: '100%',
-                    padding: '10px',
-                    backgroundColor: '#007bff',
-                    border: 'none',
-                    color: 'white',
-                    fontSize: '16px',
-                    fontWeight: 'bold',
-                    borderRadius: '4px',
-                    cursor: loading ? 'not-allowed' : 'pointer',
-                    marginTop: '10px',
-                  }}
-                >
-                  {loading ? 'Sending link...' : 'Send Password Reset Link'}
-                </button>
-
-                <div style={{ marginTop: '15px', textAlign: 'center' }}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setError(null);
-                      setMode('signin');
-                    }}
-                    style={{
-                      background: 'none',
+                      backgroundColor: '#007bff',
                       border: 'none',
-                      color: '#555',
-                      fontSize: '13px',
-                      cursor: 'pointer',
+                      color: 'white',
+                      fontSize: '16px',
+                      fontWeight: 'bold',
+                      borderRadius: '4px',
+                      cursor: loading ? 'not-allowed' : 'pointer',
+                      marginTop: '10px',
                     }}
                   >
-                    ← Back to Login
+                    {loading ? 'Sending 6-Digit OTP...' : 'Send 6-Digit Reset OTP'}
                   </button>
-                </div>
-              </form>
+
+                  <div style={{ marginTop: '15px', textAlign: 'center' }}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setError(null);
+                        setMode('signin');
+                      }}
+                      style={{
+                        background: 'none',
+                        border: 'none',
+                        color: '#555',
+                        fontSize: '13px',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      ← Back to Login
+                    </button>
+                  </div>
+                </form>
+              </div>
             )}
           </div>
         )}
@@ -1937,6 +2359,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                 }}
               >
                 {signupStep === 'details' && 'Create Your Store'}
+                {signupStep === 'email_otp' && 'Verify Your Email (6-Digit OTP)'}
                 {signupStep === 'subscription' && 'Select Store Plan'}
                 {signupStep === 'created' && 'Store Ready!'}
               </h2>
@@ -2291,9 +2714,35 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                     cursor: loading ? 'not-allowed' : 'pointer',
                   }}
                 >
-                  {loading ? 'Signing in to your store...' : 'Continue to Plan Selection →'}
+                  {loading ? 'Sending 6-Digit Email OTP...' : 'Send Verification Code & Continue →'}
                 </button>
               </form>
+            )}
+
+            {signupStep === 'email_otp' && signupOtpMeta && (
+              <div style={{ marginBottom: '8px' }}>
+                <OtpCodeCard
+                  accent="emerald"
+                  badgeText="ACCOUNT EMAIL VERIFICATION"
+                  title="Confirm Your Email Address"
+                  subtitle="Enter the 6-digit verification code dispatched to verify your account before choosing your store subscription."
+                  maskedEmail={signupOtpMeta.maskedEmail}
+                  senderEmail={signupOtpMeta.senderEmail}
+                  code={signupOtpCode}
+                  onCodeChange={setSignupOtpCode}
+                  onVerify={handleVerifySignupOtpSubmit}
+                  onResend={handleResendSignupOtp}
+                  onBack={() => {
+                    setSignupStep('details');
+                    setError(null);
+                  }}
+                  verifying={loading}
+                  resending={signupOtpResending}
+                  expiresInSeconds={signupOtpMeta.expiresInSeconds}
+                  verifyButtonLabel="Verify 6-Digit Code & Choose Plan"
+                  backLabel="Edit Details"
+                />
+              </div>
             )}
 
             {signupStep === 'subscription' && (
@@ -2605,7 +3054,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                       <Mail style={{ width: '15px', height: '15px', color: '#38bdf8' }} />
                       <span>STORE ACTIVATION NOTIFICATION EMAIL</span>
                     </div>
-                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>Sent to: {email.trim()}</span>
+                    <span style={{ fontSize: '11px', color: '#94a3b8' }}>
+                      {sendingStoreDocsEmail
+                        ? `Dispatching from bingwadatasolutions@gmail.com...`
+                        : storeDocsEmailedTo
+                        ? `Emailed from bingwadatasolutions@gmail.com to ${storeDocsEmailedTo}`
+                        : `Target: ${email.trim()}`}
+                    </span>
                   </div>
 
                   <div style={{ padding: '12px 14px' }}>
@@ -2961,6 +3416,55 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                     <StoreIcon style={{ width: '18px', height: '18px' }} />
                     <span>Open & Manage My Store Now</span>
                   </button>
+
+                  {createdStoreDocId && storeDetailsDoc && paymentReceiptDoc && (
+                    <button
+                      type="button"
+                      disabled={sendingStoreDocsEmail}
+                      onClick={() => {
+                        const matched = activePlans.find((p) => p.id === selectedPlan) || activePlans[0] || DEFAULT_SUBSCRIPTION_PLANS[0];
+                        dispatchCreatedStoreDocumentsEmail({
+                          storeId: createdStoreDocId,
+                          storeSlug: createdStoreSlug,
+                          storeNumber: generatedStoreNumber || 'STORE-NEW',
+                          storeName: storeName.trim(),
+                          ownerUid: user?.uid || 'owner',
+                          ownerEmail: email.trim().toLowerCase(),
+                          contactEmail: storeContactEmail.trim() || email.trim().toLowerCase(),
+                          contactPhone: storePhone.trim(),
+                          planId: matched.id,
+                          planName: matched.name,
+                          planFee: Number(paymentReceiptDoc.amount || 0),
+                          planDuration: matched.durationDays || 30,
+                          paidAtIso: new Date().toISOString(),
+                          expiresAtIso: new Date(Date.now() + (matched.durationDays || 30) * 86400000).toISOString(),
+                          receiptDoc: paymentReceiptDoc,
+                          detailsDoc: storeDetailsDoc,
+                          qrDataUrl: storeQrCodeUrl || undefined,
+                        }).then(() => {
+                          onShowToast(`Store documents & PDFs emailed from bingwadatasolutions@gmail.com to ${email.trim()}!`);
+                        });
+                      }}
+                      style={{
+                        width: '100%',
+                        padding: '10px',
+                        backgroundColor: '#eff6ff',
+                        border: '1px solid #93c5fd',
+                        borderRadius: '8px',
+                        fontSize: '12px',
+                        fontWeight: 700,
+                        color: '#1e40af',
+                        cursor: sendingStoreDocsEmail ? 'not-allowed' : 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        gap: '6px',
+                      }}
+                    >
+                      <Mail style={{ width: '14px', height: '14px' }} />
+                      <span>{sendingStoreDocsEmail ? 'Sending Documents to Email...' : 'Email Store Documents & PDFs Again'}</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"

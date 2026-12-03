@@ -2153,9 +2153,105 @@ export function isStoreSubscriptionActiveNow(storeData: Record<string, any> | nu
   return true;
 }
 
+let lastExpiryAlertSweepAt = 0;
+
+function dispatchStoreSubscriptionAlertAsync(params: {
+  storeId: string;
+  storeName: string;
+  storeSlug?: string | null;
+  storeNumber?: string | null;
+  ownerUid?: string | null;
+  ownerEmail?: string | null;
+  contactEmail?: string | null;
+  planName?: string | null;
+  expiresAt: string;
+  kind: 'two_days_left' | 'expired';
+}) {
+  const recipients = Array.from(
+    new Set(
+      [params.ownerEmail, params.contactEmail]
+        .map((e) => String(e || '').trim().toLowerCase())
+        .filter((e) => e && e.includes('@'))
+    )
+  );
+  if (recipients.length === 0 && !params.ownerUid) return;
+
+  const formattedExpiry = (() => {
+    try {
+      return new Date(params.expiresAt).toLocaleString('en-KE', {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+      });
+    } catch {
+      return params.expiresAt;
+    }
+  })();
+
+  const storeUrl = params.storeSlug ? `https://vidziko.co.ke/?store=${encodeURIComponent(params.storeSlug)}` : null;
+
+  import('./emailAndNotifyService.js')
+    .then(({ dispatchUserNotificationAndEmail }) => {
+      const isExpiredKind = params.kind === 'expired';
+      const title = isExpiredKind
+        ? `Store Subscription Expired: ${params.storeName}`
+        : `Subscription Expiring in 2 Days: ${params.storeName}`;
+      const message = isExpiredKind
+        ? `Your store "${params.storeName}" subscription expired on ${formattedExpiry}. Customer purchases are paused until you renew your subscription plan.`
+        : `Your store "${params.storeName}" subscription has 2 days or less remaining (expires ${formattedExpiry}). Renew now to avoid storefront downtime.`;
+      const details = [
+        { label: 'Store Name', value: params.storeName },
+        ...(params.storeNumber ? [{ label: 'Store Number', value: params.storeNumber }] : []),
+        { label: 'Plan', value: String(params.planName || 'Store Subscription') },
+        { label: 'Expiry Date', value: formattedExpiry },
+        { label: 'Status', value: isExpiredKind ? 'Expired (Renewal Required)' : 'Expiring Soon (<= 48 Hours)' },
+      ];
+
+      const primaryRecipient = recipients[0] || null;
+      dispatchUserNotificationAndEmail({
+        uid: params.ownerUid || null,
+        recipientEmail: primaryRecipient,
+        title,
+        message,
+        type: isExpiredKind ? 'error' : 'warning',
+        category: isExpiredKind ? 'subscription_expired' : 'subscription_2day_warning',
+        badge: isExpiredKind ? 'SUBSCRIPTION EXPIRED' : '2-DAY EXPIRY ALERT',
+        cardTheme: isExpiredKind ? 'crimson' : 'amber',
+        details,
+        ctaLabel: 'Renew Store Subscription',
+        ctaUrl: storeUrl,
+        sendEmail: Boolean(primaryRecipient),
+        metadata: {
+          storeId: params.storeId,
+          storeSlug: params.storeSlug || null,
+          expiresAt: params.expiresAt,
+        },
+      }).catch(() => {});
+
+      for (const extraEmail of recipients.slice(1)) {
+        dispatchUserNotificationAndEmail({
+          uid: null,
+          recipientEmail: extraEmail,
+          title,
+          message,
+          type: isExpiredKind ? 'error' : 'warning',
+          category: isExpiredKind ? 'subscription_expired' : 'subscription_2day_warning',
+          badge: isExpiredKind ? 'SUBSCRIPTION EXPIRED' : '2-DAY EXPIRY ALERT',
+          cardTheme: isExpiredKind ? 'crimson' : 'amber',
+          details,
+          ctaLabel: 'Renew Store Subscription',
+          ctaUrl: storeUrl,
+          sendEmail: true,
+        }).catch(() => {});
+      }
+    })
+    .catch(() => {});
+}
+
 export function enforceExpiredStoreSubscriptions(dbParam?: Database.Database): number {
   const db = dbParam || getSqliteDb();
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const twoDaysFromNowIso = new Date(nowMs + 2 * 24 * 60 * 60 * 1000).toISOString();
 
   const expiredCandidates = db
     .prepare(`
@@ -2167,38 +2263,143 @@ export function enforceExpiredStoreSubscriptions(dbParam?: Database.Database): n
     `)
     .all(nowIso) as Array<{ id: string; created_at: string; data_json: string }>;
 
-  if (expiredCandidates.length === 0) return 0;
+  const newlyExpiredAlerts: Array<{
+    storeId: string;
+    storeName: string;
+    storeSlug?: string | null;
+    storeNumber?: string | null;
+    ownerUid?: string | null;
+    ownerEmail?: string | null;
+    contactEmail?: string | null;
+    planName?: string | null;
+    expiresAt: string;
+  }> = [];
 
-  const tx = db.transaction(() => {
-    for (const row of expiredCandidates) {
-      const data = parseJsonSafe(row.data_json);
-      const nextSub = {
-        ...(data.subscription || {}),
-        status: 'expired',
-      };
-      const updated = {
-        ...data,
-        active: false,
-        subscription: nextSub,
-        updatedAt: isoToTimestampObj(nowIso),
-      };
-      writeRawDoc(db, 'stores', row.id, updated, row.created_at);
-
-      const subRows = db
-        .prepare("SELECT id, created_at, data_json FROM store_subscriptions WHERE store_id = ? AND status = 'active'")
-        .all(row.id) as Array<{ id: string; created_at: string; data_json: string }>;
-      for (const sRow of subRows) {
-        const sData = parseJsonSafe(sRow.data_json);
-        const sUpdated = {
-          ...sData,
+  if (expiredCandidates.length > 0) {
+    const tx = db.transaction(() => {
+      for (const row of expiredCandidates) {
+        const data = parseJsonSafe(row.data_json);
+        const expAt = String(data.subscription?.expiresAt || nowIso);
+        const alreadyNotifiedExpired = data.subscription?.expiredNotifiedFor === expAt;
+        const nextSub = {
+          ...(data.subscription || {}),
           status: 'expired',
-          updatedAt: nowIso,
+          expiredNotifiedFor: expAt,
         };
-        writeRawDoc(db, 'store_subscriptions', sRow.id, sUpdated, sRow.created_at);
+        const updated = {
+          ...data,
+          active: false,
+          subscription: nextSub,
+          updatedAt: isoToTimestampObj(nowIso),
+        };
+        writeRawDoc(db, 'stores', row.id, updated, row.created_at);
+
+        if (!alreadyNotifiedExpired) {
+          newlyExpiredAlerts.push({
+            storeId: row.id,
+            storeName: String(data.name || row.id),
+            storeSlug: data.slug || null,
+            storeNumber: data.storeNumber || null,
+            ownerUid: data.ownerUid || null,
+            ownerEmail: data.ownerEmail || null,
+            contactEmail: data.contactEmail || null,
+            planName: data.subscription?.planName || data.subscription?.plan || null,
+            expiresAt: expAt,
+          });
+        }
+
+        const subRows = db
+          .prepare("SELECT id, created_at, data_json FROM store_subscriptions WHERE store_id = ? AND status = 'active'")
+          .all(row.id) as Array<{ id: string; created_at: string; data_json: string }>;
+        for (const sRow of subRows) {
+          const sData = parseJsonSafe(sRow.data_json);
+          const sUpdated = {
+            ...sData,
+            status: 'expired',
+            updatedAt: nowIso,
+          };
+          writeRawDoc(db, 'store_subscriptions', sRow.id, sUpdated, sRow.created_at);
+        }
+      }
+    });
+    tx();
+
+    for (const item of newlyExpiredAlerts) {
+      dispatchStoreSubscriptionAlertAsync({ ...item, kind: 'expired' });
+    }
+  }
+
+  // Sweep active stores with <= 2 days (48 hours) remaining before expiration (throttled to every 30s)
+  if (nowMs - lastExpiryAlertSweepAt >= 30_000) {
+    lastExpiryAlertSweepAt = nowMs;
+    const expiringSoonRows = db
+      .prepare(`
+        SELECT id, created_at, data_json, subscription_expires_at
+        FROM stores
+        WHERE active = 1
+          AND subscription_status = 'active'
+          AND subscription_expires_at IS NOT NULL
+          AND subscription_expires_at > ?
+          AND subscription_expires_at <= ?
+      `)
+      .all(nowIso, twoDaysFromNowIso) as Array<{
+      id: string;
+      created_at: string;
+      data_json: string;
+      subscription_expires_at: string;
+    }>;
+
+    const twoDayAlertsToSend: Array<{
+      storeId: string;
+      storeName: string;
+      storeSlug?: string | null;
+      storeNumber?: string | null;
+      ownerUid?: string | null;
+      ownerEmail?: string | null;
+      contactEmail?: string | null;
+      planName?: string | null;
+      expiresAt: string;
+    }> = [];
+
+    if (expiringSoonRows.length > 0) {
+      const warnTx = db.transaction(() => {
+        for (const row of expiringSoonRows) {
+          const data = parseJsonSafe(row.data_json);
+          const expAt = String(data.subscription?.expiresAt || row.subscription_expires_at || '');
+          if (!expAt || data.subscription?.expiry2DayNotifiedFor === expAt) {
+            continue;
+          }
+          const updated = {
+            ...data,
+            subscription: {
+              ...(data.subscription || {}),
+              expiry2DayNotifiedFor: expAt,
+              expiry2DayNotifiedAt: nowIso,
+            },
+            updatedAt: isoToTimestampObj(nowIso),
+          };
+          writeRawDoc(db, 'stores', row.id, updated, row.created_at);
+          twoDayAlertsToSend.push({
+            storeId: row.id,
+            storeName: String(data.name || row.id),
+            storeSlug: data.slug || null,
+            storeNumber: data.storeNumber || null,
+            ownerUid: data.ownerUid || null,
+            ownerEmail: data.ownerEmail || null,
+            contactEmail: data.contactEmail || null,
+            planName: data.subscription?.planName || data.subscription?.plan || null,
+            expiresAt: expAt,
+          });
+        }
+      });
+      warnTx();
+
+      for (const alertItem of twoDayAlertsToSend) {
+        dispatchStoreSubscriptionAlertAsync({ ...alertItem, kind: 'two_days_left' });
       }
     }
-  });
-  tx();
+  }
+
   return expiredCandidates.length;
 }
 

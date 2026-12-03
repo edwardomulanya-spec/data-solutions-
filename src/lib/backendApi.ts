@@ -919,3 +919,198 @@ export async function apiAdminProcessWalletWithdrawal(
   );
 }
 
+export type OtpPurposeClient = 'signup_verify' | 'login_verify' | 'password_reset';
+
+export async function apiSendEmailOtp(payload: {
+  email: string;
+  purpose: OtpPurposeClient;
+  name?: string;
+}): Promise<{
+  success: boolean;
+  otpId: string;
+  maskedEmail: string;
+  expiresInSeconds: number;
+  senderEmail: string;
+  message: string;
+}> {
+  return requestJson(
+    '/api/v1/auth/otp/send',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    payload.purpose === 'login_verify'
+  );
+}
+
+export async function apiVerifyEmailOtp(payload: {
+  email: string;
+  purpose: OtpPurposeClient;
+  code: string;
+}): Promise<{
+  success: boolean;
+  email: string;
+  verificationToken: string;
+  message: string;
+}> {
+  return requestJson(
+    '/api/v1/auth/otp/verify',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    false
+  );
+}
+
+export async function apiInitiateLoginOtp(payload: {
+  email?: string;
+  password?: string;
+  firebaseIdToken?: string;
+}): Promise<{
+  success: boolean;
+  otpRequired: boolean;
+  challengeToken: string;
+  maskedEmail: string;
+  expiresInSeconds: number;
+  senderEmail: string;
+  message: string;
+}> {
+  return requestJson(
+    '/api/v1/auth/login-initiate',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    false
+  );
+}
+
+export async function apiVerifyLoginOtp(payload: {
+  challengeToken: string;
+  code: string;
+}): Promise<{
+  success: boolean;
+  user: import('../types').UserProfile;
+  sessionToken: string;
+}> {
+  const res = await requestJson<{
+    success: boolean;
+    user: import('../types').UserProfile;
+    sessionToken: string;
+  }>(
+    '/api/v1/auth/login-verify',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    false
+  );
+  if (res?.sessionToken) {
+    setBackendSessionToken(res.sessionToken);
+  }
+  return res;
+}
+
+export async function apiResetPasswordWithOtp(payload: {
+  email: string;
+  code: string;
+  newPassword: string;
+}): Promise<{
+  success: boolean;
+  firebaseSynced?: boolean;
+  message: string;
+}> {
+  return requestJson(
+    '/api/v1/auth/forgot-password/reset',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    false
+  );
+}
+
+export async function apiSendStoreDocumentsEmail(
+  storeIdOrSlug: string,
+  payload: {
+    recipientEmail?: string;
+    storeUrl?: string;
+    licenseUrl?: string;
+    attachments: Array<{ filename: string; dataUrl: string }>;
+  }
+): Promise<{
+  success: boolean;
+  emailSent: boolean;
+  recipients: string[];
+  attachmentsCount: number;
+  message: string;
+}> {
+  return requestJson(
+    `/api/v1/stores/${encodeURIComponent(storeIdOrSlug)}/send-documents-email`,
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+}
+
+export async function apiGetMyNotifications(): Promise<{
+  success: boolean;
+  unreadCount: number;
+  notifications: import('../types').SystemNotificationRecord[];
+}> {
+  return requestJson('/api/v1/notifications', { method: 'GET' }, true);
+}
+
+export async function apiMarkNotificationRead(notificationId: string): Promise<{ success: boolean }> {
+  return requestJson(
+    `/api/v1/notifications/${encodeURIComponent(notificationId)}/read`,
+    { method: 'POST', body: JSON.stringify({}) },
+    true
+  );
+}
+
+export async function apiMarkAllNotificationsRead(): Promise<{ success: boolean; updated: number }> {
+  return requestJson('/api/v1/notifications/read-all', { method: 'POST', body: JSON.stringify({}) }, true);
+}
+
+export async function apiAdminGetEmailConfig(): Promise<import('../types').SmtpConfigSummary> {
+  const res = await requestJson<{ config: import('../types').SmtpConfigSummary }>(
+    '/api/v1/admin/email-config',
+    { method: 'GET' },
+    true
+  );
+  return res.config;
+}
+
+export async function apiAdminSaveEmailConfig(payload: {
+  enabled: boolean;
+  host?: string;
+  port?: number;
+  fromName?: string;
+  pass?: string;
+}): Promise<{ success: boolean; message: string; config: import('../types').SmtpConfigSummary }> {
+  return requestJson(
+    '/api/v1/admin/email-config',
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+}
+
+export async function apiAdminSendTestEmail(to?: string): Promise<{ success: boolean; message: string }> {
+  return requestJson(
+    '/api/v1/admin/email-test',
+    {
+      method: 'POST',
+      body: JSON.stringify({ ...(to ? { to } : {}) }),
+    },
+    true
+  );
+}
+
+

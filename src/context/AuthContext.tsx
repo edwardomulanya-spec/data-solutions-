@@ -25,8 +25,14 @@ import {
   apiSetDoc,
   apiSyncCurrentUser,
   apiValidatePasswordServer,
+  apiSendEmailOtp,
+  apiVerifyEmailOtp,
+  apiInitiateLoginOtp,
+  apiVerifyLoginOtp,
+  apiResetPasswordWithOtp,
   clearBackendSessionToken,
   getBackendSessionToken,
+  setBackendSessionToken,
   SERVER_TIMESTAMP_SENTINEL,
 } from '../lib/backendApi';
 import { validateHarshPassword } from '../lib/passwordPolicy';
@@ -57,6 +63,42 @@ interface AuthContextType {
   hasPermission: (perm: keyof PermissionMap) => boolean;
   signInWithGoogle: () => Promise<User | null>;
   signInWithEmail: (email: string, pass: string) => Promise<User | undefined>;
+  initiateEmailLogin: (
+    email: string,
+    pass: string
+  ) => Promise<{
+    challengeToken: string;
+    maskedEmail: string;
+    expiresInSeconds: number;
+    senderEmail: string;
+    message: string;
+  }>;
+  initiateGoogleLoginOtp: () => Promise<{
+    challengeToken: string;
+    maskedEmail: string;
+    expiresInSeconds: number;
+    senderEmail: string;
+    message: string;
+    email: string;
+  } | null>;
+  verifyLoginOtp: (challengeToken: string, code: string) => Promise<UserProfile>;
+  cancelLoginOtp: () => Promise<void>;
+  sendAuthOtp: (
+    email: string,
+    purpose: 'signup_verify' | 'password_reset',
+    name?: string
+  ) => Promise<{
+    maskedEmail: string;
+    expiresInSeconds: number;
+    senderEmail: string;
+    message: string;
+  }>;
+  verifySignupOtp: (email: string, code: string) => Promise<{ verificationToken: string; message: string }>;
+  resetPasswordWithOtp: (
+    email: string,
+    code: string,
+    newPassword: string
+  ) => Promise<{ message: string }>;
   signUpWithEmail: (
     email: string,
     pass: string,
@@ -98,7 +140,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
   const [rolesMap, setRolesMap] = useState<Record<string, RoleDefinition>>({});
   const pendingProvisionPromiseRef = useRef<Promise<void> | null>(null);
+  const pendingOtpGateRef = useRef<boolean>(false);
+  const pendingLoginPasswordRef = useRef<string | null>(null);
   const activeUidRef = useRef<string | null>(null);
+
+  const notifyAuthChanged = () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new Event('vidziko:auth-changed'));
+    }
+  };
 
   const runWithAuthProvisionLock = async <T,>(fn: () => Promise<T>): Promise<T> => {
     let releaseLock: () => void = () => {};
@@ -299,6 +349,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
       clearProfileTimer();
 
+      // While user is completing 6-digit Login OTP card verification, do not release dashboard session yet
+      if (pendingOtpGateRef.current) {
+        return;
+      }
+
       if (pendingProvisionPromiseRef.current) {
         try {
           await pendingProvisionPromiseRef.current;
@@ -327,6 +382,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setUser(buildLocalSessionUser(p, storedToken));
               setUserProfile(p);
               setLoading(false);
+              notifyAuthChanged();
               profileTimer = setInterval(async () => {
                 if (isDisposed || auth.currentUser || !getBackendSessionToken()) return;
                 try {
@@ -351,6 +407,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       activeUidRef.current = currentUser.uid;
       setUser(currentUser);
+      notifyAuthChanged();
 
       try {
         const isSuperAdmin = isSuperAdminIdentity(currentUser);
@@ -1270,12 +1327,201 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const initiateEmailLogin = async (email: string, pass: string) => {
+    const cleanInput = normalizeEmail(email);
+    if (!cleanInput || !pass) {
+      throw new Error('Please enter both your email address and password.');
+    }
+    const resolved = await resolveLoginEmailLookup(cleanInput);
+    if (resolved.active === false || resolved.replaced) {
+      throw new Error('EMAIL_OVERWRITTEN: This email address has been replaced on your account and is no longer accepted. Please log in using your updated email address.');
+    }
+
+    pendingOtpGateRef.current = true;
+    pendingLoginPasswordRef.current = pass;
+    try {
+      try {
+        const initRes = await apiInitiateLoginOtp({ email: cleanInput, password: pass });
+        return {
+          challengeToken: initRes.challengeToken,
+          maskedEmail: initRes.maskedEmail,
+          expiresInSeconds: initRes.expiresInSeconds,
+          senderEmail: initRes.senderEmail,
+          message: initRes.message,
+        };
+      } catch (backendErr: any) {
+        const code = String(backendErr?.code || '');
+        const msg = String(backendErr?.message || '');
+        if (
+          code === 'EMAIL_OVERWRITTEN' ||
+          code === 'ACCOUNT_DELETED' ||
+          code === 'ACCOUNT_SUSPENDED' ||
+          code === 'ACCOUNT_REJECTED' ||
+          code === 'USER_DISABLED' ||
+          code === 'TOO_MANY_ATTEMPTS' ||
+          code === 'SMTP_NOT_CONFIGURED' ||
+          msg.includes('EMAIL_OVERWRITTEN')
+        ) {
+          throw backendErr;
+        }
+        // Fallback: verify directly with Firebase Client SDK while pendingOtpGateRef blocks session release
+        const authTargetEmail = resolved.authEmail || cleanInput;
+        const cred = await signInWithEmailAndPassword(auth, authTargetEmail, pass);
+        const fbToken = await cred.user.getIdToken();
+        const initRes = await apiInitiateLoginOtp({ firebaseIdToken: fbToken });
+        return {
+          challengeToken: initRes.challengeToken,
+          maskedEmail: initRes.maskedEmail,
+          expiresInSeconds: initRes.expiresInSeconds,
+          senderEmail: initRes.senderEmail,
+          message: initRes.message,
+        };
+      }
+    } catch (err: any) {
+      pendingOtpGateRef.current = false;
+      pendingLoginPasswordRef.current = null;
+      await signOut(auth).catch(() => {});
+      throw err;
+    }
+  };
+
+  const initiateGoogleLoginOtp = async () => {
+    pendingOtpGateRef.current = true;
+    pendingLoginPasswordRef.current = null;
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      if (!result?.user) {
+        pendingOtpGateRef.current = false;
+        return null;
+      }
+      const cleanGoogleEmail = normalizeEmail(result.user.email);
+      const lookup = cleanGoogleEmail ? await getAccountLookup('email', cleanGoogleEmail) : null;
+      if (lookup && lookup.active === false) {
+        await signOut(auth).catch(() => {});
+        pendingOtpGateRef.current = false;
+        throw new Error('EMAIL_OVERWRITTEN: This email address has been replaced on your account and is no longer accepted. Please log in using your updated email address.');
+      }
+
+      const fbToken = await result.user.getIdToken();
+      const initRes = await apiInitiateLoginOtp({ firebaseIdToken: fbToken });
+      return {
+        challengeToken: initRes.challengeToken,
+        maskedEmail: initRes.maskedEmail,
+        expiresInSeconds: initRes.expiresInSeconds,
+        senderEmail: initRes.senderEmail,
+        message: initRes.message,
+        email: cleanGoogleEmail,
+      };
+    } catch (err: any) {
+      pendingOtpGateRef.current = false;
+      await signOut(auth).catch(() => {});
+      if (
+        err?.code === 'auth/popup-closed-by-user' ||
+        err?.code === 'auth/cancelled-popup-request'
+      ) {
+        return null;
+      }
+      if (err?.code === 'auth/popup-blocked') {
+        throw new Error('The Google sign-in popup was blocked by your browser. Please allow popups and try again.');
+      }
+      if (
+        err?.code === 'auth/unauthorized-domain' ||
+        String(err?.message || '').toLowerCase().includes('unauthorized-domain')
+      ) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        throw new Error(
+          `UNAUTHORIZED_DOMAIN: "${host}" is not authorized for sign-in yet. Add "${host}" under Authentication → Settings → Authorized domains, or sign in with email and password.`
+        );
+      }
+      throw err;
+    }
+  };
+
+  const verifyLoginOtp = async (challengeToken: string, code: string): Promise<UserProfile> => {
+    const res = await apiVerifyLoginOtp({ challengeToken, code });
+    if (res?.sessionToken) {
+      setBackendSessionToken(res.sessionToken);
+    }
+    const profile = res.user;
+    const savedPass = pendingLoginPasswordRef.current;
+    pendingLoginPasswordRef.current = null;
+    pendingOtpGateRef.current = false;
+
+    if (savedPass) {
+      await apiSyncCurrentUser({
+        email: profile.email,
+        displayName: profile.displayName,
+        phone: profile.phone || null,
+        password: savedPass,
+      }).catch(() => {});
+    }
+
+    activeUidRef.current = profile.uid;
+    if (auth.currentUser && auth.currentUser.uid === profile.uid) {
+      setUser(auth.currentUser);
+    } else {
+      setUser(buildLocalSessionUser(profile, res.sessionToken));
+    }
+    setUserProfile(profile);
+    setLoading(false);
+    notifyAuthChanged();
+    return profile;
+  };
+
+  const cancelLoginOtp = async () => {
+    pendingOtpGateRef.current = false;
+    pendingLoginPasswordRef.current = null;
+    await signOut(auth).catch(() => {});
+  };
+
+  const sendAuthOtp = async (
+    targetEmail: string,
+    purpose: 'signup_verify' | 'password_reset',
+    displayName?: string
+  ) => {
+    const res = await apiSendEmailOtp({
+      email: normalizeEmail(targetEmail),
+      purpose,
+      ...(displayName ? { name: displayName } : {}),
+    });
+    return {
+      maskedEmail: res.maskedEmail,
+      expiresInSeconds: res.expiresInSeconds,
+      senderEmail: res.senderEmail,
+      message: res.message,
+    };
+  };
+
+  const verifySignupOtp = async (targetEmail: string, code: string) => {
+    const res = await apiVerifyEmailOtp({
+      email: normalizeEmail(targetEmail),
+      purpose: 'signup_verify',
+      code,
+    });
+    return {
+      verificationToken: res.verificationToken,
+      message: res.message,
+    };
+  };
+
+  const resetPasswordWithOtp = async (targetEmail: string, code: string, newPassword: string) => {
+    const res = await apiResetPasswordWithOtp({
+      email: normalizeEmail(targetEmail),
+      code,
+      newPassword,
+    });
+    return { message: res.message };
+  };
+
   const logout = async () => {
+    pendingOtpGateRef.current = false;
+    pendingLoginPasswordRef.current = null;
     clearBackendSessionToken();
     activeUidRef.current = null;
     await signOut(auth).catch(() => {});
     setUser(null);
     setUserProfile(null);
+    notifyAuthChanged();
   };
 
   // Determine computed permissions
@@ -1343,6 +1589,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         hasPermission,
         signInWithGoogle,
         signInWithEmail,
+        initiateEmailLogin,
+        initiateGoogleLoginOtp,
+        verifyLoginOtp,
+        cancelLoginOtp,
+        sendAuthOtp,
+        verifySignupOtp,
+        resetPasswordWithOtp,
         signUpWithEmail,
         resetPassword,
         resendConfirmationEmail,

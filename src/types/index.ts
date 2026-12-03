@@ -583,3 +583,39 @@ export interface MpesaConfig {
   updatedAt?: any;
   updatedBy?: string;
 }
+
+export type NotificationCardTheme = 'emerald' | 'indigo' | 'amber' | 'crimson' | 'sky';
+
+export interface SystemNotificationRecord {
+  id: string;
+  userId?: string | null;
+  recipientEmail?: string | null;
+  title: string;
+  message: string;
+  type: 'success' | 'info' | 'warning' | 'error';
+  category: string;
+  badge?: string;
+  cardTheme?: NotificationCardTheme;
+  details?: Array<{ label: string; value: string }>;
+  ctaLabel?: string | null;
+  ctaUrl?: string | null;
+  emailSent?: boolean;
+  isRead: boolean;
+  metadata?: Record<string, any> | null;
+  createdAt: string;
+}
+
+export interface SmtpConfigSummary {
+  configured: boolean;
+  enabled: boolean;
+  host: string;
+  port: number;
+  user: string;
+  fromEmail: string;
+  fromName: string;
+  hasPassword: boolean;
+  passwordPreview: string;
+  source: 'database' | 'env' | 'none';
+  updatedBy?: string | null;
+  updatedAt?: string | null;
+}

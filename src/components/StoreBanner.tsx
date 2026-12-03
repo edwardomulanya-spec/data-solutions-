@@ -77,6 +77,7 @@ import {
   getBackendAuthHeaders,
   apiGetMyWallet,
   apiRequestWalletWithdrawal,
+  apiSendStoreDocumentsEmail,
   resolveApiUrl,
 } from '../lib/backendApi';
 import {
@@ -342,6 +343,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
         });
       }
       try {
+        const nowIso = new Date().toISOString();
+        const expiresIso = new Date(Date.now() + planDays * 24 * 60 * 60 * 1000).toISOString();
         await activateStoreSubscription(currentStore.id, {
           plan: (matchedPlan?.id || currentStore.subscription?.plan || 'starter') as any,
           planName,
@@ -349,12 +352,20 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
           monthlyFee: planFee,
           price: planFee,
           durationDays: planDays,
-          paidAt: new Date().toISOString(),
-          expiresAt: new Date(Date.now() + planDays * 24 * 60 * 60 * 1000).toISOString(),
+          paidAt: nowIso,
+          expiresAt: expiresIso,
           mpesaReceipt: confirmedReceipt,
         });
+        dispatchRenewalDocumentsEmail({
+          planName,
+          planFee,
+          receiptNo: confirmedReceipt,
+          paidAtIso: nowIso,
+          expiresAtIso: expiresIso,
+          payerPhone: renewPhone || currentStore.contactPhone || '',
+        }).catch(() => {});
         if (isMounted) {
-          onShowToast(`Subscription renewed (${confirmedReceipt})! ${currentStore.name} is now active.`);
+          onShowToast(`Subscription renewed (${confirmedReceipt})! ${currentStore.name} is active & updated documents emailed.`);
           setRenewModalOpen(false);
           setRenewStatus('input');
           setRenewOrderId(null);
@@ -638,6 +649,94 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     }
   };
 
+  const dispatchRenewalDocumentsEmail = async (opts: {
+    planName: string;
+    planFee: number;
+    receiptNo: string;
+    paidAtIso: string;
+    expiresAtIso: string;
+    payerPhone?: string;
+  }) => {
+    if (!currentStore) return;
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://bingwadatasolutions.com';
+      const storeNum = currentStore.storeNumber || ('STORE-' + currentStore.id.slice(0, 6).toUpperCase());
+      const directStoreUrl = `${origin}/?store=${currentStore.slug}`;
+      const licenseVerifyUrl = `${origin}/?license=${encodeURIComponent(currentStore.slug)}`;
+      const paidDisplay = new Date(opts.paidAtIso).toLocaleDateString('en-KE');
+      const expDisplay = new Date(opts.expiresAtIso).toLocaleDateString('en-KE');
+
+      const qrImg = storeQrDataUrl || (await generateQrCodeDataUrl(directStoreUrl).catch(() => ''));
+      const licQr = licenseQrDataUrl || (await generateQrCodeDataUrl(licenseVerifyUrl).catch(() => qrImg));
+
+      const [detailsPdf, receiptPdf] = await Promise.all([
+        generateStoreDetailsPdfWithQr({
+          storeNumber: storeNum,
+          storeName: currentStore.name,
+          ownerName: currentStore.ownerEmail?.split('@')[0] || currentStore.name,
+          storeUrl: directStoreUrl,
+          storeEmail: currentStore.ownerEmail || currentStore.contactEmail,
+          contactPhone: currentStore.contactPhone || '',
+          contactEmail: currentStore.contactEmail || currentStore.ownerEmail,
+          activationDate: paidDisplay,
+          expiryDate: expDisplay,
+          planName: opts.planName,
+          qrCodeDataUrl: qrImg || undefined,
+        }),
+        generatePaymentReceiptPdfWithQr({
+          receiptNo: opts.receiptNo,
+          storeName: currentStore.name,
+          storeNumber: storeNum,
+          ownerName: currentStore.ownerEmail?.split('@')[0] || currentStore.name,
+          ownerEmail: currentStore.ownerEmail || currentStore.contactEmail,
+          payerPhone: opts.payerPhone || currentStore.contactPhone || '0700000000',
+          planName: opts.planName,
+          amount: opts.planFee,
+          paidAt: paidDisplay,
+          expiresAt: expDisplay,
+          storeUrl: directStoreUrl,
+          qrCodeDataUrl: qrImg || undefined,
+        }),
+      ]);
+
+      const licenseData = getStoreLicenseData(
+        {
+          ...currentStore,
+          subscription: {
+            ...(currentStore.subscription || {}),
+            planName: opts.planName,
+            status: 'active',
+            monthlyFee: opts.planFee,
+            paidAt: opts.paidAtIso,
+            expiresAt: opts.expiresAtIso,
+            mpesaReceipt: opts.receiptNo,
+          } as any,
+        },
+        origin,
+        licQr || qrImg || undefined
+      );
+      const licensePdf = await generateStoreLicensePdfWithQr(licenseData);
+
+      const attachments: Array<{ filename: string; dataUrl: string }> = [
+        { filename: `${storeNum}_Store_Details.pdf`, dataUrl: detailsPdf.output('datauristring') },
+        { filename: `${licenseData.licenseNumber}_Store_License.pdf`, dataUrl: licensePdf.output('datauristring') },
+        { filename: `${storeNum}_Payment_Receipt.pdf`, dataUrl: receiptPdf.output('datauristring') },
+      ];
+      if (qrImg) {
+        attachments.push({ filename: `${storeNum}_QR_Code.png`, dataUrl: qrImg });
+      }
+
+      await apiSendStoreDocumentsEmail(currentStore.id, {
+        recipientEmail: currentStore.ownerEmail || currentStore.contactEmail || undefined,
+        storeUrl: directStoreUrl,
+        licenseUrl: licenseVerifyUrl,
+        attachments,
+      });
+    } catch (err) {
+      console.warn('Store renewal documents email notice:', err);
+    }
+  };
+
   const effectiveUserEmail = (userProfile?.email || user?.email)?.trim().toLowerCase();
 
   const isOwner = !!(
@@ -895,6 +994,9 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     if (planFee <= 0) {
       setRenewing(true);
       try {
+        const nowIso = new Date().toISOString();
+        const expiresIso = new Date(Date.now() + planDays * 24 * 60 * 60 * 1000).toISOString();
+        const freeReceipt = `FREE-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
         await activateStoreSubscription(currentStore.id, {
           plan: (matchedPlan?.id || currentStore.subscription?.plan || 'free') as any,
           planName,
@@ -902,11 +1004,18 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
           monthlyFee: 0,
           price: 0,
           durationDays: planDays,
-          paidAt: new Date().toISOString(),
-          expiresAt: new Date(Date.now() + planDays * 24 * 60 * 60 * 1000).toISOString(),
-          mpesaReceipt: `FREE-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+          paidAt: nowIso,
+          expiresAt: expiresIso,
+          mpesaReceipt: freeReceipt,
         });
-        onShowToast(`Free subscription renewed! ${currentStore.name} is now active (50% commission tier).`);
+        dispatchRenewalDocumentsEmail({
+          planName,
+          planFee: 0,
+          receiptNo: freeReceipt,
+          paidAtIso: nowIso,
+          expiresAtIso: expiresIso,
+        }).catch(() => {});
+        onShowToast(`Free subscription renewed! ${currentStore.name} is active & updated documents emailed.`);
       } catch (err: any) {
         onShowToast('Renewal failed: ' + err.message);
       } finally {
@@ -929,6 +1038,9 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     if (planFee <= 0) {
       setRenewing(true);
       try {
+        const nowIso = new Date().toISOString();
+        const expiresIso = new Date(Date.now() + planDays * 24 * 60 * 60 * 1000).toISOString();
+        const freeReceipt = `FREE-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
         await activateStoreSubscription(currentStore.id, {
           plan: (matchedPlan?.id || targetPlanId || 'free') as any,
           planName,
@@ -936,11 +1048,18 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
           monthlyFee: 0,
           price: 0,
           durationDays: planDays,
-          paidAt: new Date().toISOString(),
-          expiresAt: new Date(Date.now() + planDays * 24 * 60 * 60 * 1000).toISOString(),
-          mpesaReceipt: `FREE-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+          paidAt: nowIso,
+          expiresAt: expiresIso,
+          mpesaReceipt: freeReceipt,
         });
-        onShowToast(`Free plan activated for ${currentStore.name} (50% commission payout).`);
+        dispatchRenewalDocumentsEmail({
+          planName,
+          planFee: 0,
+          receiptNo: freeReceipt,
+          paidAtIso: nowIso,
+          expiresAtIso: expiresIso,
+        }).catch(() => {});
+        onShowToast(`Free plan activated for ${currentStore.name} & documents emailed.`);
         setRenewModalOpen(false);
       } catch (err: any) {
         setRenewNotice('Activation failed: ' + (err?.message || 'Error'));

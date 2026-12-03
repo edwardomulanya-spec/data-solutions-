@@ -213,6 +213,80 @@ export function issueLocalSessionToken(
   return `vzk1.${encoded}.${sig}`;
 }
 
+export function issueSignedActionToken(
+  purpose: string,
+  claims: Record<string, any>,
+  ttlSeconds = 600
+): string {
+  const secret = getLocalSessionSecret();
+  const nowSec = Math.floor(Date.now() / 1000);
+  const payload = {
+    p: String(purpose),
+    ...claims,
+    iat: nowSec,
+    exp: nowSec + Math.max(60, ttlSeconds),
+  };
+  const encoded = Buffer.from(JSON.stringify(payload), 'utf8').toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(`vzka1.${encoded}`).digest('base64url');
+  return `vzka1.${encoded}.${sig}`;
+}
+
+export function verifySignedActionToken(
+  token: string,
+  expectedPurpose: string
+): Record<string, any> | null {
+  const clean = String(token || '').trim();
+  const parts = clean.split('.');
+  if (parts.length !== 3 || parts[0] !== 'vzka1') return null;
+  const [, encoded, sig] = parts;
+  try {
+    const secret = getLocalSessionSecret();
+    const expectedSig = crypto.createHmac('sha256', secret).update(`vzka1.${encoded}`).digest('base64url');
+    const sigBuf = Buffer.from(sig, 'utf8');
+    const expBuf = Buffer.from(expectedSig, 'utf8');
+    if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+      return null;
+    }
+    const payload = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!payload || payload.p !== expectedPurpose || typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export async function updateFirebasePasswordIfConfigured(params: {
+  uid?: string | null;
+  email?: string | null;
+  newPassword: string;
+}): Promise<{ updated: boolean; reason?: string }> {
+  if (!hasFirebaseAdminServiceAccount()) {
+    return { updated: false, reason: 'no_service_account' };
+  }
+  try {
+    const [app, { getAuth }] = await Promise.all([
+      getFirebaseAdminApp(),
+      import('firebase-admin/auth'),
+    ]);
+    const authClient = getAuth(app);
+    let targetUid = params.uid ? String(params.uid).trim() : '';
+    if (!targetUid && params.email) {
+      const rec = await authClient.getUserByEmail(String(params.email).trim().toLowerCase());
+      targetUid = rec.uid;
+    }
+    if (!targetUid) {
+      return { updated: false, reason: 'user_not_found' };
+    }
+    await authClient.updateUser(targetUid, { password: params.newPassword });
+    return { updated: true };
+  } catch (err: any) {
+    return { updated: false, reason: String(err?.message || 'update_failed') };
+  }
+}
+
 export function verifyLocalSessionToken(token: string): VerifiedFirebaseUser {
   const clean = (token || '').trim();
   const parts = clean.split('.');
