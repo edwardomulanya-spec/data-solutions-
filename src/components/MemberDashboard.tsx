@@ -23,11 +23,27 @@ import {
   Eye,
   EyeOff,
   KeyRound,
+  FileText,
+  BarChart3,
 } from 'lucide-react';
 import { isValidEmailFormat, isValidPhoneFormat, normalizeEmail, normalizePhone } from '../lib/identityUtils';
 import { maskPhoneNumber } from '../lib/maskUtils';
 import { validateHarshPassword } from '../lib/passwordPolicy';
-import { apiGetMyPayments, apiUpdateCurrentUser } from '../lib/backendApi';
+import {
+  apiGetMyPayments,
+  apiGetMyWallet,
+  apiResendAccountDetailsEmail,
+  apiSendDailySalesReport,
+  apiUpdateCurrentUser,
+} from '../lib/backendApi';
+import {
+  generateAccountDetailsPdfWithQr,
+  generatePaymentReceiptPdfWithQr,
+  generateQrCodeDataUrl,
+  generateStoreDetailsPdfWithQr,
+  generateStoreLicensePdfWithQr,
+  getStoreLicenseData,
+} from '../lib/pdfGenerator';
 
 interface MemberDashboardProps {
   isOpen: boolean;
@@ -99,6 +115,8 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
   const [loadingPayments, setLoadingPayments] = useState(false);
   const [profileNameInput, setProfileNameInput] = useState('');
   const [savingProfileName, setSavingProfileName] = useState(false);
+  const [resendingAccountDocs, setResendingAccountDocs] = useState(false);
+  const [sendingDailyReport, setSendingDailyReport] = useState(false);
 
   useEffect(() => {
     if (isOpen && user) {
@@ -153,6 +171,136 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
       }).catch(() => copyToClipboard(url));
     } else {
       copyToClipboard(url);
+    }
+  };
+
+  const handleResendAccountDetailsAndPdfs = async () => {
+    if (!user || resendingAccountDocs) return;
+    setResendingAccountDocs(true);
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://bingwadatasolutions.com';
+      const walletRes = await apiGetMyWallet().catch(() => null);
+      const w = walletRes?.wallet;
+      const storeNum = myOwnedStore
+        ? myOwnedStore.storeNumber || `STORE-${myOwnedStore.id.slice(0, 6).toUpperCase()}`
+        : '';
+      const directStoreUrl = myOwnedStore ? `${origin}/?store=${myOwnedStore.slug}` : `${origin}/`;
+      const qrImg = await generateQrCodeDataUrl(directStoreUrl).catch(() => '');
+
+      const accountPdf = await generateAccountDetailsPdfWithQr({
+        uid: user.uid,
+        fullName: userProfile?.displayName || user.displayName || activeEmail.split('@')[0],
+        email: activeEmail,
+        phone: activePhone || undefined,
+        role: userProfile?.role || 'user',
+        status: userProfile?.status || 'approved',
+        accountIntent: userProfile?.accountIntent,
+        referralCode: assignedCode || undefined,
+        referralUsageCount: referralStats?.usageCount || 0,
+        referralCommissionPercent: referralStats?.commissionPercent || 3,
+        referralEarnings: referralStats?.totalEarnings || 0,
+        totalOrders: orders.length,
+        walletBalance: Number(w?.balance ?? 0),
+        walletAvailable: Number(w?.availableBalance ?? w?.balance ?? 0),
+        walletCredited: Number(w?.totalCredited ?? 0),
+        walletWithdrawn: Number(w?.totalWithdrawn ?? 0),
+        ownedStore: myOwnedStore
+          ? {
+              storeNumber: storeNum,
+              storeName: myOwnedStore.name,
+              storeUrl: directStoreUrl,
+              planName: myOwnedStore.subscription?.planName || myOwnedStore.subscription?.plan || 'Store Plan',
+              status: myOwnedStore.subscription?.status || (myOwnedStore.active ? 'active' : 'pending'),
+              expiresAt: myOwnedStore.subscription?.expiresAt
+                ? new Date(myOwnedStore.subscription.expiresAt).toLocaleDateString('en-KE')
+                : 'Active',
+            }
+          : null,
+        portalUrl: origin,
+        qrCodeDataUrl: qrImg || undefined,
+      });
+
+      const attachments: Array<{ filename: string; dataUrl: string }> = [
+        {
+          filename: `Account_Details_${user.uid.slice(0, 6).toUpperCase()}.pdf`,
+          dataUrl: accountPdf.output('datauristring'),
+        },
+      ];
+
+      if (myOwnedStore) {
+        const licenseVerifyUrl = `${origin}/?license=${encodeURIComponent(myOwnedStore.slug)}`;
+        const licQr = await generateQrCodeDataUrl(licenseVerifyUrl).catch(() => qrImg);
+        const sub = myOwnedStore.subscription || {};
+        const actDate = sub.activatedAt ? new Date(sub.activatedAt).toLocaleDateString('en-KE') : new Date().toLocaleDateString('en-KE');
+        const expDate = sub.expiresAt ? new Date(sub.expiresAt).toLocaleDateString('en-KE') : 'Active';
+
+        const [detailsPdf, receiptPdf] = await Promise.all([
+          generateStoreDetailsPdfWithQr({
+            storeNumber: storeNum,
+            storeName: myOwnedStore.name,
+            ownerName: userProfile?.displayName || myOwnedStore.ownerEmail?.split('@')[0] || myOwnedStore.name,
+            storeUrl: directStoreUrl,
+            storeEmail: myOwnedStore.ownerEmail || activeEmail,
+            contactPhone: myOwnedStore.contactPhone || activePhone || '',
+            contactEmail: myOwnedStore.contactEmail || myOwnedStore.ownerEmail || activeEmail,
+            activationDate: actDate,
+            expiryDate: expDate,
+            planName: sub.planName || sub.plan || 'Store Plan',
+            qrCodeDataUrl: qrImg || undefined,
+          }),
+          generatePaymentReceiptPdfWithQr({
+            receiptNo: sub.mpesaReceipt || storeNum,
+            storeName: myOwnedStore.name,
+            storeNumber: storeNum,
+            ownerName: userProfile?.displayName || myOwnedStore.name,
+            ownerEmail: myOwnedStore.ownerEmail || activeEmail,
+            payerPhone: myOwnedStore.contactPhone || activePhone || '0700000000',
+            planName: sub.planName || sub.plan || 'Store Plan',
+            amount: Number(sub.monthlyFee ?? 0),
+            paidAt: actDate,
+            expiresAt: expDate,
+            storeUrl: directStoreUrl,
+            qrCodeDataUrl: qrImg || undefined,
+          }),
+        ]);
+        const licenseData = getStoreLicenseData(myOwnedStore, origin, licQr || qrImg || undefined);
+        const licensePdf = await generateStoreLicensePdfWithQr(licenseData);
+
+        attachments.push(
+          { filename: `${storeNum}_Store_Details.pdf`, dataUrl: detailsPdf.output('datauristring') },
+          { filename: `${licenseData.licenseNumber}_Store_License.pdf`, dataUrl: licensePdf.output('datauristring') },
+          { filename: `${storeNum}_Payment_Receipt.pdf`, dataUrl: receiptPdf.output('datauristring') }
+        );
+        if (qrImg) {
+          attachments.push({ filename: `${storeNum}_QR_Code.png`, dataUrl: qrImg });
+        }
+      }
+
+      const res = await apiResendAccountDetailsEmail({ attachments });
+      emitTopNotification(res.message, res.emailSent ? 'success' : 'warning');
+      onShowToast(res.message);
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to resend account details and PDFs right now.';
+      emitTopNotification(msg, 'error');
+      onShowToast(msg);
+    } finally {
+      setResendingAccountDocs(false);
+    }
+  };
+
+  const handleSendDailySalesReport = async () => {
+    if (!user || sendingDailyReport) return;
+    setSendingDailyReport(true);
+    try {
+      const res = await apiSendDailySalesReport();
+      emitTopNotification(res.message, res.success ? 'success' : 'warning');
+      onShowToast(res.message);
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to send daily sales & commission report.';
+      emitTopNotification(msg, 'error');
+      onShowToast(msg);
+    } finally {
+      setSendingDailyReport(false);
     }
   };
 
@@ -993,6 +1141,43 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
                       <div className="text-[10px] text-emerald-600 mt-0.5">Paid via M-Pesa</div>
                     </div>
                   </div>
+
+                  {/* Email Resend & Daily Sales Report Center */}
+                  <div className="bg-slate-900 text-white rounded-2xl p-4 sm:p-5 border border-slate-800 space-y-3">
+                    <div>
+                      <h4 className="text-sm font-black flex items-center gap-2 text-white">
+                        <Mail className="w-4 h-4 text-emerald-400" />
+                        <span>Official Account PDFs &amp; Daily Sales Email Reports</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-300 mt-1">
+                        Resend your full account statement{myOwnedStore ? ', store details, license certificate & receipt PDFs' : ' PDF'} anytime, or request today&rsquo;s sales and commission report sent straight to <span className="font-mono text-emerald-300">{activeEmail}</span>. Daily reports are also dispatched automatically every evening.
+                      </p>
+                    </div>
+                    <div className="flex flex-col sm:flex-row gap-2.5">
+                      <button
+                        type="button"
+                        onClick={handleResendAccountDetailsAndPdfs}
+                        disabled={resendingAccountDocs}
+                        className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-slate-950 text-xs font-black cursor-pointer disabled:opacity-60"
+                      >
+                        <FileText className="w-4 h-4" />
+                        <span>
+                          {resendingAccountDocs ? 'Generating PDFs & Sending...' : 'Resend Account Details & PDFs'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSendDailySalesReport}
+                        disabled={sendingDailyReport}
+                        className="flex-1 inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                      >
+                        <BarChart3 className="w-4 h-4 text-emerald-400" />
+                        <span>
+                          {sendingDailyReport ? 'Preparing Report...' : "Email Today's Sales & Commission"}
+                        </span>
+                      </button>
+                    </div>
+                  </div>
                 </>
               )}
 
@@ -1154,6 +1339,38 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
                     >
                       {savingProfileName ? 'Saving...' : 'Save Name'}
                     </button>
+                  </div>
+
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div>
+                      <div className="font-black text-emerald-950 flex items-center gap-1.5">
+                        <FileText className="w-4 h-4 text-emerald-700" />
+                        <span>Email Copy of Account Details &amp; Official PDFs</span>
+                      </div>
+                      <p className="text-[11px] text-emerald-800 mt-0.5">
+                        Deliver your Account Statement PDF{myOwnedStore ? ' + Store Certificate, License & Receipt PDFs' : ''} and daily sales summary to {activeEmail}.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2 shrink-0">
+                      <button
+                        type="button"
+                        onClick={handleResendAccountDetailsAndPdfs}
+                        disabled={resendingAccountDocs}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                      >
+                        <Mail className="w-3.5 h-3.5" />
+                        <span>{resendingAccountDocs ? 'Sending...' : 'Resend Details & PDFs'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSendDailySalesReport}
+                        disabled={sendingDailyReport}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-black text-white font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                      >
+                        <BarChart3 className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>{sendingDailyReport ? 'Sending...' : 'Daily Sales Report'}</span>
+                      </button>
+                    </div>
                   </div>
                   {renderAccountChangeSection()}
                 </div>

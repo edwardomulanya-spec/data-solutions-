@@ -66,6 +66,7 @@ import {
   generatePaymentReceiptPdfWithQr,
   generateStoreDetailsPdfWithQr,
   generateStoreLicensePdfWithQr,
+  generateAccountDetailsPdfWithQr,
   getStoreLicenseData,
   generateQrCodeDataUrl,
   PaymentReceiptData,
@@ -78,6 +79,8 @@ import {
   apiGetMyWallet,
   apiRequestWalletWithdrawal,
   apiSendStoreDocumentsEmail,
+  apiResendAccountDetailsEmail,
+  apiSendDailySalesReport,
   resolveApiUrl,
 } from '../lib/backendApi';
 import {
@@ -221,6 +224,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
   const [withdrawNote, setWithdrawNote] = useState('');
   const [submittingWithdraw, setSubmittingWithdraw] = useState(false);
   const [withdrawNotice, setWithdrawNotice] = useState<{ type: 'error' | 'success'; text: string } | null>(null);
+  const [resendingAccountAndStoreDocs, setResendingAccountAndStoreDocs] = useState(false);
+  const [sendingDailySalesEmail, setSendingDailySalesEmail] = useState(false);
 
   const loadMyWallet = async () => {
     if (!user) return;
@@ -734,6 +739,112 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
       });
     } catch (err) {
       console.warn('Store renewal documents email notice:', err);
+    }
+  };
+
+  const handleResendAllAccountAndStoreDocsEmail = async () => {
+    if (!currentStore || resendingAccountAndStoreDocs) return;
+    setResendingAccountAndStoreDocs(true);
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : 'https://bingwadatasolutions.com';
+      const storeNum = currentStore.storeNumber || ('STORE-' + currentStore.id.slice(0, 6).toUpperCase());
+      const directStoreUrl = `${origin}/?store=${currentStore.slug}`;
+      const licenseVerifyUrl = `${origin}/?license=${encodeURIComponent(currentStore.slug)}`;
+      const sub = currentStore.subscription || {};
+      const actDate = sub.activatedAt ? new Date(sub.activatedAt).toLocaleDateString('en-KE') : new Date().toLocaleDateString('en-KE');
+      const expDate = sub.expiresAt ? new Date(sub.expiresAt).toLocaleDateString('en-KE') : 'Active';
+
+      const qrImg = storeQrDataUrl || (await generateQrCodeDataUrl(directStoreUrl).catch(() => ''));
+      const licQr = licenseQrDataUrl || (await generateQrCodeDataUrl(licenseVerifyUrl).catch(() => qrImg));
+
+      const [accountPdf, detailsPdf, receiptPdf] = await Promise.all([
+        generateAccountDetailsPdfWithQr({
+          uid: user?.uid || currentStore.ownerUid,
+          fullName: userProfile?.displayName || currentStore.ownerEmail?.split('@')[0] || currentStore.name,
+          email: userProfile?.email || currentStore.ownerEmail || currentStore.contactEmail || '',
+          phone: userProfile?.phone || currentStore.contactPhone || undefined,
+          role: userProfile?.role || 'store_owner',
+          status: userProfile?.status || 'approved',
+          referralCode: userProfile?.referralCode || undefined,
+          walletBalance: Number(myWallet?.balance ?? 0),
+          walletAvailable: Number(myWallet?.availableBalance ?? myWallet?.balance ?? 0),
+          walletCredited: Number(myWallet?.totalCredited ?? 0),
+          walletWithdrawn: Number(myWallet?.totalWithdrawn ?? 0),
+          ownedStore: {
+            storeNumber: storeNum,
+            storeName: currentStore.name,
+            storeUrl: directStoreUrl,
+            planName: sub.planName || sub.plan || 'Store Plan',
+            status: sub.status || (currentStore.active ? 'active' : 'pending'),
+            expiresAt: expDate,
+          },
+          portalUrl: origin,
+          qrCodeDataUrl: qrImg || undefined,
+        }),
+        generateStoreDetailsPdfWithQr({
+          storeNumber: storeNum,
+          storeName: currentStore.name,
+          ownerName: currentStore.ownerEmail?.split('@')[0] || currentStore.name,
+          storeUrl: directStoreUrl,
+          storeEmail: currentStore.ownerEmail || currentStore.contactEmail,
+          contactPhone: currentStore.contactPhone || '',
+          contactEmail: currentStore.contactEmail || currentStore.ownerEmail,
+          activationDate: actDate,
+          expiryDate: expDate,
+          planName: sub.planName || sub.plan || 'Store Plan',
+          qrCodeDataUrl: qrImg || undefined,
+        }),
+        generatePaymentReceiptPdfWithQr({
+          receiptNo: sub.mpesaReceipt || storeNum,
+          storeName: currentStore.name,
+          storeNumber: storeNum,
+          ownerName: currentStore.ownerEmail?.split('@')[0] || currentStore.name,
+          ownerEmail: currentStore.ownerEmail || currentStore.contactEmail,
+          payerPhone: currentStore.contactPhone || '0700000000',
+          planName: sub.planName || sub.plan || 'Store Plan',
+          amount: Number(sub.monthlyFee ?? 0),
+          paidAt: actDate,
+          expiresAt: expDate,
+          storeUrl: directStoreUrl,
+          qrCodeDataUrl: qrImg || undefined,
+        }),
+      ]);
+
+      const licenseData = getStoreLicenseData(currentStore, origin, licQr || qrImg || undefined);
+      const licensePdf = await generateStoreLicensePdfWithQr(licenseData);
+
+      const attachments: Array<{ filename: string; dataUrl: string }> = [
+        { filename: `${storeNum}_Account_Details.pdf`, dataUrl: accountPdf.output('datauristring') },
+        { filename: `${storeNum}_Store_Details.pdf`, dataUrl: detailsPdf.output('datauristring') },
+        { filename: `${licenseData.licenseNumber}_Store_License.pdf`, dataUrl: licensePdf.output('datauristring') },
+        { filename: `${storeNum}_Payment_Receipt.pdf`, dataUrl: receiptPdf.output('datauristring') },
+      ];
+      if (qrImg) {
+        attachments.push({ filename: `${storeNum}_QR_Code.png`, dataUrl: qrImg });
+      }
+
+      const res = await apiResendAccountDetailsEmail({
+        recipientEmail: currentStore.ownerEmail || currentStore.contactEmail || undefined,
+        attachments,
+      });
+      onShowToast(res.message);
+    } catch (err: any) {
+      onShowToast(err?.message || 'Could not resend account & store PDFs to email.');
+    } finally {
+      setResendingAccountAndStoreDocs(false);
+    }
+  };
+
+  const handleSendDailySalesEmailNow = async () => {
+    if (sendingDailySalesEmail) return;
+    setSendingDailySalesEmail(true);
+    try {
+      const res = await apiSendDailySalesReport();
+      onShowToast(res.message);
+    } catch (err: any) {
+      onShowToast(err?.message || 'Unable to send daily sales & commission report.');
+    } finally {
+      setSendingDailySalesEmail(false);
     }
   };
 
@@ -2459,6 +2570,33 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                   <Download className="w-4 h-4 text-sky-600 group-hover:scale-110 transition-transform shrink-0 mt-0.5" />
                 </button>
               </div>
+
+              <div className="pt-2 border-t border-emerald-200/70 flex flex-col sm:flex-row gap-2">
+                <button
+                  type="button"
+                  onClick={handleResendAllAccountAndStoreDocsEmail}
+                  disabled={resendingAccountAndStoreDocs}
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 shadow-2xs"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  <span>
+                    {resendingAccountAndStoreDocs
+                      ? 'Generating PDFs & Sending...'
+                      : 'Resend All Account & Store PDFs to Email'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSendDailySalesEmailNow}
+                  disabled={sendingDailySalesEmail}
+                  className="flex-1 inline-flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 shadow-2xs"
+                >
+                  <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
+                  <span>
+                    {sendingDailySalesEmail ? 'Sending Report...' : "Email Today's Sales & Commission Report"}
+                  </span>
+                </button>
+              </div>
             </div>
 
             {/* SECTION 2: STORE THEME PICKER (VISIBLE TO ALL CUSTOMERS) */}
@@ -3591,6 +3729,18 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleSendDailySalesEmailNow}
+                    disabled={sendingDailySalesEmail}
+                    className="inline-flex items-center gap-1.5 px-3 min-h-[40px] rounded-xl bg-slate-900 hover:bg-black text-white text-xs font-bold cursor-pointer disabled:opacity-60 transition-colors"
+                    title="Email Today's Sales & Commission Report"
+                  >
+                    <Mail className="w-3.5 h-3.5 text-emerald-400" />
+                    <span className="hidden sm:inline">
+                      {sendingDailySalesEmail ? 'Sending...' : 'Email Daily Report'}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     onClick={loadMyWallet}

@@ -3,6 +3,8 @@ import { CheckCircle2, AlertCircle, AlertTriangle, Info, X } from 'lucide-react'
 import { maskPhoneNumbersInText } from '../lib/maskUtils';
 import { auth } from '../lib/firebase';
 import {
+  apiClearAllNotifications,
+  apiDeleteNotification,
   apiGetMyNotifications,
   apiMarkAllNotificationsRead,
   apiMarkNotificationRead,
@@ -240,6 +242,8 @@ interface NotificationContextValue {
   refreshInbox: () => Promise<void>;
   markNotificationRead: (id: string) => Promise<void>;
   markAllRead: () => Promise<void>;
+  deleteNotification: (id: string) => Promise<void>;
+  clearInboxNotifications: () => Promise<void>;
   enablePushNotifications: () => Promise<boolean>;
 }
 
@@ -400,6 +404,39 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }
   }, []);
 
+  const deleteNotification = useCallback(
+    async (id: string) => {
+      let wasUnread = false;
+      setInboxNotifications((prev) => {
+        const target = prev.find((n) => n.id === id);
+        if (target && !target.isRead) wasUnread = true;
+        return prev.filter((n) => n.id !== id);
+      });
+      if (wasUnread) {
+        setUnreadCount((c) => Math.max(0, c - 1));
+      }
+      try {
+        await apiDeleteNotification(id);
+      } catch {
+        showNotification('Failed to delete notification. Please try again.', 'error');
+        refreshInbox();
+      }
+    },
+    [refreshInbox, showNotification]
+  );
+
+  const clearInboxNotifications = useCallback(async () => {
+    setInboxNotifications([]);
+    setUnreadCount(0);
+    try {
+      await apiClearAllNotifications();
+      showNotification('All notifications cleared.', 'success');
+    } catch {
+      showNotification('Failed to clear notifications. Please try again.', 'error');
+      refreshInbox();
+    }
+  }, [refreshInbox, showNotification]);
+
   const enablePushNotifications = useCallback(async (): Promise<boolean> => {
     if (typeof window === 'undefined' || !('Notification' in window)) {
       showNotification('Browser push notifications are not supported on this device.', 'warning');
@@ -471,6 +508,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
         refreshInbox,
         markNotificationRead,
         markAllRead,
+        deleteNotification,
+        clearInboxNotifications,
         enablePushNotifications,
       }}
     >

@@ -1123,4 +1123,224 @@ export function getStoreLicenseData(
   };
 }
 
+export interface AccountDetailsPdfData {
+  uid: string;
+  fullName: string;
+  email: string;
+  phone?: string;
+  role: string;
+  status: string;
+  accountIntent?: string;
+  referralCode?: string;
+  referralUsageCount?: number;
+  referralCommissionPercent?: number;
+  referralEarnings?: number;
+  totalOrders?: number;
+  walletBalance?: number;
+  walletAvailable?: number;
+  walletCredited?: number;
+  walletWithdrawn?: number;
+  ownedStore?: {
+    storeNumber: string;
+    storeName: string;
+    storeUrl: string;
+    planName: string;
+    status: string;
+    expiresAt: string;
+  } | null;
+  portalUrl?: string;
+  qrCodeDataUrl?: string;
+}
+
+export function generateAccountDetailsPdf(data: AccountDetailsPdfData): jsPDF {
+  const doc = new jsPDF({
+    orientation: 'portrait',
+    unit: 'mm',
+    format: 'a4',
+  });
+
+  const pageWidth = doc.internal.pageSize.getWidth();
+
+  // Header Banner
+  doc.setFillColor(15, 23, 42); // Slate 900
+  doc.rect(0, 0, pageWidth, 30, 'F');
+  doc.setFillColor(10, 159, 53); // Emerald Accent Bar
+  doc.rect(0, 28, pageWidth, 2.5, 'F');
+
+  doc.setTextColor(255, 255, 255);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(16);
+  doc.text('BINGWA DATA SOLUTIONS', 14, 13);
+
+  doc.setFontSize(8.5);
+  doc.setFont('helvetica', 'normal');
+  doc.setTextColor(203, 213, 225);
+  doc.text('Official Account Summary & Profile Statement', 14, 20);
+
+  doc.setTextColor(74, 222, 128);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(10.5);
+  doc.text('ACCOUNT RECORD', pageWidth - 14, 13, { align: 'right' });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(8);
+  doc.setTextColor(226, 232, 240);
+  doc.text(`Issued: ${new Date().toLocaleDateString('en-KE')}`, pageWidth - 14, 20, { align: 'right' });
+
+  // Account Identity Summary Card
+  let y = 38;
+  doc.setFillColor(248, 250, 252);
+  doc.setDrawColor(203, 213, 225);
+  doc.roundedRect(14, y, pageWidth - 28, 46, 3, 3, 'FD');
+
+  doc.setTextColor(10, 159, 53);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text('MEMBER ACCOUNT DETAILS', 20, y + 8);
+
+  const infoRows: Array<[string, string]> = [
+    ['Account Holder:', data.fullName || 'Member'],
+    ['Registered Email:', data.email || 'N/A'],
+    ['Phone Number:', data.phone || 'Not set'],
+    ['Account ID (UID):', data.uid || 'N/A'],
+    ['Assigned Role & Status:', `${String(data.role || 'user').toUpperCase()} • ${String(data.status || 'approved').toUpperCase()}`],
+  ];
+
+  let ry = y + 15;
+  for (const [label, value] of infoRows) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(100, 116, 139);
+    doc.text(label, 20, ry);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(String(value).slice(0, 62), 68, ry);
+    ry += 6;
+  }
+
+  // Referral & Wallet Financial Metrics
+  y += 53;
+  doc.setFillColor(240, 253, 244);
+  doc.setDrawColor(167, 243, 208);
+  doc.roundedRect(14, y, pageWidth - 28, 44, 3, 3, 'FD');
+
+  doc.setTextColor(6, 95, 70);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(9.5);
+  doc.text('REFERRAL CODE, WALLET & ACTIVITY SUMMARY', 20, y + 8);
+
+  const finRows: Array<[string, string]> = [
+    ['Referral Code:', data.referralCode || 'Not assigned yet'],
+    [
+      'Referral Performance:',
+      `${data.referralUsageCount || 0} uses • ${data.referralCommissionPercent || 3}% rate • KSh ${(
+        data.referralEarnings || 0
+      ).toLocaleString()} earned`,
+    ],
+    ['Completed Orders:', `${data.totalOrders || 0} order(s)`],
+    [
+      'Store Wallet Balance:',
+      `Available: KSh ${(data.walletAvailable || 0).toLocaleString()} (Credited: KSh ${(
+        data.walletCredited || 0
+      ).toLocaleString()}, Withdrawn: KSh ${(data.walletWithdrawn || 0).toLocaleString()})`,
+    ],
+  ];
+
+  ry = y + 16;
+  for (const [label, value] of finRows) {
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(8.5);
+    doc.setTextColor(5, 150, 105);
+    doc.text(label, 20, ry);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setTextColor(15, 23, 42);
+    doc.text(String(value).slice(0, 70), 68, ry);
+    ry += 6.5;
+  }
+
+  // Owned Store Section (if applicable)
+  y += 51;
+  if (data.ownedStore) {
+    doc.setFillColor(239, 246, 255);
+    doc.setDrawColor(191, 219, 254);
+    doc.roundedRect(14, y, pageWidth - 28, 48, 3, 3, 'FD');
+
+    doc.setTextColor(30, 64, 175);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.text('LINKED STOREFRONT SUMMARY', 20, y + 8);
+
+    const storeRows: Array<[string, string]> = [
+      ['Store Name & ID:', `${data.ownedStore.storeName} (${data.ownedStore.storeNumber})`],
+      ['Subscription Plan:', `${data.ownedStore.planName} • Status: ${data.ownedStore.status}`],
+      ['Subscription Expiry:', data.ownedStore.expiresAt || 'Active'],
+      ['Storefront Link:', data.ownedStore.storeUrl],
+    ];
+    ry = y + 16;
+    for (const [label, value] of storeRows) {
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(8.5);
+      doc.setTextColor(71, 85, 105);
+      doc.text(label, 20, ry);
+
+      doc.setFont('helvetica', 'bold');
+      doc.setTextColor(15, 23, 42);
+      doc.text(String(value).slice(0, 68), 68, ry);
+      ry += 7;
+    }
+    y += 55;
+  }
+
+  // QR Verification Box + Footer
+  if (data.qrCodeDataUrl) {
+    doc.setFillColor(255, 255, 255);
+    doc.setDrawColor(203, 213, 225);
+    doc.roundedRect(14, y, pageWidth - 28, 46, 3, 3, 'FD');
+    doc.addImage(data.qrCodeDataUrl, 'PNG', 20, y + 5, 36, 36);
+
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.text('QUICK ACCESS QR CODE', 64, y + 14);
+
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8.2);
+    doc.setTextColor(71, 85, 105);
+    const desc = doc.splitTextToSize(
+      `Scan this QR code to open ${data.ownedStore ? 'your linked storefront' : 'Bingwa Data Solutions portal'} directly. Official copy sent from bingwadatasolutions@gmail.com.`,
+      pageWidth - 82
+    );
+    doc.text(desc, 64, y + 21);
+    y += 54;
+  }
+
+  doc.setDrawColor(226, 232, 240);
+  doc.line(14, y, pageWidth - 14, y);
+  doc.setFont('helvetica', 'bold');
+  doc.setFontSize(8);
+  doc.setTextColor(10, 159, 53);
+  doc.text('BINGWA DATA SOLUTIONS • OFFICIAL ACCOUNT STATEMENT', pageWidth / 2, y + 6, {
+    align: 'center',
+  });
+  doc.setFont('helvetica', 'normal');
+  doc.setFontSize(7);
+  doc.setTextColor(100, 116, 139);
+  doc.text('Dispatched via bingwadatasolutions@gmail.com', pageWidth / 2, y + 11, {
+    align: 'center',
+  });
+
+  return doc;
+}
+
+export async function generateAccountDetailsPdfWithQr(data: AccountDetailsPdfData): Promise<jsPDF> {
+  let qrCodeDataUrl = data.qrCodeDataUrl;
+  const qrTarget = data.ownedStore?.storeUrl || data.portalUrl;
+  if (!qrCodeDataUrl && qrTarget) {
+    qrCodeDataUrl = await generateQrCodeDataUrl(qrTarget).catch(() => '');
+  }
+  return generateAccountDetailsPdf({ ...data, qrCodeDataUrl: qrCodeDataUrl || undefined });
+}
+
+
 

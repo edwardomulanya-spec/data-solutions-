@@ -21,6 +21,7 @@ import {
   AlertTriangle,
   AlertCircle,
   Info,
+  Trash2,
 } from 'lucide-react';
 import { maskPhoneNumber } from '../lib/maskUtils';
 import { sanitizeSafeCatalogOrImageUrl } from '../lib/securityUtils';
@@ -55,6 +56,8 @@ export const Navbar: React.FC<NavbarProps> = ({
     refreshInbox,
     markNotificationRead,
     markAllRead,
+    deleteNotification,
+    clearInboxNotifications,
     enablePushNotifications,
   } = useNotification();
 
@@ -403,6 +406,17 @@ export const Navbar: React.FC<NavbarProps> = ({
                     <span>Mark all read</span>
                   </button>
                 )}
+                {inboxNotifications.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={clearInboxNotifications}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/35 text-rose-200 font-bold text-[11px] cursor-pointer"
+                    title="Delete all notifications"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Clear all</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={refreshInbox}
@@ -499,9 +513,23 @@ export const Navbar: React.FC<NavbarProps> = ({
                                 <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" title="Unread" />
                               )}
                             </div>
-                            <span className="text-[10px] text-white/60 font-medium">
-                              {item.createdAt ? new Date(item.createdAt).toLocaleString('en-KE') : ''}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span className="text-[10px] text-white/60 font-medium">
+                                {item.createdAt ? new Date(item.createdAt).toLocaleString('en-KE') : ''}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  deleteNotification(item.id);
+                                }}
+                                className="p-1.5 rounded-lg bg-black/30 hover:bg-rose-500/30 border border-white/10 hover:border-rose-400/40 text-white/65 hover:text-rose-200 transition-colors cursor-pointer"
+                                title="Delete notification"
+                                aria-label="Delete notification"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
 
                           <h4 className={`text-sm font-black leading-snug ${cardStyle.titleText}`}>

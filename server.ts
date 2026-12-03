@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { handleApiV1Request } from './src/server/mpesaCore.js';
+import { handleApiV1Request, runDailySalesReportSweepIfDue } from './src/server/mpesaCore.js';
 import { buildSecurityHeaders } from './src/server/inputSanitizer.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -58,6 +58,19 @@ async function startServer() {
 
   app.listen(port, host, () => {
     console.log(`Server listening on http://${host}:${port}`);
+
+    // Periodic check every 15 minutes for automated end-of-day (20:00+ EAT) daily sales & commission report emails
+    const sweepTimer = setInterval(() => {
+      runDailySalesReportSweepIfDue(false).catch((err) => {
+        console.warn('[Daily Sales Report Sweep]:', err);
+      });
+    }, 15 * 60 * 1000);
+    if (typeof sweepTimer.unref === 'function') sweepTimer.unref();
+
+    const initialTimer = setTimeout(() => {
+      runDailySalesReportSweepIfDue(false).catch(() => {});
+    }, 25000);
+    if (typeof initialTimer.unref === 'function') initialTimer.unref();
   });
 }
 
