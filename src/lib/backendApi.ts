@@ -919,7 +919,21 @@ export async function apiAdminProcessWalletWithdrawal(
   );
 }
 
-export type OtpPurposeClient = 'signup_verify' | 'login_verify' | 'password_reset';
+export type OtpPurposeClient =
+  | 'signup_verify'
+  | 'login_verify'
+  | 'password_reset'
+  | 'email_change_verify'
+  | 'phone_change_verify';
+
+export type AdminBroadcastColor =
+  | 'emerald'
+  | 'indigo'
+  | 'amber'
+  | 'crimson'
+  | 'sky'
+  | 'purple'
+  | 'slate';
 
 export async function apiSendEmailOtp(payload: {
   email: string;
@@ -1056,6 +1070,54 @@ export async function apiSendStoreDocumentsEmail(
   );
 }
 
+export async function apiResendAccountDetailsEmail(payload?: {
+  targetUid?: string;
+  recipientEmail?: string;
+  attachments?: Array<{ filename: string; dataUrl: string }>;
+}): Promise<{
+  success: boolean;
+  emailSent: boolean;
+  recipient: string;
+  attachmentsCount: number;
+  message: string;
+}> {
+  return requestJson(
+    '/api/v1/account/resend-details-email',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    },
+    true
+  );
+}
+
+export async function apiSendDailySalesReport(payload?: {
+  targetUid?: string;
+  date?: string;
+  allStores?: boolean;
+}): Promise<{
+  success: boolean;
+  emailSent: boolean;
+  reportDate: string;
+  sentCount?: number;
+  message: string;
+  summary?: {
+    totalOrders: number;
+    totalSalesAmount: number;
+    totalCommissionEarned: number;
+    walletAvailable: number;
+  };
+}> {
+  return requestJson(
+    '/api/v1/reports/daily-sales/send',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload || {}),
+    },
+    true
+  );
+}
+
 export async function apiGetMyNotifications(): Promise<{
   success: boolean;
   unreadCount: number;
@@ -1074,6 +1136,18 @@ export async function apiMarkNotificationRead(notificationId: string): Promise<{
 
 export async function apiMarkAllNotificationsRead(): Promise<{ success: boolean; updated: number }> {
   return requestJson('/api/v1/notifications/read-all', { method: 'POST', body: JSON.stringify({}) }, true);
+}
+
+export async function apiDeleteNotification(notificationId: string): Promise<{ success: boolean; deletedId: string }> {
+  return requestJson(
+    `/api/v1/notifications/${encodeURIComponent(notificationId)}`,
+    { method: 'DELETE' },
+    true
+  );
+}
+
+export async function apiClearAllNotifications(): Promise<{ success: boolean; deleted: number }> {
+  return requestJson('/api/v1/notifications', { method: 'DELETE' }, true);
 }
 
 export async function apiAdminGetEmailConfig(): Promise<import('../types').SmtpConfigSummary> {
@@ -1106,6 +1180,161 @@ export async function apiAdminSendTestEmail(to?: string): Promise<{ success: boo
     {
       method: 'POST',
       body: JSON.stringify({ ...(to ? { to } : {}) }),
+    },
+    true
+  );
+}
+
+export async function apiCheckIdentityAvailability(payload: {
+  email?: string;
+  phone?: string;
+  excludeUid?: string | null;
+  excludeStoreId?: string | null;
+  allowCallerOwnAccount?: boolean;
+}): Promise<{
+  success: boolean;
+  emailAvailable: boolean;
+  emailTaken: boolean;
+  emailReason?: string | null;
+  phoneAvailable: boolean;
+  phoneTaken: boolean;
+  phoneReason?: string | null;
+}> {
+  return requestJson(
+    '/api/v1/identity/check-availability',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    Boolean(getBackendSessionToken() || auth.currentUser)
+  );
+}
+
+export async function apiRegisterSqliteUser(payload: {
+  email: string;
+  password: string;
+  displayName: string;
+  phone?: string | null;
+  accountIntent?: 'store_owner' | 'agent' | 'customer';
+  verificationToken: string;
+}): Promise<{
+  success: boolean;
+  uid: string;
+  user: import('../types').UserProfile;
+  sessionToken: string;
+}> {
+  const res = await requestJson<{
+    success: boolean;
+    uid: string;
+    user: import('../types').UserProfile;
+    sessionToken: string;
+  }>(
+    '/api/v1/auth/register-sqlite',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    false
+  );
+  if (res?.sessionToken) {
+    setBackendSessionToken(res.sessionToken);
+  }
+  return res;
+}
+
+export async function apiRequestContactChangeOtp(
+  payload:
+    | { type: 'email'; newEmail: string; confirmEmail: string }
+    | { type: 'phone'; newPhone: string }
+    | { type: 'store_name'; storeId: string; newStoreName: string }
+): Promise<{
+  success: boolean;
+  type: 'email' | 'phone' | 'store_name';
+  targetEmail: string;
+  maskedEmail: string;
+  newPhone?: string;
+  storeId?: string;
+  newStoreName?: string;
+  expiresInSeconds: number;
+  message: string;
+}> {
+  return requestJson(
+    '/api/v1/account/change-contact/send-otp',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+}
+
+export async function apiVerifyContactChangeOtp(
+  payload:
+    | { type: 'email'; newEmail: string; code: string }
+    | { type: 'phone'; newPhone: string; code: string }
+    | { type: 'store_name'; storeId: string; newStoreName: string; code: string }
+): Promise<{
+  success: boolean;
+  type: 'email' | 'phone' | 'store_name';
+  user: import('../types').UserProfile;
+  sessionToken?: string;
+  updatedStoresCount?: number;
+  loginLink?: string;
+  oldEmailDeleted?: boolean;
+  storeId?: string;
+  newStoreName?: string;
+  siteTitle?: string;
+  store?: import('../types').Store;
+  message: string;
+}> {
+  const res = await requestJson<{
+    success: boolean;
+    type: 'email' | 'phone' | 'store_name';
+    user: import('../types').UserProfile;
+    sessionToken?: string;
+    updatedStoresCount?: number;
+    loginLink?: string;
+    oldEmailDeleted?: boolean;
+    storeId?: string;
+    newStoreName?: string;
+    siteTitle?: string;
+    store?: import('../types').Store;
+    message: string;
+  }>(
+    '/api/v1/account/change-contact/verify',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+  if (res?.sessionToken) {
+    setBackendSessionToken(res.sessionToken);
+  }
+  return res;
+}
+
+export async function apiAdminBroadcastEmail(payload: {
+  subject: string;
+  message: string;
+  cardColor: AdminBroadcastColor;
+  audience: 'all' | 'store_owners' | 'customers' | 'custom';
+  customEmails?: string[] | string;
+}): Promise<{
+  success: boolean;
+  totalRecipients: number;
+  sentCount: number;
+  failedCount: number;
+  failedEmails?: string[];
+  cardColor: AdminBroadcastColor;
+  audience: string;
+  message: string;
+}> {
+  return requestJson(
+    '/api/v1/admin/broadcast-email',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
     },
     true
   );

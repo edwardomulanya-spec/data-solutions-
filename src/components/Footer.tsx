@@ -21,7 +21,6 @@ import {
   getMainStoreLicenseData,
   getStoreLicenseData,
 } from '../lib/pdfGenerator';
-import { maskPhoneNumber } from '../lib/maskUtils';
 import {
   sanitizeSafeCatalogOrImageUrl,
   sanitizeSafeExternalUrl,
@@ -142,9 +141,17 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLicenseCard }) => {
         {hasStoreCustomButtons && currentStore && (
           <div className={`mb-6 pb-6 border-b border-gray-200 flex flex-col md:flex-row md:items-center justify-between gap-4 ${storeTheme.footerBoxBg} p-4 sm:p-5 rounded-2xl border ${storeTheme.footerBoxBorder} shadow-xs`}>
             <div className="flex items-center gap-3">
-              <div className={`w-10 h-10 rounded-xl ${storeTheme.iconBoxBg} border ${storeTheme.iconBoxBorder} flex items-center justify-center ${storeTheme.iconBoxColor} flex-shrink-0`}>
-                <StoreIcon className="w-5 h-5" />
-              </div>
+              {sanitizeSafeCatalogOrImageUrl(currentStore.storeLogoUrl) ? (
+                <img
+                  src={sanitizeSafeCatalogOrImageUrl(currentStore.storeLogoUrl)}
+                  alt={currentStore.name}
+                  className="w-10 h-10 rounded-xl object-cover border border-gray-200 bg-white flex-shrink-0 shadow-2xs"
+                />
+              ) : (
+                <div className={`w-10 h-10 rounded-xl ${storeTheme.iconBoxBg} border ${storeTheme.iconBoxBorder} flex items-center justify-center ${storeTheme.iconBoxColor} flex-shrink-0`}>
+                  <StoreIcon className="w-5 h-5" />
+                </div>
+              )}
               <div>
                 <div className="font-extrabold text-sm sm:text-base text-gray-900 leading-tight">
                   {currentStore.name}
@@ -328,7 +335,7 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLicenseCard }) => {
               className="flex items-center gap-1.5 hover:text-[#0a9f35] transition-colors"
             >
               <PhoneCall className="w-3.5 h-3.5 text-[#0a9f35]" />
-              <span>Support: {maskPhoneNumber(currentStore?.contactPhone || phone)}</span>
+              <span>Support: {currentStore?.contactPhone || phone}</span>
             </a>
             <a
               href={`mailto:${currentStore?.contactEmail || email}`}

@@ -314,12 +314,20 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                 setFailureDetail(insMsg);
                 updateOrderStatus(createdOrderId, 'insufficient_funds', undefined, insMsg).catch(() => {});
                 setOrderStage('insufficient_funds');
-              } else if (qData.normalizedStatus === 'cancelled') {
+              } else if (qData.normalizedStatus === 'cancelled' || qData.normalizedStatus === 'failed') {
                 const failMsg = maskPhoneNumbersInText(
-                  qData.failureMessage || 'Payment has been cancelled.'
+                  qData.failureMessage ||
+                    (qData.normalizedStatus === 'failed'
+                      ? 'Payment failed or expired.'
+                      : 'Payment has been cancelled.')
                 );
                 setFailureDetail(failMsg);
-                updateOrderStatus(createdOrderId, 'cancelled', undefined, failMsg).catch(() => {});
+                updateOrderStatus(
+                  createdOrderId,
+                  qData.normalizedStatus === 'failed' ? 'failed' : 'cancelled',
+                  undefined,
+                  failMsg
+                ).catch(() => {});
                 onShowToast(failMsg);
                 setOrderStage('cancelled');
               }
@@ -417,7 +425,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         network: bundle.networkName || bundle.offerCategory || 'offer',
         category: bundle.category,
         amount: finalPrice,
-        referralCode: null,
         discountAmount: 0,
         storeId: bundle.storeId || currentStore?.id || null,
         storeName: bundle.storeId ? (currentStore?.name || null) : null,
@@ -564,7 +571,6 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           network: bundle.networkName || bundle.offerCategory || 'offer',
           category: bundle.category,
           amount: finalPrice,
-          referralCode: null,
           discountAmount: 0,
           storeId: bundle.storeId || currentStore?.id || null,
           storeName: bundle.storeId ? (currentStore?.name || null) : null,

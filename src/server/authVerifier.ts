@@ -287,6 +287,54 @@ export async function updateFirebasePasswordIfConfigured(params: {
   }
 }
 
+export async function updateFirebaseEmailIfConfigured(params: {
+  uid: string;
+  newEmail: string;
+}): Promise<{ updated: boolean; reason?: string }> {
+  if (!hasFirebaseAdminServiceAccount()) {
+    return { updated: false, reason: 'no_service_account' };
+  }
+  try {
+    const cleanUid = String(params.uid || '').trim();
+    const cleanEmail = String(params.newEmail || '').trim().toLowerCase();
+    if (!cleanUid || !cleanEmail) {
+      return { updated: false, reason: 'missing_params' };
+    }
+    const [app, { getAuth }] = await Promise.all([
+      getFirebaseAdminApp(),
+      import('firebase-admin/auth'),
+    ]);
+    await getAuth(app).updateUser(cleanUid, { email: cleanEmail, emailVerified: true });
+    return { updated: true };
+  } catch (err: any) {
+    return { updated: false, reason: String(err?.message || 'email_update_failed') };
+  }
+}
+
+export async function deleteFirebaseUserIfConfigured(uid: string): Promise<{ deleted: boolean; reason?: string }> {
+  if (!hasFirebaseAdminServiceAccount()) {
+    return { deleted: false, reason: 'no_service_account' };
+  }
+  try {
+    const cleanUid = String(uid || '').trim();
+    if (!cleanUid) {
+      return { deleted: false, reason: 'missing_uid' };
+    }
+    const [app, { getAuth }] = await Promise.all([
+      getFirebaseAdminApp(),
+      import('firebase-admin/auth'),
+    ]);
+    await getAuth(app).deleteUser(cleanUid);
+    return { deleted: true };
+  } catch (err: any) {
+    const code = String(err?.code || '');
+    if (code === 'auth/user-not-found') {
+      return { deleted: true };
+    }
+    return { deleted: false, reason: String(err?.message || 'firebase_delete_failed') };
+  }
+}
+
 export function verifyLocalSessionToken(token: string): VerifiedFirebaseUser {
   const clean = (token || '').trim();
   const parts = clean.split('.');
@@ -470,43 +518,74 @@ export function upsertAccountLookupInSqlite(params: {
 
   if (cleanEmail && cleanEmail.includes('@')) {
     const emailDocId = buildSqliteLookupDocId('email', cleanEmail);
-    const existing = db
-      .prepare('SELECT uid, active FROM account_lookups WHERE id = ?')
-      .get(emailDocId) as { uid?: string; active?: number } | undefined;
-    // Never overwrite an explicitly revoked/replaced lookup row unless it belongs to the same uid when re-activating
-    if (!existing || existing.active !== 0) {
-      const payload = {
-        type: 'email',
-        uid,
-        authEmail: cleanAuthEmail || cleanEmail,
-        active: true,
-        updatedAt: tsObj,
-      };
-      db.prepare(`
-        INSERT OR REPLACE INTO account_lookups (id, type, uid, auth_email, active, updated_at, data_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(emailDocId, 'email', uid, cleanAuthEmail || cleanEmail, 1, nowIso, JSON.stringify(payload));
-    }
+    const payload = {
+      type: 'email',
+      uid,
+      authEmail: cleanAuthEmail || cleanEmail,
+      active: true,
+      updatedAt: tsObj,
+    };
+    db.prepare(`
+      INSERT OR REPLACE INTO account_lookups (id, type, uid, auth_email, active, updated_at, data_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(emailDocId, 'email', uid, cleanAuthEmail || cleanEmail, 1, nowIso, JSON.stringify(payload));
   }
 
   if (cleanPhone) {
     const phoneDocId = buildSqliteLookupDocId('phone', cleanPhone);
-    const existingPhone = db
-      .prepare('SELECT active FROM account_lookups WHERE id = ?')
-      .get(phoneDocId) as { active?: number } | undefined;
-    if (!existingPhone || existingPhone.active !== 0) {
-      const payload = {
-        type: 'phone',
-        uid,
-        active: true,
-        updatedAt: tsObj,
-      };
-      db.prepare(`
-        INSERT OR REPLACE INTO account_lookups (id, type, uid, auth_email, active, updated_at, data_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(phoneDocId, 'phone', uid, null, 1, nowIso, JSON.stringify(payload));
-    }
+    const payload = {
+      type: 'phone',
+      uid,
+      active: true,
+      updatedAt: tsObj,
+    };
+    db.prepare(`
+      INSERT OR REPLACE INTO account_lookups (id, type, uid, auth_email, active, updated_at, data_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(phoneDocId, 'phone', uid, null, 1, nowIso, JSON.stringify(payload));
   }
+}
+
+export function deleteAccountLookupFromSqlite(params: {
+  type: 'email' | 'phone';
+  value: string;
+  uid?: string | null;
+}): void {
+  const cleanVal =
+    params.type === 'email'
+      ? String(params.value || '').trim().toLowerCase()
+      : normalizeSqlitePhone(params.value);
+  if (!cleanVal) return;
+  const db = getSqliteDb();
+  const docId = buildSqliteLookupDocId(params.type, cleanVal);
+  if (params.uid) {
+    db.prepare('DELETE FROM account_lookups WHERE id = ? AND (uid = ? OR active = 0)').run(docId, String(params.uid));
+  } else {
+    db.prepare('DELETE FROM account_lookups WHERE id = ?').run(docId);
+  }
+}
+
+export function deleteAllAccountLookupsForUid(uid: string): void {
+  const cleanUid = String(uid || '').trim();
+  if (!cleanUid) return;
+  try {
+    getSqliteDb().prepare('DELETE FROM account_lookups WHERE uid = ?').run(cleanUid);
+  } catch {
+    // Ignore delete errors
+  }
+}
+
+export function revokeAccountLookupInSqlite(params: {
+  type: 'email' | 'phone';
+  value: string;
+  uid: string;
+  replacedBy?: string | null;
+}): void {
+  deleteAccountLookupFromSqlite({
+    type: params.type,
+    value: params.value,
+    uid: params.uid,
+  });
 }
 
 export function hashPasswordScrypt(password: string): string {
@@ -609,12 +688,14 @@ export function verifySqliteLoginCredentials(emailInput: string, password: strin
   const db = getSqliteDb();
 
   const lookupId = buildSqliteLookupDocId('email', cleanEmail);
-  const lookupRow = db
+  let lookupRow = db
     .prepare('SELECT uid, auth_email, active FROM account_lookups WHERE id = ?')
     .get(lookupId) as { uid?: string; auth_email?: string; active?: number } | undefined;
 
+  // Clean up any legacy inactive tombstone so deleted/changed emails remain immediately reusable
   if (lookupRow && lookupRow.active === 0) {
-    return { ok: false, code: 'EMAIL_OVERWRITTEN' };
+    db.prepare('DELETE FROM account_lookups WHERE id = ?').run(lookupId);
+    lookupRow = undefined;
   }
 
   let credRow:

@@ -128,7 +128,6 @@ export interface Order {
   network: string;
   category: string;
   amount: number;
-  referralCode?: string | null;
   discountAmount?: number;
   status: OrderStatus;
   failureMessage?: string | null;
@@ -320,6 +319,7 @@ export interface Store {
   contactPhone: string;
   ownerUid: string;
   ownerEmail: string;
+  storeLogoUrl?: string | null;
   theme?: StoreThemeId;
   paymentConfig: StorePaymentConfig;
   subscription: StoreSubscription;
@@ -349,7 +349,6 @@ export interface PermissionMap {
   manage_bundles: boolean;
   manage_orders: boolean;
   approve_users: boolean;
-  manage_referrals: boolean;
   manage_site_content: boolean;
   manage_roles_permissions: boolean;
   view_analytics: boolean;
@@ -363,7 +362,6 @@ export interface UserProfile {
   photoURL?: string | null;
   status: UserApprovalStatus;
   role: string;
-  referralCode?: string | null;
   customPermissions?: Partial<PermissionMap>;
   accountIntent?: 'store_owner' | 'agent' | 'customer';
   storeId?: string | null;
@@ -377,46 +375,7 @@ export interface UserProfile {
   createdAt?: any;
   updatedAt?: any;
   phone?: string | null;
-}
-
-export type AccountChangeRequestStatus = 'pending' | 'approved' | 'rejected';
-
-export interface AccountChangeRequest {
-  id: string;
-  uid: string;
-  requesterName: string;
-  currentEmail: string;
-  currentPhone?: string | null;
-  newEmail?: string | null;
-  newPhone?: string | null;
-  normalizedNewEmail?: string | null;
-  normalizedNewPhone?: string | null;
-  reason?: string | null;
-  status: AccountChangeRequestStatus;
-  rejectionReason?: string | null;
-  reviewedBy?: string | null;
-  reviewedAt?: any;
-  createdAt?: any;
-  updatedAt?: any;
-}
-
-export interface ReferralCode {
-  id: string;
-  code: string;
-  assignedUserId?: string | null;
-  assignedUserName?: string | null;
-  discountType?: 'fixed';
-  discountAmount: number; // Price discount in KSh (not percentage)
-  applicableScope: 'all' | 'selected'; // Whether discount applies to all offers or selected only
-  eligibleBundleIds?: string[]; // IDs of eligible bundles if scope is 'selected'
-  bundleDiscounts?: Record<string, number>; // Specific discount price per bundle in KSh
-  discountPercent?: number; // Legacy percentage support
-  commissionPercent?: number;
-  usageCount: number;
-  totalEarnings: number;
-  active: boolean;
-  expiresAt?: string | null; // Expiration date YYYY-MM-DD
-  createdAt?: any;
+  emailVerified?: boolean;
 }
 
 
@@ -471,7 +430,6 @@ export interface SiteSettings {
   announcement: string;
   showAnnouncement: boolean;
   allowGuestPurchases: boolean;
-  defaultReferralDiscount: number;
   externalSync?: ExternalSyncConfig;
   checkoutGuide?: CheckoutGuideConfig;
   termsAndConditions?: string;

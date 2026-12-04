@@ -180,6 +180,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
   const [editWhatsappNumber, setEditWhatsappNumber] = useState('');
   const [editWhatsappGroupLink, setEditWhatsappGroupLink] = useState('');
   const [editTheme, setEditTheme] = useState<StoreThemeId>('emerald');
+  const [editStoreLogoUrl, setEditStoreLogoUrl] = useState<string | null>(null);
+  const [uploadingStoreLogo, setUploadingStoreLogo] = useState(false);
   const [uploadingCatalog, setUploadingCatalog] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
 
@@ -471,10 +473,19 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                 onShowToast(insMsg);
                 setRenewStatus('input');
                 setRenewOrderId(null);
-              } else if (qData.normalizedStatus === 'cancelled') {
+              } else if (qData.normalizedStatus === 'cancelled' || qData.normalizedStatus === 'failed') {
                 settled = true;
-                const failMsg = qData.failureMessage || `❌ Renewal payment has been cancelled on ${maskPhoneNumber(renewPhone)}.`;
-                await updateOrderStatus(renewOrderId, 'cancelled', undefined, failMsg).catch(() => {});
+                const failMsg =
+                  qData.failureMessage ||
+                  (qData.normalizedStatus === 'failed'
+                    ? 'Renewal payment failed or expired.'
+                    : `❌ Renewal payment has been cancelled on ${maskPhoneNumber(renewPhone)}.`);
+                await updateOrderStatus(
+                  renewOrderId,
+                  qData.normalizedStatus === 'failed' ? 'failed' : 'cancelled',
+                  undefined,
+                  failMsg
+                ).catch(() => {});
                 setRenewNotice(failMsg);
                 onShowToast(failMsg);
                 setRenewStatus('input');
@@ -765,7 +776,6 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
           phone: userProfile?.phone || currentStore.contactPhone || undefined,
           role: userProfile?.role || 'store_owner',
           status: userProfile?.status || 'approved',
-          referralCode: userProfile?.referralCode || undefined,
           walletBalance: Number(myWallet?.balance ?? 0),
           walletAvailable: Number(myWallet?.availableBalance ?? myWallet?.balance ?? 0),
           walletCredited: Number(myWallet?.totalCredited ?? 0),
@@ -1204,7 +1214,6 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
         network: 'M-Pesa',
         category: 'subscription',
         amount: planFee,
-        referralCode: null,
         discountAmount: 0,
         storeId: currentStore.id,
         storeName: currentStore.name,
@@ -1274,7 +1283,39 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     setEditWhatsappNumber(currentStore.whatsappNumber || '');
     setEditWhatsappGroupLink(currentStore.whatsappGroupLink || '');
     setEditTheme(currentStore.theme || 'emerald');
+    setEditStoreLogoUrl(currentStore.storeLogoUrl || null);
     setStoreSettingsOpen(true);
+  };
+
+  const handleStoreLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      onShowToast('Store logo size must be under 2MB.');
+      return;
+    }
+    const ext = file.name.split('.').pop()?.toLowerCase();
+    if (!['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext || '')) {
+      onShowToast('Only PNG, JPG, JPEG, WEBP, and GIF images are allowed for store logos.');
+      return;
+    }
+    setUploadingStoreLogo(true);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setEditStoreLogoUrl(reader.result as string);
+      setUploadingStoreLogo(false);
+      onShowToast('Store logo loaded! Click "Save Store Details" to apply.');
+    };
+    reader.onerror = () => {
+      setUploadingStoreLogo(false);
+      onShowToast('Failed to read logo file.');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleRemoveStoreLogo = () => {
+    setEditStoreLogoUrl(null);
+    onShowToast('Store logo cleared. Click "Save Store Details" to apply.');
   };
 
   const handleCatalogUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1340,6 +1381,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
         whatsappNumber: editWhatsappNumber.trim() || null,
         whatsappGroupLink: editWhatsappGroupLink.trim() || null,
         theme: editTheme,
+        storeLogoUrl: editStoreLogoUrl || null,
       });
       onShowToast(`Store details & ${getStoreTheme(editTheme).name} theme saved! Theme is now visible to customers.`);
       setStoreSettingsOpen(false);
@@ -1375,9 +1417,17 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           {/* Store Info & Branding */}
           <div className="flex items-start sm:items-center gap-3">
-            <div className={`w-12 h-12 rounded-2xl ${storeTheme.iconBoxBg} border ${storeTheme.iconBoxBorder} flex items-center justify-center ${storeTheme.iconBoxColor} flex-shrink-0`}>
-              <StoreIcon className="w-6 h-6" />
-            </div>
+            {sanitizeSafeCatalogOrImageUrl(currentStore.storeLogoUrl) ? (
+              <img
+                src={sanitizeSafeCatalogOrImageUrl(currentStore.storeLogoUrl)}
+                alt={currentStore.name}
+                className="w-12 h-12 rounded-2xl object-cover border border-white/25 bg-white shadow-sm flex-shrink-0"
+              />
+            ) : (
+              <div className={`w-12 h-12 rounded-2xl ${storeTheme.iconBoxBg} border ${storeTheme.iconBoxBorder} flex items-center justify-center ${storeTheme.iconBoxColor} flex-shrink-0`}>
+                <StoreIcon className="w-6 h-6" />
+              </div>
+            )}
 
             <div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1413,7 +1463,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                   className="flex items-center gap-1 hover:text-white transition-colors"
                 >
                   <Phone className="w-3.5 h-3.5 text-emerald-400" />
-                  <span>{maskPhoneNumber(currentStore.contactPhone)}</span>
+                  <span>{currentStore.contactPhone}</span>
                 </a>
                 {currentStore.contactEmail && (
                   <a
@@ -2674,6 +2724,49 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
             </div>
 
             <form onSubmit={handleSaveStoreSettings} className="space-y-4 text-xs">
+              {/* Store Logo Uploader */}
+              <div className="p-3.5 rounded-xl border border-gray-200 bg-gray-50/70 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <label className="font-bold text-gray-800">Store Logo (Optional)</label>
+                  <span className="text-[10px] text-gray-500">PNG, JPG, WEBP • Max 2MB</span>
+                </div>
+                <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                  {sanitizeSafeCatalogOrImageUrl(editStoreLogoUrl) ? (
+                    <img
+                      src={sanitizeSafeCatalogOrImageUrl(editStoreLogoUrl)}
+                      alt={editStoreName || 'Store Logo'}
+                      className="w-14 h-14 rounded-2xl object-cover border border-gray-200 bg-white shrink-0 shadow-xs"
+                    />
+                  ) : (
+                    <div className={`w-14 h-14 rounded-2xl ${storeTheme.iconBoxBg} border ${storeTheme.iconBoxBorder} flex items-center justify-center ${storeTheme.iconBoxColor} shrink-0`}>
+                      <StoreIcon className="w-6 h-6" />
+                    </div>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-gray-300 text-gray-800 font-bold text-xs cursor-pointer transition-colors">
+                      <Upload className="w-3.5 h-3.5 text-[#0a9f35]" />
+                      <span>{uploadingStoreLogo ? 'Loading...' : editStoreLogoUrl ? 'Change Logo' : 'Upload Logo'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        onChange={handleStoreLogoUpload}
+                        className="hidden"
+                      />
+                    </label>
+                    {editStoreLogoUrl && (
+                      <button
+                        type="button"
+                        onClick={handleRemoveStoreLogo}
+                        className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Remove</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
               <div>
                 <label className="block font-bold text-gray-700 mb-1">Store Visible Name *</label>
                 <input
@@ -2992,7 +3085,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                     </span>
                   </div>
                   <div className="text-xs text-gray-600 font-mono mt-1">
-                    {currentStore.ownerEmail} • Phone: {maskPhoneNumber(currentStore.contactPhone)}
+                    {currentStore.ownerEmail} • Phone: {currentStore.contactPhone}
                   </div>
                   <div className="text-[10px] text-emerald-800 font-semibold mt-1.5 flex items-center gap-1">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />

@@ -4,6 +4,11 @@ import { getSqliteDb } from './sqliteDb.js';
 import {
   verifyFirebaseIdToken,
   isSuperAdminTokenUser,
+  buildSqliteLookupDocId,
+  normalizeSqlitePhone,
+  deleteAccountLookupFromSqlite,
+  deleteAllAccountLookupsForUid,
+  removeUserCredentialFromSqlite,
   type VerifiedFirebaseUser,
 } from './authVerifier.js';
 import {
@@ -1088,7 +1093,6 @@ export async function resolveCallerContext(idToken?: string | null): Promise<Cal
       mergedPermissions.approve_users === true ||
       mergedPermissions.manage_bundles === true ||
       mergedPermissions.manage_orders === true ||
-      mergedPermissions.manage_referrals === true ||
       mergedPermissions.manage_site_content === true ||
       mergedPermissions.manage_roles_permissions === true);
 
@@ -1097,7 +1101,7 @@ export async function resolveCallerContext(idToken?: string | null): Promise<Cal
   return {
     signedIn: true,
     uid: verified.uid,
-    email: (verified.email || uData?.email || '').toLowerCase() || null,
+    email: (uData?.email || verified.email || '').toLowerCase() || null,
     emailVerified: Boolean(verified.emailVerified),
     name: verified.name || uData?.displayName || null,
     picture: verified.picture || uData?.photoURL || null,
@@ -1371,6 +1375,30 @@ function enforceWriteAccess(
         if (!caller.isAdmin && incoming.ownerUid && incoming.ownerUid !== caller.uid) {
           throw createGatewayError('Cannot create a store for another user.', 'permission-denied');
         }
+        const incomingOwnerEmail = String(incoming.ownerEmail || caller.email || '').trim().toLowerCase();
+        if (incomingOwnerEmail) {
+          const emailConflict = checkGlobalEmailConflict(db, incomingOwnerEmail, {
+            excludeUid: caller.isAdmin && incoming.ownerUid ? String(incoming.ownerUid) : caller.uid,
+          });
+          if (emailConflict.conflict) {
+            throw createGatewayError(
+              emailConflict.reason || 'This email address is already in use by another active store or account.',
+              'already-exists'
+            );
+          }
+        }
+        const incomingContactEmail = String(incoming.contactEmail || '').trim().toLowerCase();
+        if (incomingContactEmail && incomingContactEmail !== incomingOwnerEmail) {
+          const contactConflict = checkGlobalEmailConflict(db, incomingContactEmail, {
+            excludeUid: caller.isAdmin && incoming.ownerUid ? String(incoming.ownerUid) : caller.uid,
+          });
+          if (contactConflict.conflict) {
+            throw createGatewayError(
+              contactConflict.reason || 'This support email address is already in use by another active store or account.',
+              'already-exists'
+            );
+          }
+        }
         if (
           !caller.isAdmin &&
           (incoming.active === true || incoming.subscription?.status === 'active') &&
@@ -1388,6 +1416,31 @@ function enforceWriteAccess(
         Boolean(existing.verificationToken) && incoming.verificationToken === existing.verificationToken;
       if (!caller.isAdmin && !isOwner && !isVerificationLink) {
         throw createGatewayError('Not authorized to modify this store.', 'permission-denied');
+      }
+      if (!caller.isAdmin && incoming.name !== undefined) {
+        const requestedName = validateSafePlainText(incoming.name, 'Store name', { maxLength: 120 }).trim();
+        const currentName = String(existing.name || '').trim();
+        if (requestedName && currentName && requestedName !== currentName) {
+          throw createGatewayError(
+            'Changing your store name requires 6-digit email OTP verification in Store Settings.',
+            'permission-denied'
+          );
+        }
+      }
+      for (const fieldEmail of [incoming.ownerEmail, incoming.contactEmail]) {
+        const cleanCand = String(fieldEmail || '').trim().toLowerCase();
+        if (cleanCand && cleanCand.includes('@')) {
+          const conflict = checkGlobalEmailConflict(db, cleanCand, {
+            excludeUid: existing.ownerUid || caller.uid,
+            excludeStoreId: docId,
+          });
+          if (conflict.conflict) {
+            throw createGatewayError(
+              conflict.reason || 'This email address is already linked to another active store or account.',
+              'already-exists'
+            );
+          }
+        }
       }
       // Prevent non-admins from self-extending or bypassing expired subscription unless backed by a confirmed subscription payment receipt or free plan
       if (!caller.isAdmin) {
@@ -1423,6 +1476,21 @@ function enforceWriteAccess(
     }
 
     case 'users': {
+      if (incoming.email !== undefined) {
+        const cleanIncomingEmail = String(incoming.email || '').trim().toLowerCase();
+        if (cleanIncomingEmail && cleanIncomingEmail.includes('@')) {
+          const emailConflict = checkGlobalEmailConflict(db, cleanIncomingEmail, {
+            excludeUid: docId,
+            excludeOwnStoresForUid: docId,
+          });
+          if (emailConflict.conflict) {
+            throw createGatewayError(
+              emailConflict.reason || 'This email address is already registered to another active account or store.',
+              'already-exists'
+            );
+          }
+        }
+      }
       if (caller.isAdmin || caller.hasPermission('approve_users')) return;
       if (!caller.signedIn || caller.uid !== docId) {
         throw createGatewayError('Not authorized to modify another user account.', 'permission-denied');
@@ -1484,8 +1552,8 @@ function enforceWriteAccess(
       throw createGatewayError('Not authorized to modify review.', 'permission-denied');
 
     case 'referral_codes':
-      if (!caller.isAdmin && !caller.hasPermission('manage_referrals')) {
-        throw createGatewayError('Administrator privileges required to manage referral codes.', 'permission-denied');
+      if (!caller.isAdmin) {
+        throw createGatewayError('Administrator privileges required.', 'permission-denied');
       }
       return;
 
@@ -1670,7 +1738,7 @@ function enforceDeleteAccess(
       throw createGatewayError('Not authorized to delete offer.', 'permission-denied');
 
     case 'account_lookups':
-      if (caller.isAdmin || (caller.signedIn && existing && (existing.uid === caller.uid || existing.active === false))) {
+      if (caller.isAdmin || !existing || (caller.signedIn && (existing.uid === caller.uid || existing.active === false))) {
         return;
       }
       throw createGatewayError('Not authorized to delete account lookup.', 'permission-denied');
@@ -1977,7 +2045,254 @@ export async function dbDeleteDoc(
   }
 
   deleteRawDoc(db, collectionName, docId);
+
+  const norm = normalizeCollection(collectionName);
+  if (norm === 'users') {
+    deleteAllAccountLookupsForUid(docId);
+    removeUserCredentialFromSqlite(docId);
+    if (existing.data?.email) {
+      const cleanEmail = String(existing.data.email).trim().toLowerCase();
+      deleteAccountLookupFromSqlite({ type: 'email', value: cleanEmail, uid: docId });
+      db.prepare('DELETE FROM email_otps WHERE LOWER(email) = ? OR uid = ?').run(cleanEmail, docId);
+    } else {
+      db.prepare('DELETE FROM email_otps WHERE uid = ?').run(docId);
+    }
+    if (existing.data?.authEmail) {
+      deleteAccountLookupFromSqlite({ type: 'email', value: String(existing.data.authEmail), uid: docId });
+    }
+    if (existing.data?.phone) {
+      deleteAccountLookupFromSqlite({ type: 'phone', value: String(existing.data.phone), uid: docId });
+    }
+  } else if (norm === 'stores' && existing.data) {
+    const ownerUid = String(existing.data.ownerUid || '').trim();
+    const ownerExists =
+      ownerUid &&
+      (readSingleRawDoc(db, 'users', ownerUid).exists || readSingleRawDoc(db, 'admins', ownerUid).exists);
+    if (ownerUid && !ownerExists) {
+      deleteAllAccountLookupsForUid(ownerUid);
+      if (existing.data.ownerEmail) {
+        deleteAccountLookupFromSqlite({ type: 'email', value: String(existing.data.ownerEmail), uid: ownerUid });
+      }
+      if (existing.data.contactEmail) {
+        deleteAccountLookupFromSqlite({ type: 'email', value: String(existing.data.contactEmail), uid: ownerUid });
+      }
+    }
+  }
+
   return { id: docId };
+}
+
+export interface GlobalIdentityConflictResult {
+  conflict: boolean;
+  reason?: string;
+  source?: 'users' | 'admins' | 'stores' | 'account_lookups';
+  holderUid?: string | null;
+  holderStoreId?: string | null;
+}
+
+export function checkGlobalEmailConflict(
+  dbParam: Database.Database | null | undefined,
+  emailInput: string,
+  options: {
+    excludeUid?: string | null;
+    excludeStoreId?: string | null;
+    excludeOwnStoresForUid?: string | null;
+  } = {}
+): GlobalIdentityConflictResult {
+  const db = dbParam || getSqliteDb();
+  const cleanEmail = String(emailInput || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    return { conflict: false };
+  }
+
+  const deletedUids = new Set(
+    (db.prepare('SELECT uid FROM deleted_accounts').all() as Array<{ uid: string }>).map((r) => String(r.uid))
+  );
+
+  // 1. Active users table
+  const userRows = db
+    .prepare('SELECT uid FROM users WHERE LOWER(email) = ? OR LOWER(auth_email) = ?')
+    .all(cleanEmail, cleanEmail) as Array<{ uid: string }>;
+  for (const row of userRows) {
+    if (options.excludeUid && row.uid === options.excludeUid) continue;
+    if (deletedUids.has(row.uid)) continue;
+    return {
+      conflict: true,
+      source: 'users',
+      holderUid: row.uid,
+      reason: 'This email address is already registered to another active account.',
+    };
+  }
+
+  // 2. Admins table
+  const adminRows = db
+    .prepare('SELECT uid FROM admins WHERE LOWER(email) = ?')
+    .all(cleanEmail) as Array<{ uid: string }>;
+  for (const row of adminRows) {
+    if (options.excludeUid && row.uid === options.excludeUid) continue;
+    if (deletedUids.has(row.uid)) continue;
+    return {
+      conflict: true,
+      source: 'admins',
+      holderUid: row.uid,
+      reason: 'This email address is already registered to an administrator account.',
+    };
+  }
+
+  // 3. Active stores table (ownerEmail, contactEmail, staff[])
+  const storeRows = db
+    .prepare('SELECT id, owner_uid, owner_email, data_json FROM stores')
+    .all() as Array<{ id: string; owner_uid: string | null; owner_email: string | null; data_json: string }>;
+  for (const row of storeRows) {
+    if (options.excludeStoreId && row.id === options.excludeStoreId) continue;
+    const sData = parseJsonSafe(row.data_json);
+    const ownerUid = String(row.owner_uid || sData.ownerUid || '').trim();
+    if (options.excludeOwnStoresForUid && ownerUid && ownerUid === options.excludeOwnStoresForUid) {
+      continue;
+    }
+    const ownerEmail = String(sData.ownerEmail || row.owner_email || '').trim().toLowerCase();
+    const contactEmail = String(sData.contactEmail || '').trim().toLowerCase();
+    const staffMatch =
+      Array.isArray(sData.staff) &&
+      sData.staff.some((m: any) => m && String(m.email || '').trim().toLowerCase() === cleanEmail);
+    if (ownerEmail === cleanEmail || contactEmail === cleanEmail || staffMatch) {
+      return {
+        conflict: true,
+        source: 'stores',
+        holderUid: ownerUid || null,
+        holderStoreId: row.id,
+        reason:
+          'This email address is already linked to an active store. Each active store requires its own unique email unless the store is deleted or changes its email.',
+      };
+    }
+  }
+
+  // 4. account_lookups (self-healing if orphaned or inactive tombstone)
+  const lookupId = buildSqliteLookupDocId('email', cleanEmail);
+  const lookupRow = db
+    .prepare('SELECT uid, active FROM account_lookups WHERE id = ?')
+    .get(lookupId) as { uid?: string; active?: number } | undefined;
+  if (lookupRow) {
+    if (lookupRow.active === 0) {
+      db.prepare('DELETE FROM account_lookups WHERE id = ?').run(lookupId);
+    } else if (lookupRow.uid && lookupRow.uid !== options.excludeUid) {
+      const holderUid = String(lookupRow.uid);
+      const hasActiveUser =
+        !deletedUids.has(holderUid) &&
+        Boolean(db.prepare('SELECT uid FROM users WHERE uid = ? LIMIT 1').get(holderUid));
+      const hasActiveAdmin =
+        !deletedUids.has(holderUid) &&
+        Boolean(db.prepare('SELECT uid FROM admins WHERE uid = ? LIMIT 1').get(holderUid));
+      const hasActiveStore = Boolean(
+        db.prepare('SELECT id FROM stores WHERE owner_uid = ? LIMIT 1').get(holderUid)
+      );
+      if (!hasActiveUser && !hasActiveAdmin && !hasActiveStore) {
+        db.prepare('DELETE FROM account_lookups WHERE id = ?').run(lookupId);
+      } else {
+        return {
+          conflict: true,
+          source: 'account_lookups',
+          holderUid,
+          reason: 'This email address is already in use by another active account or store.',
+        };
+      }
+    }
+  }
+
+  return { conflict: false };
+}
+
+export function checkGlobalPhoneConflict(
+  dbParam: Database.Database | null | undefined,
+  phoneInput: string,
+  options: {
+    excludeUid?: string | null;
+    excludeStoreId?: string | null;
+    excludeOwnStoresForUid?: string | null;
+  } = {}
+): GlobalIdentityConflictResult {
+  const db = dbParam || getSqliteDb();
+  const cleanPhone = normalizeSqlitePhone(phoneInput);
+  if (!cleanPhone) {
+    return { conflict: false };
+  }
+
+  const deletedUids = new Set(
+    (db.prepare('SELECT uid FROM deleted_accounts').all() as Array<{ uid: string }>).map((r) => String(r.uid))
+  );
+
+  const userRows = db.prepare('SELECT uid, phone, data_json FROM users').all() as Array<{
+    uid: string;
+    phone: string | null;
+    data_json: string;
+  }>;
+  for (const row of userRows) {
+    if (options.excludeUid && row.uid === options.excludeUid) continue;
+    if (deletedUids.has(row.uid)) continue;
+    const uData = parseJsonSafe(row.data_json);
+    const uPhone = normalizeSqlitePhone(uData.phone || row.phone || '');
+    if (uPhone && uPhone === cleanPhone) {
+      return {
+        conflict: true,
+        source: 'users',
+        holderUid: row.uid,
+        reason: 'This phone number is already registered to another active account.',
+      };
+    }
+  }
+
+  const storeRows = db
+    .prepare('SELECT id, owner_uid, contact_phone, data_json FROM stores')
+    .all() as Array<{ id: string; owner_uid: string | null; contact_phone: string | null; data_json: string }>;
+  for (const row of storeRows) {
+    if (options.excludeStoreId && row.id === options.excludeStoreId) continue;
+    const sData = parseJsonSafe(row.data_json);
+    const ownerUid = String(row.owner_uid || sData.ownerUid || '').trim();
+    if (options.excludeOwnStoresForUid && ownerUid && ownerUid === options.excludeOwnStoresForUid) {
+      continue;
+    }
+    const cPhone = normalizeSqlitePhone(sData.contactPhone || row.contact_phone || '');
+    const waPhone = normalizeSqlitePhone(sData.whatsappNumber || '');
+    if ((cPhone && cPhone === cleanPhone) || (waPhone && waPhone === cleanPhone)) {
+      return {
+        conflict: true,
+        source: 'stores',
+        holderUid: ownerUid || null,
+        holderStoreId: row.id,
+        reason: 'This phone number is already registered to another active store.',
+      };
+    }
+  }
+
+  const lookupId = buildSqliteLookupDocId('phone', cleanPhone);
+  const lookupRow = db
+    .prepare('SELECT uid, active FROM account_lookups WHERE id = ?')
+    .get(lookupId) as { uid?: string; active?: number } | undefined;
+  if (lookupRow) {
+    if (lookupRow.active === 0) {
+      db.prepare('DELETE FROM account_lookups WHERE id = ?').run(lookupId);
+    } else if (lookupRow.uid && lookupRow.uid !== options.excludeUid) {
+      const holderUid = String(lookupRow.uid);
+      const hasActiveUser =
+        !deletedUids.has(holderUid) &&
+        Boolean(db.prepare('SELECT uid FROM users WHERE uid = ? LIMIT 1').get(holderUid));
+      const hasActiveStore = Boolean(
+        db.prepare('SELECT id FROM stores WHERE owner_uid = ? LIMIT 1').get(holderUid)
+      );
+      if (!hasActiveUser && !hasActiveStore) {
+        db.prepare('DELETE FROM account_lookups WHERE id = ?').run(lookupId);
+      } else {
+        return {
+          conflict: true,
+          source: 'account_lookups',
+          holderUid,
+          reason: 'This phone number is already registered to another active account or store.',
+        };
+      }
+    }
+  }
+
+  return { conflict: false };
 }
 
 export function withDbTransaction<T>(fn: (db: Database.Database) => T): T {
@@ -2043,6 +2358,34 @@ export function recordOrderStatusHistory(params: {
   }
 }
 
+export const PAYMENT_EXPIRY_WINDOW_MS = 2 * 60 * 60 * 1000;
+
+export function parsePaymentTimestampMs(val: any, fallbackIso?: string | null): number {
+  if (typeof val === 'number' && Number.isFinite(val)) return val;
+  if (val && typeof val === 'object' && typeof val.seconds === 'number') {
+    return val.seconds * 1000;
+  }
+  if (typeof val === 'string' && val.trim()) {
+    const parsed = Date.parse(val.trim());
+    if (Number.isFinite(parsed)) return parsed;
+  }
+  if (typeof fallbackIso === 'string' && fallbackIso.trim()) {
+    const parsedFallback = Date.parse(fallbackIso.trim());
+    if (Number.isFinite(parsedFallback)) return parsedFallback;
+  }
+  return NaN;
+}
+
+export function isPaymentRequestExpired(
+  createdAtVal: any,
+  fallbackIso?: string | null,
+  nowMs = Date.now()
+): boolean {
+  const createdMs = parsePaymentTimestampMs(createdAtVal, fallbackIso);
+  if (!Number.isFinite(createdMs)) return false;
+  return nowMs - createdMs >= PAYMENT_EXPIRY_WINDOW_MS;
+}
+
 export function upsertPaymentRecord(params: {
   id?: string;
   orderId?: string | null;
@@ -2060,9 +2403,13 @@ export function upsertPaymentRecord(params: {
   callbackResponse?: any;
   transactionDate?: string | null;
   verifiedAt?: string | null;
+  failureReason?: string | null;
+  failureMessage?: string | null;
+  expiredAfter2Hours?: boolean;
 }): string {
   const db = getSqliteDb();
-  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
   const nowTs = isoToTimestampObj(nowIso);
 
   let existingId = params.id || '';
@@ -2082,6 +2429,24 @@ export function upsertPaymentRecord(params: {
 
   const finalId = existingId || `PAY-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const prevData = existingRow ? parseJsonSafe(existingRow.data_json) : {};
+  const prevStatusUpper = String(prevData.status || '').toUpperCase();
+  const wasExpired =
+    Boolean(prevData.expiredAfter2Hours) ||
+    (prevStatusUpper !== 'SUCCESSFUL' && isPaymentRequestExpired(prevData.createdAt, existingRow?.created_at, nowMs));
+
+  let resolvedStatus = params.status || prevData.status || 'PENDING';
+  let resolvedFailureReason = params.failureReason ?? params.failureMessage ?? prevData.failureReason ?? prevData.failureMessage ?? null;
+  let resolvedExpiredFlag = Boolean(params.expiredAfter2Hours || prevData.expiredAfter2Hours);
+
+  if (prevStatusUpper === 'SUCCESSFUL' && resolvedStatus === 'PENDING') {
+    resolvedStatus = 'SUCCESSFUL';
+  } else if (wasExpired && prevStatusUpper !== 'SUCCESSFUL') {
+    resolvedStatus = 'FAILED';
+    resolvedExpiredFlag = true;
+    resolvedFailureReason =
+      resolvedFailureReason ||
+      'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as failed).';
+  }
 
   const merged = {
     ...prevData,
@@ -2097,16 +2462,179 @@ export function upsertPaymentRecord(params: {
     payerPhone: params.payerPhone ?? prevData.payerPhone ?? null,
     paybillOrTill: params.paybillOrTill ?? prevData.paybillOrTill ?? null,
     accountReference: params.accountReference ?? prevData.accountReference ?? null,
-    status: params.status || prevData.status || 'PENDING',
+    status: resolvedStatus,
+    ...(resolvedFailureReason ? { failureReason: resolvedFailureReason } : {}),
+    ...(resolvedExpiredFlag ? { expiredAfter2Hours: true, expiredAt: prevData.expiredAt || nowIso } : {}),
     callbackResponse: params.callbackResponse ?? prevData.callbackResponse ?? null,
     transactionDate: params.transactionDate ?? prevData.transactionDate ?? null,
-    verifiedAt: params.verifiedAt ?? prevData.verifiedAt ?? null,
+    verifiedAt: resolvedStatus === 'SUCCESSFUL' ? params.verifiedAt ?? prevData.verifiedAt ?? null : null,
     createdAt: prevData.createdAt || nowTs,
     updatedAt: nowTs,
   };
 
   writeRawDoc(db, 'payments', finalId, merged, existingRow?.created_at);
   return finalId;
+}
+
+export function expireStalePendingPayments(dbParam?: Database.Database): number {
+  const db = dbParam || getSqliteDb();
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const nowTs = isoToTimestampObj(nowIso);
+  const expiryReason = 'Payment was not completed within 2 hours and has been marked as failed.';
+
+  let expiredCount = 0;
+
+  const tx = db.transaction(() => {
+    const expiredOrderIds = new Set<string>();
+    const expiredCheckoutIds = new Set<string>();
+
+    // 1. Mark all PENDING rows in `payments` older than 2 hours as FAILED
+    const pendingPayments = db
+      .prepare("SELECT id, order_id, checkout_request_id, created_at, data_json FROM payments WHERE UPPER(status) = 'PENDING'")
+      .all() as Array<{
+      id: string;
+      order_id: string | null;
+      checkout_request_id: string | null;
+      created_at: string;
+      data_json: string;
+    }>;
+
+    for (const row of pendingPayments) {
+      const data = parseJsonSafe(row.data_json);
+      if (!isPaymentRequestExpired(data.createdAt, row.created_at, nowMs)) {
+        continue;
+      }
+      const updated = {
+        ...data,
+        status: 'FAILED',
+        failureReason: expiryReason,
+        expiredAfter2Hours: true,
+        expiredAt: nowIso,
+        updatedAt: nowTs,
+      };
+      writeRawDoc(db, 'payments', row.id, updated, row.created_at);
+      expiredCount += 1;
+      if (row.order_id) expiredOrderIds.add(String(row.order_id));
+      if (row.checkout_request_id) expiredCheckoutIds.add(String(row.checkout_request_id));
+      if (data.orderId) expiredOrderIds.add(String(data.orderId));
+      if (data.checkoutRequestId) expiredCheckoutIds.add(String(data.checkoutRequestId));
+    }
+
+    // 2. Mark all pending unconfirmed `orders` older than 2 hours (or linked to an expired payment) as failed
+    const pendingOrders = db
+      .prepare("SELECT id, checkout_request_id, callback_confirmed, created_at, data_json FROM orders WHERE LOWER(status) = 'pending'")
+      .all() as Array<{
+      id: string;
+      checkout_request_id: string | null;
+      callback_confirmed: number;
+      created_at: string;
+      data_json: string;
+    }>;
+
+    for (const row of pendingOrders) {
+      if (row.callback_confirmed) continue;
+      const data = parseJsonSafe(row.data_json);
+      if (data.callbackConfirmed) continue;
+      const isLinkedExpired =
+        expiredOrderIds.has(row.id) ||
+        Boolean(row.checkout_request_id && expiredCheckoutIds.has(String(row.checkout_request_id)));
+      if (!isLinkedExpired && !isPaymentRequestExpired(data.createdAt, row.created_at, nowMs)) {
+        continue;
+      }
+      const updated = {
+        ...data,
+        status: 'failed',
+        paymentStatus: 'FAILED',
+        fulfilmentStatus: 'FAILED',
+        failureMessage: data.failureMessage || expiryReason,
+        expiredAfter2Hours: true,
+        expiredAt: nowIso,
+        updatedAt: nowTs,
+      };
+      writeRawDoc(db, 'orders', row.id, updated, row.created_at);
+      expiredOrderIds.add(row.id);
+      if (row.checkout_request_id) expiredCheckoutIds.add(String(row.checkout_request_id));
+      if (data.checkoutRequestId) expiredCheckoutIds.add(String(data.checkoutRequestId));
+      expiredCount += 1;
+
+      try {
+        db.prepare(`
+          INSERT INTO order_status_history (order_id, previous_status, new_status, payment_status, fulfilment_status, note, actor_uid, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(row.id, 'pending', 'failed', 'FAILED', 'FAILED', expiryReason, 'system_2h_expiry', nowIso);
+      } catch {
+        // Ignore history log errors
+      }
+    }
+
+    // 3. Mark any remaining pending unconfirmed `payment_callbacks` older than 2 hours as failed
+    const pendingCallbacks = db
+      .prepare("SELECT checkout_request_id, order_id, callback_confirmed, created_at, data_json FROM payment_callbacks WHERE LOWER(status) = 'pending'")
+      .all() as Array<{
+      checkout_request_id: string;
+      order_id: string | null;
+      callback_confirmed: number;
+      created_at: string;
+      data_json: string;
+    }>;
+
+    for (const row of pendingCallbacks) {
+      if (row.callback_confirmed) continue;
+      const data = parseJsonSafe(row.data_json);
+      if (data.callbackConfirmed) continue;
+      const isLinkedExpired =
+        expiredCheckoutIds.has(row.checkout_request_id) ||
+        Boolean(row.order_id && expiredOrderIds.has(String(row.order_id)));
+      if (!isLinkedExpired && !isPaymentRequestExpired(data.createdAt, row.created_at, nowMs)) {
+        continue;
+      }
+      const updated = {
+        ...data,
+        status: 'failed',
+        failureMessage: data.failureMessage || expiryReason,
+        expiredAfter2Hours: true,
+        expiredAt: nowIso,
+        updatedAt: nowTs,
+      };
+      writeRawDoc(db, 'payment_callbacks', row.checkout_request_id, updated, row.created_at);
+      expiredCount += 1;
+      if (row.order_id) expiredOrderIds.add(String(row.order_id));
+      expiredCheckoutIds.add(row.checkout_request_id);
+    }
+
+    // 4. Catch any remaining PENDING payment whose order or checkout was marked expired in steps 2-3
+    if (expiredOrderIds.size > 0 || expiredCheckoutIds.size > 0) {
+      const remainingPendingPayments = db
+        .prepare("SELECT id, order_id, checkout_request_id, created_at, data_json FROM payments WHERE UPPER(status) = 'PENDING'")
+        .all() as Array<{
+        id: string;
+        order_id: string | null;
+        checkout_request_id: string | null;
+        created_at: string;
+        data_json: string;
+      }>;
+      for (const pRow of remainingPendingPayments) {
+        const matchesOrder = pRow.order_id && expiredOrderIds.has(String(pRow.order_id));
+        const matchesCheckout = pRow.checkout_request_id && expiredCheckoutIds.has(String(pRow.checkout_request_id));
+        if (!matchesOrder && !matchesCheckout) continue;
+        const pData = parseJsonSafe(pRow.data_json);
+        const updated = {
+          ...pData,
+          status: 'FAILED',
+          failureReason: expiryReason,
+          expiredAfter2Hours: true,
+          expiredAt: nowIso,
+          updatedAt: nowTs,
+        };
+        writeRawDoc(db, 'payments', pRow.id, updated, pRow.created_at);
+        expiredCount += 1;
+      }
+    }
+  });
+
+  tx();
+  return expiredCount;
 }
 
 export function computeStrictSubscriptionWindow(
@@ -2187,7 +2715,7 @@ function dispatchStoreSubscriptionAlertAsync(params: {
     }
   })();
 
-  const storeUrl = params.storeSlug ? `https://vidziko.co.ke/?store=${encodeURIComponent(params.storeSlug)}` : null;
+  const storeUrl = params.storeSlug ? 'https://vidzikodatahub.co.ke' : null;
 
   import('./emailAndNotifyService.js')
     .then(({ dispatchUserNotificationAndEmail }) => {
@@ -2531,6 +3059,7 @@ export function recordStoreSubscriptionActivation(params: {
 export function getAdminDashboardStats(): Record<string, any> {
   const db = getSqliteDb();
   enforceExpiredStoreSubscriptions(db);
+  expireStalePendingPayments(db);
   const totalUsers = (db.prepare('SELECT COUNT(*) AS c FROM users').get() as { c: number }).c;
   const totalOffers = (db.prepare('SELECT COUNT(*) AS c FROM offers').get() as { c: number }).c;
   const activeOffers = (db.prepare('SELECT COUNT(*) AS c FROM offers WHERE active = 1').get() as { c: number }).c;

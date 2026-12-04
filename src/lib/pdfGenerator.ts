@@ -347,7 +347,7 @@ export function generateStoreDetailsPdf(data: StoreDetailsData): jsPDF {
     ['Store Owner Name', data.ownerName],
     ['Store Link / URL', data.storeUrl],
     ['Store Registered Email', data.storeEmail],
-    ['Contact Phone Number', maskPhoneNumber(data.contactPhone) || 'Not Set'],
+    ['Contact Phone Number', data.contactPhone || 'Not Set'],
     ['Contact Email Address', data.contactEmail || data.storeEmail],
     ['Date of Activation', data.activationDate],
     ['Date of Expiry', data.expiryDate],
@@ -1024,8 +1024,8 @@ export function getMainStoreLicenseData(
     contactPhone: rawPhone,
     maskedOwnerName: maskSensitiveValue(rawOwnerName),
     maskedOwnerEmail: maskSensitiveValue(rawOwnerEmail),
-    maskedContactEmail: maskSensitiveValue(rawEmail),
-    maskedContactPhone: maskSensitiveValue(rawPhone),
+    maskedContactEmail: rawEmail,
+    maskedContactPhone: rawPhone,
     maskedPaymentId: maskSensitiveValue(rawPayment),
     maskedReference: maskSensitiveValue('MAIN-HUB-001'),
     issuingAuthority: 'Vidziko Data Solutions',
@@ -1114,8 +1114,8 @@ export function getStoreLicenseData(
     contactPhone: store.contactPhone || undefined,
     maskedOwnerName: maskSensitiveValue(store.ownerEmail?.split('@')[0] || store.name),
     maskedOwnerEmail: maskSensitiveValue(store.ownerEmail || store.contactEmail),
-    maskedContactEmail: maskSensitiveValue(store.contactEmail || store.ownerEmail),
-    maskedContactPhone: maskSensitiveValue(store.contactPhone),
+    maskedContactEmail: store.contactEmail || store.ownerEmail || 'Not Set',
+    maskedContactPhone: store.contactPhone || 'Not Set',
     maskedPaymentId: maskSensitiveValue(rawPaymentId),
     maskedReference: maskSensitiveValue(rawRef),
     issuingAuthority: 'Vidziko Data Solutions',
@@ -1131,10 +1131,6 @@ export interface AccountDetailsPdfData {
   role: string;
   status: string;
   accountIntent?: string;
-  referralCode?: string;
-  referralUsageCount?: number;
-  referralCommissionPercent?: number;
-  referralEarnings?: number;
   totalOrders?: number;
   walletBalance?: number;
   walletAvailable?: number;
@@ -1218,25 +1214,18 @@ export function generateAccountDetailsPdf(data: AccountDetailsPdfData): jsPDF {
     ry += 6;
   }
 
-  // Referral & Wallet Financial Metrics
+  // Wallet & Activity Financial Metrics
   y += 53;
   doc.setFillColor(240, 253, 244);
   doc.setDrawColor(167, 243, 208);
-  doc.roundedRect(14, y, pageWidth - 28, 44, 3, 3, 'FD');
+  doc.roundedRect(14, y, pageWidth - 28, 34, 3, 3, 'FD');
 
   doc.setTextColor(6, 95, 70);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9.5);
-  doc.text('REFERRAL CODE, WALLET & ACTIVITY SUMMARY', 20, y + 8);
+  doc.text('WALLET & ACTIVITY SUMMARY', 20, y + 8);
 
   const finRows: Array<[string, string]> = [
-    ['Referral Code:', data.referralCode || 'Not assigned yet'],
-    [
-      'Referral Performance:',
-      `${data.referralUsageCount || 0} uses • ${data.referralCommissionPercent || 3}% rate • KSh ${(
-        data.referralEarnings || 0
-      ).toLocaleString()} earned`,
-    ],
     ['Completed Orders:', `${data.totalOrders || 0} order(s)`],
     [
       'Store Wallet Balance:',

@@ -8,7 +8,6 @@ import {
   NetworkKey,
   OrderStatus,
   PermissionMap,
-  ReferralCode,
   Review,
   RoleDefinition,
   SiteSettings,
@@ -18,7 +17,6 @@ import {
   OFFER_CATEGORIES,
   OfferCategory,
   SubscriptionPlanItem,
-  AccountChangeRequest,
   InstalipaConfigSummary,
   StoreWallet,
   WalletTransaction,
@@ -29,6 +27,7 @@ import {
 } from '../lib/initialData';
 import { checkProductAvailability } from '../lib/productAvailability';
 import { maskPhoneNumber } from '../lib/maskUtils';
+import { sanitizeSafeCatalogOrImageUrl } from '../lib/securityUtils';
 import {
   apiGetHealthDetails,
   getBackendAuthHeaders,
@@ -43,7 +42,11 @@ import {
   apiAdminProcessWalletWithdrawal,
   apiAdminSetOfferCommission,
   apiAdminSyncFirebaseUsers,
+  apiAdminBroadcastEmail,
+  AdminBroadcastColor,
   apiSendStoreDocumentsEmail,
+  apiResendAccountDetailsEmail,
+  apiSendDailySalesReport,
   resolveApiUrl,
 } from '../lib/backendApi';
 import {
@@ -52,6 +55,7 @@ import {
   generatePaymentReceiptPdfWithQr,
   generateStoreDetailsPdfWithQr,
   generateStoreLicensePdfWithQr,
+  generateAccountDetailsPdfWithQr,
   generateQrCodeDataUrl,
   generateSalesReportPdf,
   getMainStoreDetailsData,
@@ -61,6 +65,7 @@ import {
   StoreDetailsData,
   SalesReportData,
 } from '../lib/pdfGenerator';
+import { UnifiedAccountSettingsPanel } from './UnifiedAccountSettingsPanel';
 import {
   X,
   Mail,
@@ -69,7 +74,6 @@ import {
   Users,
   ShieldCheck,
   Package,
-  Gift,
   ShoppingBag,
   Sliders,
   TrendingUp,
@@ -115,7 +119,9 @@ import {
   AlertTriangle,
   UserCog,
   ArrowLeft,
-  Wallet
+  Wallet,
+  Upload,
+  Palette,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -137,7 +143,73 @@ interface AdminDashboardProps {
   onOpenLicenseCard?: (target: string) => void;
 }
 
-type AdminTab = 'users' | 'roles' | 'bundles' | 'referrals' | 'stores' | 'wallets' | 'sales' | 'reviews' | 'orders' | 'content' | 'mpesa' | 'analytics';
+type AdminTab = 'users' | 'roles' | 'bundles' | 'stores' | 'wallets' | 'sales' | 'broadcast' | 'reviews' | 'orders' | 'content' | 'settings' | 'mpesa' | 'analytics';
+
+const BROADCAST_COLOR_PRESETS: Array<{
+  id: AdminBroadcastColor;
+  label: string;
+  swatchHex: string;
+  gradientCss: string;
+  borderHex: string;
+  buttonBg: string;
+}> = [
+  {
+    id: 'emerald',
+    label: 'Emerald Green',
+    swatchHex: '#0a9f35',
+    gradientCss: 'linear-gradient(135deg, #064e3b 0%, #0a9f35 100%)',
+    borderHex: '#34d399',
+    buttonBg: '#047857',
+  },
+  {
+    id: 'indigo',
+    label: 'Royal Indigo',
+    swatchHex: '#4f46e5',
+    gradientCss: 'linear-gradient(135deg, #312e81 0%, #4f46e5 100%)',
+    borderHex: '#818cf8',
+    buttonBg: '#3730a3',
+  },
+  {
+    id: 'amber',
+    label: 'Warm Gold',
+    swatchHex: '#d97706',
+    gradientCss: 'linear-gradient(135deg, #78350f 0%, #d97706 100%)',
+    borderHex: '#fbbf24',
+    buttonBg: '#b45309',
+  },
+  {
+    id: 'crimson',
+    label: 'Crimson Alert',
+    swatchHex: '#dc2626',
+    gradientCss: 'linear-gradient(135deg, #7f1d1d 0%, #dc2626 100%)',
+    borderHex: '#f87171',
+    buttonBg: '#b91c1c',
+  },
+  {
+    id: 'sky',
+    label: 'Ocean Blue',
+    swatchHex: '#0284c7',
+    gradientCss: 'linear-gradient(135deg, #0c4a6e 0%, #0284c7 100%)',
+    borderHex: '#38bdf8',
+    buttonBg: '#0369a1',
+  },
+  {
+    id: 'purple',
+    label: 'Royal Purple',
+    swatchHex: '#7c3aed',
+    gradientCss: 'linear-gradient(135deg, #4c1d95 0%, #7c3aed 100%)',
+    borderHex: '#a78bfa',
+    buttonBg: '#6d28d9',
+  },
+  {
+    id: 'slate',
+    label: 'Dark Slate',
+    swatchHex: '#1e293b',
+    gradientCss: 'linear-gradient(135deg, #0f172a 0%, #334155 100%)',
+    borderHex: '#94a3b8',
+    buttonBg: '#0f172a',
+  },
+];
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose, onShowToast, onOpenLicenseCard }) => {
   const { user, userProfile, isAdmin, hasPermission } = useAuth();
@@ -148,7 +220,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     siteSettings,
     roles,
     orders,
-    referralCodes,
     allUsers,
     usersLoading,
     usersError,
@@ -173,8 +244,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     rejectUser,
     suspendUser,
     activateUser,
-    saveReferralCode,
-    deleteReferralCode,
     saveRole,
     deleteRole,
     seedDefaultData,
@@ -185,19 +254,35 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     toggleHideReview,
     addReview,
     clearAllBundles,
-    clearAllReferralCodes,
     wipeAllSystemContents,
     subscriptionPlans,
     saveSubscriptionPlan,
     deleteSubscriptionPlan,
     toggleSubscriptionPlanActive,
-    accountChangeRequests,
-    approveAccountChangeRequest,
-    rejectAccountChangeRequest,
     adminUpdateUserContact,
   } = useData();
 
   const [activeTab, setActiveTab] = useState<AdminTab>('users');
+  const [selectedUserDetailUid, setSelectedUserDetailUid] = useState<string | null>(null);
+  const [focusedWalletUid, setFocusedWalletUid] = useState<string | null>(null);
+  const [focusedStoreOwnerUid, setFocusedStoreOwnerUid] = useState<string | null>(null);
+  const [adminResendingUserEmailUid, setAdminResendingUserEmailUid] = useState<string | null>(null);
+  const [adminSendingUserReportUid, setAdminSendingUserReportUid] = useState<string | null>(null);
+
+  // Super Admin Broadcast Mail Composer State
+  const [broadcastTarget, setBroadcastTarget] = useState<'all' | 'store_owners' | 'customers' | 'custom'>('all');
+  const [broadcastSubject, setBroadcastSubject] = useState('');
+  const [broadcastMessage, setBroadcastMessage] = useState('');
+  const [broadcastCustomEmails, setBroadcastCustomEmails] = useState('');
+  const [broadcastCardColor, setBroadcastCardColor] = useState<AdminBroadcastColor>('emerald');
+  const [sendingBroadcast, setSendingBroadcast] = useState(false);
+  const [broadcastResult, setBroadcastResult] = useState<{
+    sentCount: number;
+    totalRecipients: number;
+    failedCount: number;
+    message: string;
+  } | null>(null);
+  const [uploadingHubLogo, setUploadingHubLogo] = useState(false);
 
   // Search & Filter States
   const [userFilter, setUserFilter] = useState<'all' | 'pending' | 'approved' | 'rejected' | 'suspended' | 'store_owner' | 'admin'>('all');
@@ -215,7 +300,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
   const [newUserPhone, setNewUserPhone] = useState('');
   const [newUserRole, setNewUserRole] = useState('user');
   const [newUserStatus, setNewUserStatus] = useState<'approved' | 'pending'>('approved');
-  const [newUserRefCode, setNewUserRefCode] = useState('');
   const [savingNewUser, setSavingNewUser] = useState(false);
   const [isRefreshingAdmin, setIsRefreshingAdmin] = useState(false);
   const [syncingFirebaseUsers, setSyncingFirebaseUsers] = useState(false);
@@ -238,7 +322,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
   // User Approval Modal State
   const [approvingUser, setApprovingUser] = useState<UserProfile | null>(null);
   const [approvalRole, setApprovalRole] = useState('user');
-  const [generatedRefCode, setGeneratedRefCode] = useState('');
   const [customPermissions, setCustomPermissions] = useState<Partial<PermissionMap>>({});
 
   // User Rejection Modal State
@@ -256,19 +339,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
   const [editUserContactError, setEditUserContactError] = useState<string | null>(null);
   const [savingUserContact, setSavingUserContact] = useState(false);
 
-  // Account Change Requests Review State
-  const [processingChangeReqId, setProcessingChangeReqId] = useState<string | null>(null);
-  const [rejectingChangeReq, setRejectingChangeReq] = useState<AccountChangeRequest | null>(null);
-  const [changeReqRejectReason, setChangeReqRejectReason] = useState('');
-  const [showAllChangeRequests, setShowAllChangeRequests] = useState(false);
-
   // Bundle Edit/Create Modal State
   const [bundleModalOpen, setBundleModalOpen] = useState(false);
   const [editingBundle, setEditingBundle] = useState<Partial<Bundle> | null>(null);
-
-  // Referral Modal State
-  const [refModalOpen, setRefModalOpen] = useState(false);
-  const [editingRef, setEditingRef] = useState<Partial<ReferralCode> | null>(null);
 
   // Role Edit/Create Modal State
   const [roleModalOpen, setRoleModalOpen] = useState(false);
@@ -784,7 +857,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
         fetchInstalipaConfig();
       }
     }
-    if (isOpen && activeTab === 'wallets') {
+    if (isOpen && (activeTab === 'wallets' || activeTab === 'users')) {
       fetchAdminWalletsLedger();
     }
     if (isOpen && activeTab === 'analytics') {
@@ -929,22 +1002,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
   if (!isOpen || !isAdmin) return null;
 
-  // Auto-generate a clean Kenyan telecom referral code
-  const handleGenerateCode = (targetUser?: UserProfile | null) => {
-    const prefix = targetUser?.role === 'agent' ? 'AGT' : 'VIDZ';
-    const namePart = (targetUser?.displayName || targetUser?.email || 'USER')
-      .replace(/[^a-zA-Z]/g, '')
-      .substring(0, 3)
-      .toUpperCase();
-    const rand = Math.floor(100 + Math.random() * 900);
-    const code = `${prefix}-${namePart || 'VIP'}-${rand}`;
-    setGeneratedRefCode(code);
-  };
-
   const handleOpenApproveModal = (target: UserProfile) => {
     setApprovingUser(target);
     setApprovalRole(target.role || 'user');
-    handleGenerateCode(target);
     setCustomPermissions(target.customPermissions || {});
   };
 
@@ -954,7 +1014,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
       await approveUser(
         approvingUser.uid,
         approvalRole,
-        generatedRefCode.trim().toUpperCase(),
         customPermissions
       );
 
@@ -970,7 +1029,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
         await adminActivateStore(userStore.id);
         onShowToast(`User ${approvingUser.email} approved & store "${userStore.name}" activated!`);
       } else {
-        onShowToast(`User ${approvingUser.email} approved with referral code ${generatedRefCode}!`);
+        onShowToast(`User ${approvingUser.email} approved with role ${approvalRole}!`);
       }
       setApprovingUser(null);
     } catch (err: any) {
@@ -1048,35 +1107,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     }
   };
 
-  const handleApproveChangeRequest = async (req: AccountChangeRequest) => {
-    setProcessingChangeReqId(req.id);
-    try {
-      await approveAccountChangeRequest(req.id);
-      onShowToast(
-        `Approved & synced updated ${req.newEmail ? `email (${req.newEmail})` : ''}${req.newEmail && req.newPhone ? ' & ' : ''}${req.newPhone ? `phone (${maskPhoneNumber(req.newPhone)})` : ''} for ${req.requesterName}!`
-      );
-    } catch (err: any) {
-      onShowToast('Approval failed: ' + (err?.message || 'Error syncing account changes'));
-    } finally {
-      setProcessingChangeReqId(null);
-    }
-  };
-
-  const handleConfirmRejectChangeRequest = async () => {
-    if (!rejectingChangeReq) return;
-    setProcessingChangeReqId(rejectingChangeReq.id);
-    try {
-      await rejectAccountChangeRequest(rejectingChangeReq.id, changeReqRejectReason.trim() || undefined);
-      onShowToast(`Change request for ${rejectingChangeReq.currentEmail} marked Rejected.`);
-      setRejectingChangeReq(null);
-      setChangeReqRejectReason('');
-    } catch (err: any) {
-      onShowToast('Rejection error: ' + (err?.message || 'Error'));
-    } finally {
-      setProcessingChangeReqId(null);
-    }
-  };
-
   const handleActivateUser = async (u: UserProfile) => {
     try {
       await activateUser(u.uid);
@@ -1090,10 +1120,151 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     if (confirm(`Permanently delete account for ${email || 'this user'}? This will remove all their records from the system database.`)) {
       try {
         await deleteUser(uid);
+        if (selectedUserDetailUid === uid) {
+          setSelectedUserDetailUid(null);
+        }
         onShowToast('User account permanently deleted.');
       } catch (err: any) {
         onShowToast('Delete user error: ' + err.message);
       }
+    }
+  };
+
+  const handleAdminResendUserAccountEmail = async (targetUser: UserProfile) => {
+    if (!targetUser?.email) {
+      onShowToast('This user has no email address configured.');
+      return;
+    }
+    setAdminResendingUserEmailUid(targetUser.uid);
+    try {
+      const origin = typeof window !== 'undefined' ? window.location.origin : '';
+      const ownedStore = stores.find(
+        (s) =>
+          s.ownerUid === targetUser.uid ||
+          (targetUser.email &&
+            (s.ownerEmail?.toLowerCase() === targetUser.email.toLowerCase() ||
+              s.contactEmail?.toLowerCase() === targetUser.email.toLowerCase()))
+      );
+      const userOrdersCount = orders.filter(
+        (o) =>
+          o.status === 'completed' &&
+          (o.userId === targetUser.uid ||
+            (targetUser.email && o.userEmail?.toLowerCase() === targetUser.email.toLowerCase()))
+      ).length;
+      const userWallet = adminWallets.find((w) => w.uid === targetUser.uid);
+
+      const storeNum = ownedStore
+        ? ownedStore.storeNumber || `STORE-${ownedStore.id.slice(0, 6).toUpperCase()}`
+        : '';
+      const directStoreUrl = ownedStore ? `${origin}/?store=${ownedStore.slug}` : origin;
+      const qrImg = await generateQrCodeDataUrl(directStoreUrl).catch(() => '');
+
+      const accountPdf = await generateAccountDetailsPdfWithQr({
+        uid: targetUser.uid,
+        fullName: targetUser.displayName || targetUser.email.split('@')[0],
+        email: targetUser.email,
+        phone: targetUser.phone || undefined,
+        role: targetUser.role || 'user',
+        status: targetUser.status || 'approved',
+        accountIntent: targetUser.accountIntent,
+        totalOrders: userOrdersCount,
+        walletAvailable: Number(userWallet?.availableBalance ?? 0),
+        walletCredited: Number(userWallet?.totalCredited ?? 0),
+        walletWithdrawn: Number(userWallet?.totalWithdrawn ?? 0),
+        ownedStore: ownedStore
+          ? {
+              storeNumber: storeNum,
+              storeName: ownedStore.name,
+              storeUrl: directStoreUrl,
+              planName: ownedStore.subscription?.planName || ownedStore.subscription?.plan || 'Store Plan',
+              status: ownedStore.subscription?.status || (ownedStore.active === false ? 'suspended' : 'active'),
+              expiresAt: ownedStore.subscription?.expiresAt
+                ? new Date(ownedStore.subscription.expiresAt).toLocaleDateString('en-KE')
+                : 'Active',
+            }
+          : null,
+        portalUrl: origin,
+        qrCodeDataUrl: qrImg || undefined,
+      });
+
+      const attachments: Array<{ filename: string; dataUrl: string }> = [
+        {
+          filename: `Account_Details_${targetUser.uid.slice(0, 6).toUpperCase()}.pdf`,
+          dataUrl: accountPdf.output('datauristring'),
+        },
+      ];
+
+      if (ownedStore) {
+        const licenseVerifyUrl = `${origin}/?license=${encodeURIComponent(ownedStore.slug)}`;
+        const licQr = await generateQrCodeDataUrl(licenseVerifyUrl).catch(() => qrImg);
+        const sub = ownedStore.subscription || {};
+        const actDate = sub.activatedAt ? new Date(sub.activatedAt).toLocaleDateString('en-KE') : new Date().toLocaleDateString('en-KE');
+        const expDate = sub.expiresAt ? new Date(sub.expiresAt).toLocaleDateString('en-KE') : 'Active';
+
+        const [detailsPdf, receiptPdf] = await Promise.all([
+          generateStoreDetailsPdfWithQr({
+            storeNumber: storeNum,
+            storeName: ownedStore.name,
+            ownerName: targetUser.displayName || ownedStore.ownerEmail?.split('@')[0] || ownedStore.name,
+            storeUrl: directStoreUrl,
+            storeEmail: ownedStore.ownerEmail || targetUser.email,
+            contactPhone: ownedStore.contactPhone || targetUser.phone || '',
+            contactEmail: ownedStore.contactEmail || ownedStore.ownerEmail || targetUser.email,
+            activationDate: actDate,
+            expiryDate: expDate,
+            planName: sub.planName || sub.plan || 'Store Plan',
+            qrCodeDataUrl: qrImg || undefined,
+          }),
+          generatePaymentReceiptPdfWithQr({
+            receiptNo: sub.mpesaReceipt || storeNum,
+            storeName: ownedStore.name,
+            storeNumber: storeNum,
+            ownerName: targetUser.displayName || ownedStore.name,
+            ownerEmail: ownedStore.ownerEmail || targetUser.email,
+            payerPhone: ownedStore.contactPhone || targetUser.phone || '0700000000',
+            planName: sub.planName || sub.plan || 'Store Plan',
+            amount: Number(sub.monthlyFee ?? 0),
+            paidAt: actDate,
+            expiresAt: expDate,
+            storeUrl: directStoreUrl,
+            qrCodeDataUrl: qrImg || undefined,
+          }),
+        ]);
+        const licenseData = getStoreLicenseData(ownedStore, origin, licQr || qrImg || undefined);
+        const licensePdf = await generateStoreLicensePdfWithQr(licenseData);
+
+        attachments.push(
+          { filename: `${storeNum}_Store_Details.pdf`, dataUrl: detailsPdf.output('datauristring') },
+          { filename: `${licenseData.licenseNumber}_Store_License.pdf`, dataUrl: licensePdf.output('datauristring') },
+          { filename: `${storeNum}_Payment_Receipt.pdf`, dataUrl: receiptPdf.output('datauristring') }
+        );
+        if (qrImg) {
+          attachments.push({ filename: `${storeNum}_QR_Code.png`, dataUrl: qrImg });
+        }
+      }
+
+      const res = await apiResendAccountDetailsEmail({
+        targetUid: targetUser.uid,
+        recipientEmail: targetUser.email,
+        attachments,
+      });
+      onShowToast(res.message);
+    } catch (err: any) {
+      onShowToast(err?.message || 'Failed to resend account details email.');
+    } finally {
+      setAdminResendingUserEmailUid(null);
+    }
+  };
+
+  const handleAdminSendUserDailyReport = async (targetUser: UserProfile) => {
+    setAdminSendingUserReportUid(targetUser.uid);
+    try {
+      const res = await apiSendDailySalesReport({ targetUid: targetUser.uid });
+      onShowToast(res.message);
+    } catch (err: any) {
+      onShowToast(err?.message || 'Failed to send daily sales & commission report.');
+    } finally {
+      setAdminSendingUserReportUid(null);
     }
   };
 
@@ -1305,28 +1476,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     }
   };
 
-  const handleSaveRefSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!editingRef || !editingRef.code) return;
-    try {
-      await saveReferralCode({
-        ...editingRef,
-        code: editingRef.code.trim().toUpperCase(),
-        discountPercent: Number(editingRef.discountPercent ?? 5),
-        commissionPercent: Number(editingRef.commissionPercent ?? 3),
-        usageCount: Number(editingRef.usageCount ?? 0),
-        totalEarnings: Number(editingRef.totalEarnings ?? 0),
-        active: editingRef.active ?? true,
-        expiresAt: editingRef.expiresAt || null,
-      });
-      onShowToast('Referral code saved!');
-      setRefModalOpen(false);
-      setEditingRef(null);
-    } catch (err: any) {
-      onShowToast('Referral save error: ' + err.message);
-    }
-  };
-
   const handleSaveRoleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingRole || !editingRole.roleId || !editingRole.name) return;
@@ -1338,6 +1487,74 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     } catch (err: any) {
       onShowToast('Role save error: ' + err.message);
     }
+  };
+
+  const handleBroadcastEmailSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!broadcastSubject.trim() || !broadcastMessage.trim()) {
+      onShowToast('Please enter both an email subject and your message.');
+      return;
+    }
+    const customList =
+      broadcastTarget === 'custom'
+        ? broadcastCustomEmails
+            .split(/[,;\n\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean)
+        : undefined;
+    if (broadcastTarget === 'custom' && (!customList || customList.length === 0)) {
+      onShowToast('Enter at least one recipient email address.');
+      return;
+    }
+
+    setSendingBroadcast(true);
+    setBroadcastResult(null);
+    try {
+      const res = await apiAdminBroadcastEmail({
+        audience: broadcastTarget,
+        subject: broadcastSubject.trim(),
+        message: broadcastMessage.trim(),
+        cardColor: broadcastCardColor,
+        customEmails: customList,
+      });
+      setBroadcastResult({
+        sentCount: res.sentCount,
+        totalRecipients: res.totalRecipients,
+        failedCount: res.failedCount,
+        message: res.message,
+      });
+      onShowToast(res.message);
+    } catch (err: any) {
+      onShowToast(err?.message || 'Unable to send broadcast emails.');
+    } finally {
+      setSendingBroadcast(false);
+    }
+  };
+
+  const handleHubLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (file.size > 2 * 1024 * 1024) {
+      onShowToast('Hub logo image must be under 2MB.');
+      return;
+    }
+    const ext = file.name.split('.').pop()?.toLowerCase();
+    if (!['png', 'jpg', 'jpeg', 'webp', 'gif'].includes(ext || '')) {
+      onShowToast('Only PNG, JPG, JPEG, WEBP, and GIF files are allowed.');
+      return;
+    }
+    setUploadingHubLogo(true);
+    const reader = new FileReader();
+    reader.onload = () => {
+      setContentForm((prev) => ({ ...prev, storeLogoUrl: reader.result as string }));
+      setUploadingHubLogo(false);
+      onShowToast('Main store logo loaded! Click "Save All Changes" to apply.');
+    };
+    reader.onerror = () => {
+      setUploadingHubLogo(false);
+      onShowToast('Failed to read image file.');
+    };
+    reader.readAsDataURL(file);
   };
 
   const handleSaveContent = async (e: React.FormEvent) => {
@@ -1481,7 +1698,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     .filter((o) => o.status === 'completed')
     .reduce((sum, o) => sum + (o.amount || 0), 0);
   const pendingUsersCount = allUsers.filter((u) => u.status === 'pending').length;
-  const pendingChangeRequests = accountChangeRequests.filter((r) => r.status === 'pending');
   const completedOrdersCount = orders.filter((o) => o.status === 'completed').length;
 
   const filteredUsers = allUsers.filter((u) => {
@@ -1507,7 +1723,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
         u.email?.toLowerCase().includes(q) ||
         u.phone?.toLowerCase().includes(q) ||
         u.displayName?.toLowerCase().includes(q) ||
-        u.referralCode?.toLowerCase().includes(q) ||
         u.uid?.toLowerCase().includes(q)
       );
     }
@@ -1934,7 +2149,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
       setClearSalesConfirm({
         target: storeObj.id,
         title: `Clear Sales for "${storeObj.name}"`,
-        description: `This will permanently delete all sales and transaction records for "${storeObj.name}" (Owner: ${storeObj.ownerEmail || maskPhoneNumber(storeObj.contactPhone)}) and reset its sales ledger to KSh 0.`,
+        description: `This will permanently delete all sales and transaction records for "${storeObj.name}" (Owner: ${storeObj.ownerEmail || storeObj.contactPhone}) and reset its sales ledger to KSh 0.`,
         orderCount: matchedOrders.length,
         revenueAmount,
       });
@@ -1997,22 +2212,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
               onClick={async () => {
                 if (
                   confirm(
-                    'Are you sure you want to WIPE all offers and referral codes from the system? The public store will remain completely blank until you add new products.'
+                    'Are you sure you want to WIPE all offers from the system? The public store will remain completely blank until you add new products.'
                   )
                 ) {
                   try {
                     await wipeAllSystemContents();
-                    onShowToast('All offers and referral codes wiped clean from the database.');
+                    onShowToast('All offers wiped clean from the database.');
                   } catch (err: any) {
                     onShowToast('Wipe error: ' + err.message);
                   }
                 }
               }}
               className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-600/90 hover:bg-red-600 text-white text-xs font-black transition-colors cursor-pointer border border-red-500"
-              title="Wipe all offers and referral codes from the system"
+              title="Wipe all offers from the system"
             >
               <Trash2 className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">Wipe All Offers & Codes</span>
+              <span className="hidden sm:inline">Wipe All Offers</span>
               <span className="sm:hidden">Wipe All</span>
             </button>
           </div>
@@ -2021,7 +2236,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
         {/* Tab Navigation */}
         <div className="flex bg-gray-900 px-6 overflow-x-auto border-b border-gray-800 space-x-1">
           <button
-            onClick={() => setActiveTab('users')}
+            onClick={() => {
+              setActiveTab('users');
+              setSelectedUserDetailUid(null);
+            }}
             className={`py-3 px-3.5 text-xs font-bold whitespace-nowrap flex items-center gap-2 transition-all cursor-pointer ${
               activeTab === 'users'
                 ? 'text-[#0a9f35] border-b-2 border-[#0a9f35] bg-white/5'
@@ -2030,9 +2248,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
           >
             <Users className="w-4 h-4" />
             <span>Users & Approvals</span>
-            {(pendingUsersCount + pendingChangeRequests.length) > 0 && (
+            {pendingUsersCount > 0 && (
               <span className="bg-amber-500 text-white text-[10px] font-black px-1.5 py-0.2 rounded-full">
-                {pendingUsersCount + pendingChangeRequests.length}
+                {pendingUsersCount}
               </span>
             )}
           </button>
@@ -2059,18 +2277,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
           >
             <Package className="w-4 h-4" />
             <span>All Offers ({adminOfferPool.length})</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('referrals')}
-            className={`py-3 px-3.5 text-xs font-bold whitespace-nowrap flex items-center gap-2 transition-all cursor-pointer ${
-              activeTab === 'referrals'
-                ? 'text-[#0a9f35] border-b-2 border-[#0a9f35] bg-white/5'
-                : 'text-gray-400 hover:text-white'
-            }`}
-          >
-            <Gift className="w-4 h-4 text-amber-400" />
-            <span>Referral Codes ({referralCodes.length})</span>
           </button>
 
           <button
@@ -2108,6 +2314,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
             <BarChart3 className="w-4 h-4 text-emerald-400" />
             <span>Sales Reports & Clearing</span>
           </button>
+
+          {isSuperAdminAccount && (
+            <button
+              onClick={() => setActiveTab('broadcast')}
+              className={`py-3 px-3.5 text-xs font-bold whitespace-nowrap flex items-center gap-2 transition-all cursor-pointer ${
+                activeTab === 'broadcast'
+                  ? 'text-[#0a9f35] border-b-2 border-[#0a9f35] bg-white/5'
+                  : 'text-gray-400 hover:text-white'
+              }`}
+            >
+              <Mail className="w-4 h-4 text-emerald-400" />
+              <span>Send Emails</span>
+            </button>
+          )}
 
           <button
             onClick={() => setActiveTab('reviews')}
@@ -2151,6 +2371,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
           </button>
 
           <button
+            onClick={() => setActiveTab('settings')}
+            className={`py-3 px-3.5 text-xs font-bold whitespace-nowrap flex items-center gap-2 transition-all cursor-pointer ${
+              activeTab === 'settings'
+                ? 'text-[#0a9f35] border-b-2 border-[#0a9f35] bg-white/5'
+                : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            <Settings className="w-4 h-4 text-emerald-400" />
+            <span>My Settings &amp; Logo</span>
+          </button>
+
+          <button
             onClick={() => setActiveTab('mpesa')}
             className={`py-3 px-3.5 text-xs font-bold whitespace-nowrap flex items-center gap-2 transition-all cursor-pointer ${
               activeTab === 'mpesa'
@@ -2178,13 +2410,619 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
         {/* Tab Body */}
         <div className="flex-1 overflow-y-auto p-5 sm:p-7 bg-[#f8fafc]">
           {/* TAB 1: USERS & APPROVALS */}
-          {activeTab === 'users' && (
+          {activeTab === 'users' && (() => {
+            const selectedDetailUser = selectedUserDetailUid
+              ? allUsers.find((usr) => usr.uid === selectedUserDetailUid) || null
+              : null;
+
+            if (selectedDetailUser) {
+              const isDesignatedSuperAdmin = selectedDetailUser.uid === 'fgCRw7s42WVIbOQ7p2GnJTbrVHe2';
+              const userStores = stores.filter(
+                (s) =>
+                  s.ownerUid === selectedDetailUser.uid ||
+                  (selectedDetailUser.email &&
+                    (s.ownerEmail?.toLowerCase() === selectedDetailUser.email.toLowerCase() ||
+                      s.contactEmail?.toLowerCase() === selectedDetailUser.email.toLowerCase()))
+              );
+              const staffStores = stores.filter(
+                (s) =>
+                  !userStores.some((us) => us.id === s.id) &&
+                  s.staff?.some(
+                    (st) =>
+                      st.email?.toLowerCase() === selectedDetailUser.email?.toLowerCase() ||
+                      st.id === selectedDetailUser.uid
+                  )
+              );
+              const userWallet = adminWallets.find(
+                (w) =>
+                  w.uid === selectedDetailUser.uid ||
+                  (selectedDetailUser.email && w.ownerEmail?.toLowerCase() === selectedDetailUser.email.toLowerCase()) ||
+                  userStores.some((us) => us.id === w.storeId)
+              );
+              const userOrders = orders.filter(
+                (o) =>
+                  o.userId === selectedDetailUser.uid ||
+                  (selectedDetailUser.email && o.userEmail?.toLowerCase() === selectedDetailUser.email.toLowerCase())
+              );
+              const completedUserOrders = userOrders.filter((o) => o.status === 'completed');
+              const totalUserSpend = completedUserOrders.reduce((acc, o) => acc + Number(o.amount || 0), 0);
+              const primaryRoleLabel = isDesignatedSuperAdmin
+                ? 'super_admin'
+                : userStores.length > 0
+                ? 'Store Administrator (Store Scoped)'
+                : selectedDetailUser.role || 'user';
+
+              return (
+                <div className="space-y-6 animate-in fade-in">
+                  {/* Top Back & Quick Header */}
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 sm:p-5 rounded-2xl border border-gray-200 shadow-xs">
+                    <div className="flex items-start sm:items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedUserDetailUid(null)}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-gray-300 bg-gray-50 hover:bg-gray-100 text-xs font-extrabold text-gray-800 cursor-pointer shrink-0"
+                      >
+                        <ArrowLeft className="w-4 h-4" />
+                        <span>Back to Users</span>
+                      </button>
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="text-lg sm:text-xl font-black text-gray-900">
+                            {selectedDetailUser.displayName || 'Unnamed User'}
+                          </h3>
+                          {isDesignatedSuperAdmin && (
+                            <span className="text-[10px] font-black uppercase bg-[#0a9f35] text-white px-2.5 py-0.5 rounded-full">
+                              Primary Super Admin
+                            </span>
+                          )}
+                          <span
+                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                              selectedDetailUser.status === 'approved'
+                                ? 'bg-emerald-100 text-emerald-800'
+                                : selectedDetailUser.status === 'pending'
+                                ? 'bg-amber-100 text-amber-800'
+                                : selectedDetailUser.status === 'suspended'
+                                ? 'bg-purple-100 text-purple-800'
+                                : 'bg-red-100 text-red-800'
+                            }`}
+                          >
+                            {selectedDetailUser.status}
+                          </span>
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-gray-100 text-gray-700">
+                            {primaryRoleLabel}
+                          </span>
+                        </div>
+                        <p className="text-xs text-gray-500 font-mono mt-0.5">
+                          {selectedDetailUser.email} • UID: {selectedDetailUser.uid}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFocusedWalletUid(selectedDetailUser.uid);
+                          setCreditUid(selectedDetailUser.uid);
+                          setActiveTab('wallets');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shadow-xs cursor-pointer"
+                      >
+                        <Wallet className="w-4 h-4" />
+                        <span>Go to Wallet</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFocusedStoreOwnerUid(selectedDetailUser.uid);
+                          setActiveTab('stores');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold shadow-xs cursor-pointer"
+                      >
+                        <StoreIcon className="w-4 h-4" />
+                        <span>View Stores Tab ({userStores.length})</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Account Details + Account Management Controls */}
+                  <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                    {/* Complete Personal & Account Details Card */}
+                    <div className="lg:col-span-2 bg-white rounded-2xl border border-gray-200 p-5 shadow-xs space-y-4">
+                      <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+                        <h4 className="text-sm font-black text-gray-900 flex items-center gap-2">
+                          <Users className="w-4 h-4 text-[#0a9f35]" />
+                          <span>Complete Account &amp; Profile Details</span>
+                        </h4>
+                        <span className="text-[11px] font-mono text-gray-400">
+                          ID: {(selectedDetailUser as { internalId?: string }).internalId || selectedDetailUser.uid.slice(0, 12)}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                        <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
+                          <div className="text-[10px] font-bold uppercase text-gray-400">Full Name</div>
+                          <div className="font-extrabold text-gray-900 mt-0.5">
+                            {selectedDetailUser.displayName || 'Not set'}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
+                          <div className="text-[10px] font-bold uppercase text-gray-400">Registered Email</div>
+                          <div className="font-extrabold text-gray-900 font-mono mt-0.5 break-all">
+                            {selectedDetailUser.email}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
+                          <div className="text-[10px] font-bold uppercase text-gray-400">Phone Number</div>
+                          <div className="font-extrabold text-gray-900 font-mono mt-0.5">
+                            {selectedDetailUser.phone ? maskPhoneNumber(selectedDetailUser.phone) : 'Not configured'}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
+                          <div className="text-[10px] font-bold uppercase text-gray-400">Role &amp; Account Intent</div>
+                          <div className="font-extrabold text-gray-900 mt-0.5">
+                            {primaryRoleLabel} ({selectedDetailUser.accountIntent || 'customer'})
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
+                          <div className="text-[10px] font-bold uppercase text-gray-400">Account Verification</div>
+                          <div className="font-extrabold text-[#0a9f35] mt-0.5">
+                            {selectedDetailUser.emailVerified ? 'Email Verified (OTP Confirmed)' : 'Email Unverified'}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
+                          <div className="text-[10px] font-bold uppercase text-gray-400">Orders &amp; Spend History</div>
+                          <div className="font-extrabold text-gray-900 mt-0.5">
+                            {completedUserOrders.length} completed / {userOrders.length} total (KSh {totalUserSpend.toLocaleString()})
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
+                          <div className="text-[10px] font-bold uppercase text-gray-400">Auth Provider</div>
+                          <div className="font-extrabold text-gray-900 mt-0.5 uppercase">
+                            {(selectedDetailUser as { authProvider?: string }).authProvider || 'password'}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-gray-50 border border-gray-100">
+                          <div className="text-[10px] font-bold uppercase text-gray-400">Registration / Last Login</div>
+                          <div className="font-bold text-gray-700 mt-0.5 text-[11px]">
+                            Created:{' '}
+                            {selectedDetailUser.createdAt?.seconds
+                              ? new Date(selectedDetailUser.createdAt.seconds * 1000).toLocaleDateString('en-KE')
+                              : 'Recent'}
+                            {' • '}
+                            Approved:{' '}
+                            {selectedDetailUser.approvedAt?.seconds
+                              ? new Date(selectedDetailUser.approvedAt.seconds * 1000).toLocaleDateString('en-KE')
+                              : '—'}
+                          </div>
+                        </div>
+                      </div>
+
+                      {selectedDetailUser.rejectionReason && (
+                        <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 font-semibold">
+                          Rejection Note: {selectedDetailUser.rejectionReason}
+                        </div>
+                      )}
+                      {selectedDetailUser.suspensionReason && (
+                        <div className="p-3 rounded-xl bg-purple-50 border border-purple-200 text-xs text-purple-800 font-semibold">
+                          Suspension Note: {selectedDetailUser.suspensionReason}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Account Actions & Communication Card */}
+                    <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-xs space-y-3">
+                      <h4 className="text-sm font-black text-gray-900 flex items-center gap-2 border-b border-gray-100 pb-3">
+                        <UserCog className="w-4 h-4 text-indigo-600" />
+                        <span>Manage User Account</span>
+                      </h4>
+
+                      <div className="space-y-2">
+                        <button
+                          type="button"
+                          onClick={() => handleOpenEditUserContact(selectedDetailUser)}
+                          className="w-full px-3.5 py-2.5 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-900 font-extrabold text-xs cursor-pointer flex items-center justify-center gap-2"
+                        >
+                          <Mail className="w-3.5 h-3.5" />
+                          <span>Edit Login Email / Phone</span>
+                        </button>
+
+                        {selectedDetailUser.status === 'pending' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenApproveModal(selectedDetailUser)}
+                              className="w-full px-3.5 py-2.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-extrabold text-xs cursor-pointer flex items-center justify-center gap-2"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Approve &amp; Assign Role</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenRejectModal(selectedDetailUser)}
+                              className="w-full px-3.5 py-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs cursor-pointer"
+                            >
+                              Reject Account
+                            </button>
+                          </>
+                        )}
+
+                        {selectedDetailUser.status === 'approved' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenApproveModal(selectedDetailUser)}
+                              className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-800 font-extrabold text-xs cursor-pointer flex items-center justify-center gap-2"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                              <span>Edit Role &amp; Permissions</span>
+                            </button>
+                            {!isDesignatedSuperAdmin && (
+                              <div className="grid grid-cols-2 gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenSuspendModal(selectedDetailUser)}
+                                  className="px-3 py-2 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-800 font-bold text-xs cursor-pointer flex items-center justify-center gap-1.5"
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>Suspend</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenRejectModal(selectedDetailUser)}
+                                  className="px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 font-bold text-xs cursor-pointer"
+                                >
+                                  Reject
+                                </button>
+                              </div>
+                            )}
+                          </>
+                        )}
+
+                        {selectedDetailUser.status === 'suspended' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleActivateUser(selectedDetailUser)}
+                              className="w-full px-3.5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs cursor-pointer flex items-center justify-center gap-2"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Activate / Restore Account</span>
+                            </button>
+                            {!isDesignatedSuperAdmin && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenRejectModal(selectedDetailUser)}
+                                className="w-full px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs cursor-pointer"
+                              >
+                                Reject Account
+                              </button>
+                            )}
+                          </>
+                        )}
+
+                        {selectedDetailUser.status === 'rejected' && (
+                          <button
+                            type="button"
+                            onClick={() => handleOpenApproveModal(selectedDetailUser)}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-extrabold text-xs cursor-pointer"
+                          >
+                            Approve / Restore Account
+                          </button>
+                        )}
+
+                        <div className="pt-2 border-t border-gray-100 space-y-2">
+                          <button
+                            type="button"
+                            disabled={adminResendingUserEmailUid === selectedDetailUser.uid}
+                            onClick={() => handleAdminResendUserAccountEmail(selectedDetailUser)}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 font-extrabold text-xs cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                            <span>
+                              {adminResendingUserEmailUid === selectedDetailUser.uid
+                                ? 'Sending PDFs & Details...'
+                                : 'Resend Account Details & PDFs'}
+                            </span>
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={adminSendingUserReportUid === selectedDetailUser.uid}
+                            onClick={() => handleAdminSendUserDailyReport(selectedDetailUser)}
+                            className="w-full px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 font-extrabold text-xs cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
+                          >
+                            <BarChart3 className="w-3.5 h-3.5" />
+                            <span>
+                              {adminSendingUserReportUid === selectedDetailUser.uid
+                                ? 'Sending Daily Report...'
+                                : 'Send Daily Sales & Commission Report'}
+                            </span>
+                          </button>
+                        </div>
+
+                        {!isDesignatedSuperAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteUser(selectedDetailUser.uid, selectedDetailUser.email)}
+                            className="w-full px-3.5 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-extrabold text-xs cursor-pointer flex items-center justify-center gap-1.5 mt-2"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Permanently Delete Account</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* User Wallet Card */}
+                  <div className="bg-white rounded-2xl border border-emerald-200 p-5 shadow-xs">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-gray-100">
+                      <div>
+                        <h4 className="text-sm font-black text-gray-900 flex items-center gap-2">
+                          <Wallet className="w-4 h-4 text-[#0a9f35]" />
+                          <span>Commission Wallet &amp; Payout Summary</span>
+                        </h4>
+                        <p className="text-[11px] text-gray-500">
+                          Inspect balance, credit bonus commissions, or process M-Pesa withdrawal requests for this user.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFocusedWalletUid(selectedDetailUser.uid);
+                          setCreditUid(selectedDetailUser.uid);
+                          setActiveTab('wallets');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gray-900 hover:bg-black text-white text-xs font-extrabold cursor-pointer self-start sm:self-auto"
+                      >
+                        <Wallet className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Open in Wallets &amp; Payouts</span>
+                      </button>
+                    </div>
+
+                    {userWallet ? (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4 text-xs">
+                        <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200">
+                          <div className="text-[10px] font-bold text-emerald-700 uppercase">Available Balance</div>
+                          <div className="text-lg font-black text-[#0a9f35] tabular-nums">
+                            KSh {Number(userWallet.availableBalance || 0).toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-gray-50 border border-gray-200">
+                          <div className="text-[10px] font-bold text-gray-500 uppercase">Total Credited</div>
+                          <div className="text-lg font-black text-gray-900 tabular-nums">
+                            KSh {Number(userWallet.totalCredited || 0).toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-amber-50 border border-amber-200">
+                          <div className="text-[10px] font-bold text-amber-700 uppercase">Pending Withdrawal</div>
+                          <div className="text-lg font-black text-amber-800 tabular-nums">
+                            KSh {Number(userWallet.pendingWithdrawal || 0).toLocaleString()}
+                          </div>
+                        </div>
+                        <div className="p-3 rounded-xl bg-gray-50 border border-gray-200">
+                          <div className="text-[10px] font-bold text-gray-500 uppercase">Commission Split</div>
+                          <div className="text-sm font-black text-gray-900 mt-0.5">
+                            {(userWallet.commissionSharePercent ?? 50) === 100
+                              ? '100% Full (Paid)'
+                              : '50% Half (Free)'}
+                          </div>
+                          <div className="text-[10px] text-gray-500">
+                            Withdrawn: KSh {Number(userWallet.totalWithdrawn || 0).toLocaleString()}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="mt-3 text-xs text-gray-500">
+                        No store commission wallet created yet for this user. Opening Wallets &amp; Payouts lets you inspect the full ledger.
+                      </div>
+                    )}
+                  </div>
+
+                  {/* User Storefronts & Full Store Management Actions */}
+                  <div className="bg-white rounded-2xl border border-indigo-200 p-5 shadow-xs space-y-4">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-gray-100">
+                      <div>
+                        <h4 className="text-sm font-black text-gray-900 flex items-center gap-2">
+                          <StoreIcon className="w-4 h-4 text-indigo-600" />
+                          <span>User Storefronts &amp; Full Store Actions ({userStores.length})</span>
+                        </h4>
+                        <p className="text-[11px] text-gray-500">
+                          Manage activation, verification, suspension, subscription plans, commissions, QR certificates, and document emails directly.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setFocusedStoreOwnerUid(selectedDetailUser.uid);
+                          setActiveTab('stores');
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-extrabold cursor-pointer self-start sm:self-auto"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        <span>Open Stores &amp; Ledger Tab</span>
+                      </button>
+                    </div>
+
+                    {userStores.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-gray-500 bg-gray-50 rounded-xl border border-dashed border-gray-200">
+                        {staffStores.length > 0
+                          ? `This user is assigned as staff on ${staffStores.map((st) => st.name).join(', ')}.`
+                          : 'This user has not created an independent store yet.'}
+                      </div>
+                    ) : (
+                      <div className="space-y-4">
+                        {userStores.map((s) => {
+                          const todaySales = getStoreTodaySales(s.id);
+                          const totalSales = getStoreTotalSales(s.id);
+                          const storeUrl =
+                            typeof window !== 'undefined' ? `${window.location.origin}/?store=${s.slug}` : `/?store=${s.slug}`;
+                          const isSuspended = s.subscription?.status === 'suspended' || s.active === false;
+
+                          return (
+                            <div key={s.id} className="rounded-2xl border border-gray-200 bg-gray-50/60 p-4 space-y-3">
+                              <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+                                <div>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <span className="text-base font-black text-gray-900">{s.name}</span>
+                                    <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white border border-gray-200 text-gray-600">
+                                      {s.storeNumber || s.slug}
+                                    </span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                                        isSuspended
+                                          ? 'bg-red-100 text-red-800'
+                                          : 'bg-emerald-100 text-emerald-800'
+                                      }`}
+                                    >
+                                      {isSuspended ? 'Suspended' : 'Active'}
+                                    </span>
+                                    <span
+                                      className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                                        s.verified ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-amber-50 text-amber-700 border border-amber-200'
+                                      }`}
+                                    >
+                                      {s.verified ? 'Verified' : 'Unverified'}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-gray-600 mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                                    <span>URL: <strong className="font-mono text-[#0a9f35]">?store={s.slug}</strong></span>
+                                    <span>Plan: <strong>{s.subscription?.planName || s.subscription?.plan || 'Free Store Plan'}</strong></span>
+                                    {s.subscription?.expiresAt && (
+                                      <span>Expires: <strong>{new Date(s.subscription.expiresAt).toLocaleDateString()}</strong></span>
+                                    )}
+                                    <span>Today: <strong className="text-emerald-700">KSh {todaySales.toLocaleString()}</strong></span>
+                                    <span>Total: <strong className="text-gray-900">KSh {totalSales.toLocaleString()}</strong></span>
+                                    <span>Orders: <strong>{s.ordersCount || 0}</strong></span>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* Full Suite of Store Management Actions */}
+                              <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-gray-200/80">
+                                {(!s.active || s.subscription?.status !== 'active') && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAdminActivateStore(s)}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-extrabold cursor-pointer"
+                                  >
+                                    <Sparkles className="w-3.5 h-3.5 text-yellow-300" />
+                                    <span>Activate Store</span>
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleVerifyStore(s)}
+                                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer border ${
+                                    s.verified
+                                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                                      : 'bg-white text-gray-700 border-gray-300 hover:bg-gray-100'
+                                  }`}
+                                >
+                                  <CheckCircle2 className="w-3.5 h-3.5" />
+                                  <span>{s.verified ? 'Verified' : 'Verify Store'}</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleSuspendStore(s)}
+                                  className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer border ${
+                                    isSuspended
+                                      ? 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100'
+                                      : 'bg-white text-red-700 border-red-200 hover:bg-red-50'
+                                  }`}
+                                >
+                                  <Ban className="w-3.5 h-3.5" />
+                                  <span>{isSuspended ? 'Unsuspend' : 'Suspend Store'}</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => setEditingStoreSub(s)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-bold cursor-pointer"
+                                >
+                                  <Settings className="w-3.5 h-3.5" />
+                                  <span>Plan &amp; Expiry</span>
+                                </button>
+
+                                {isSuperAdminAccount && (
+                                  <button
+                                    type="button"
+                                    onClick={() => openStoreCommissionModal(s)}
+                                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-extrabold cursor-pointer"
+                                  >
+                                    <Wallet className="w-3.5 h-3.5" />
+                                    <span>Commissions</span>
+                                  </button>
+                                )}
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenResendNotification(s)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold cursor-pointer"
+                                >
+                                  <Mail className="w-3.5 h-3.5" />
+                                  <span>Email Docs</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenStoreQrModal(s)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-xs font-bold cursor-pointer"
+                                >
+                                  <QrCode className="w-3.5 h-3.5" />
+                                  <span>QR &amp; License</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleInspectStore(s)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-extrabold cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>Inspect Live</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    navigator.clipboard.writeText(storeUrl);
+                                    onShowToast('Store link copied!');
+                                  }}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-white hover:bg-gray-100 text-gray-700 border border-gray-300 text-xs font-bold cursor-pointer"
+                                >
+                                  <Copy className="w-3.5 h-3.5" />
+                                  <span>Copy Link</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteStore(s.id, s.name)}
+                                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 text-xs font-bold cursor-pointer ml-auto"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  <span>Delete Store</span>
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            }
+
+            return (
             <div className="space-y-6">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div>
                   <h3 className="text-xl font-extrabold text-gray-900">User Administration</h3>
                   <p className="text-xs text-gray-500">
-                    All system users fetched from database via backend — add users, approve registrations, edit contacts, suspend, or remove accounts.
+                    All system users fetched from database via backend — click View Details on any user to inspect their full profile, manage their account, open their wallet, or manage their stores.
                   </p>
                 </div>
 
@@ -2259,7 +3097,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       setNewUserPhone('');
                       setNewUserRole('user');
                       setNewUserStatus('approved');
-                      setNewUserRefCode('VIDZ-' + Math.floor(1000 + Math.random() * 9000));
                       setAddUserModalOpen(true);
                     }}
                     className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-extrabold shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
@@ -2317,120 +3154,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                 </div>
               )}
 
-              {/* Account Email / Phone Change Requests Queue */}
-              {(pendingChangeRequests.length > 0 || accountChangeRequests.length > 0) && (
-                <div className="bg-white rounded-2xl border border-amber-200 shadow-xs overflow-hidden">
-                  <div className="bg-amber-50/80 border-b border-amber-200/80 px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <h4 className="text-sm font-black text-amber-950 flex items-center gap-2">
-                        <UserCog className="w-4 h-4 text-amber-700" />
-                        <span>
-                          Email & Phone Change Approval Requests ({pendingChangeRequests.length} Pending)
-                        </span>
-                      </h4>
-                      <p className="text-[11px] text-amber-800 mt-0.5">
-                        Approving a request automatically overwrites the user's login email/phone in the database and syncs linked store records so they can log in with the new email.
-                      </p>
-                    </div>
-                    {accountChangeRequests.length > pendingChangeRequests.length && (
-                      <button
-                        type="button"
-                        onClick={() => setShowAllChangeRequests((prev) => !prev)}
-                        className="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-bold text-[11px] hover:bg-amber-100 cursor-pointer"
-                      >
-                        {showAllChangeRequests
-                          ? `Show Pending Only (${pendingChangeRequests.length})`
-                          : `Show History (${accountChangeRequests.length})`}
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="divide-y divide-gray-100">
-                    {(showAllChangeRequests ? accountChangeRequests : pendingChangeRequests).length === 0 ? (
-                      <div className="px-4 py-4 text-xs text-gray-500 text-center">
-                        No pending email or phone change requests.
-                      </div>
-                    ) : (
-                      (showAllChangeRequests ? accountChangeRequests : pendingChangeRequests).map((req) => (
-                        <div
-                          key={req.id}
-                          className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs hover:bg-gray-50/70"
-                        >
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="font-extrabold text-gray-900">{req.requesterName}</span>
-                              <span
-                                className={`text-[10px] font-black uppercase px-2 py-0.5 rounded ${
-                                  req.status === 'approved'
-                                    ? 'bg-emerald-100 text-emerald-800'
-                                    : req.status === 'rejected'
-                                    ? 'bg-red-100 text-red-800'
-                                    : 'bg-amber-100 text-amber-800'
-                                }`}
-                              >
-                                {req.status}
-                              </span>
-                            </div>
-
-                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] font-mono">
-                              {req.newEmail && (
-                                <span>
-                                  <span className="text-gray-400">Email:</span>{' '}
-                                  <span className="line-through text-gray-500">{req.currentEmail}</span>{' '}
-                                  <span className="text-[#0a9f35] font-black">→ {req.newEmail}</span>
-                                </span>
-                              )}
-                              {req.newPhone && (
-                                <span>
-                                  <span className="text-gray-400">Phone:</span>{' '}
-                                  <span className="line-through text-gray-500">{req.currentPhone ? maskPhoneNumber(req.currentPhone) : 'None'}</span>{' '}
-                                  <span className="text-[#0a9f35] font-black">→ {maskPhoneNumber(req.newPhone)}</span>
-                                </span>
-                              )}
-                            </div>
-
-                            {req.reason && (
-                              <div className="text-[11px] text-gray-600">
-                                Reason: <strong>{req.reason}</strong>
-                              </div>
-                            )}
-                            {req.status === 'rejected' && req.rejectionReason && (
-                              <div className="text-[11px] text-red-700">
-                                Rejection Note: {req.rejectionReason}
-                              </div>
-                            )}
-                          </div>
-
-                          {req.status === 'pending' && (
-                            <div className="flex items-center gap-2 shrink-0">
-                              <button
-                                type="button"
-                                disabled={processingChangeReqId === req.id}
-                                onClick={() => handleApproveChangeRequest(req)}
-                                className="px-3.5 py-2 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-extrabold text-[11px] shadow-xs cursor-pointer disabled:opacity-50"
-                              >
-                                {processingChangeReqId === req.id ? 'Syncing...' : 'Approve & Sync DB'}
-                              </button>
-                              <button
-                                type="button"
-                                disabled={processingChangeReqId === req.id}
-                                onClick={() => {
-                                  setRejectingChangeReq(req);
-                                  setChangeReqRejectReason('');
-                                }}
-                                className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-[11px] cursor-pointer disabled:opacity-50"
-                              >
-                                Reject
-                              </button>
-                            </div>
-                          )}
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-
               {/* Organized Quick Status Filter Tabs */}
               <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
                 {[
@@ -2460,23 +3183,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                 ))}
               </div>
 
-              {/* Users Table */}
+              {/* Clean 4-Column Users Table: User Email, Status, Assigned Role, Actions (View Details only) */}
               <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-xs">
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-gray-50 border-b border-gray-200 text-gray-500 uppercase tracking-wider font-extrabold">
                       <tr>
-                        <th className="py-3 px-4">User / Email</th>
+                        <th className="py-3 px-4">User Email</th>
                         <th className="py-3 px-4">Status</th>
                         <th className="py-3 px-4">Assigned Role</th>
-                        <th className="py-3 px-4">Referral Code</th>
                         <th className="py-3 px-4 text-right">Actions</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
                       {filteredUsers.length === 0 ? (
                         <tr>
-                          <td colSpan={5} className="py-8 text-center text-gray-400">
+                          <td colSpan={4} className="py-8 text-center text-gray-400">
                             No users matching filter criteria.
                           </td>
                         </tr>
@@ -2508,46 +3230,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                           return (
                             <tr key={u.uid} className={`hover:bg-gray-50/70 transition-colors ${isDesignatedSuperAdmin ? 'bg-emerald-50/30' : ''}`}>
                               <td className="py-3.5 px-4">
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <span className="font-bold text-gray-900">{u.displayName || 'No Name'}</span>
-                                  {isDesignatedSuperAdmin && (
-                                    <span className="text-[9px] font-black uppercase bg-[#0a9f35] text-white px-2 py-0.5 rounded-full">
-                                      Primary Super Admin
-                                    </span>
-                                  )}
-                                  {ownedStore || u.accountIntent === 'store_owner' ? (
-                                    <span className="text-[9px] font-black uppercase bg-indigo-100 text-indigo-800 border border-indigo-200 px-2 py-0.5 rounded-md flex items-center gap-1">
-                                      <span>Store Administrator</span>
-                                      <span className="text-[8px] opacity-75">(Store Scoped)</span>
-                                    </span>
-                                  ) : userStaffEntry ? (
-                                    <span className="text-[9px] font-black uppercase bg-sky-100 text-sky-800 border border-sky-200 px-2 py-0.5 rounded-md flex items-center gap-1">
-                                      <span>{userStaffEntry.roleTitle || 'Store Staff'}</span>
-                                      <span className="text-[8px] opacity-75">(Store Scoped)</span>
-                                    </span>
-                                  ) : u.accountIntent === 'agent' ? (
-                                    <span className="text-[9px] font-black uppercase bg-amber-100 text-amber-800 px-1.5 py-0.2 rounded">
-                                      Agent
-                                    </span>
-                                  ) : null}
-                                </div>
-                                <div className="text-[11px] text-gray-500 font-mono mt-0.5">
-                                  {u.email}
-                                  {u.phone && <span className="text-gray-700 font-bold ml-1.5">• {maskPhoneNumber(u.phone)}</span>}
-                                  <span className="text-gray-400 font-mono text-[10px] ml-1">({u.uid.substring(0, 10)}...)</span>
-                                  {ownedStore && (
-                                    <div className="text-[10px] text-indigo-700 font-bold mt-0.5 flex items-center gap-1">
-                                      <span>Store: {ownedStore.name}</span>
-                                      <span className="text-gray-400 font-normal font-mono">(?store={ownedStore.slug})</span>
-                                    </div>
-                                  )}
-                                  {staffStore && (
-                                    <div className="text-[10px] text-sky-700 font-bold mt-0.5 flex items-center gap-1">
-                                      <span>Staff for: {staffStore.name}</span>
-                                      <span className="text-gray-400 font-normal font-mono">(?store={staffStore.slug})</span>
-                                    </div>
-                                  )}
-                                </div>
+                                <div className="font-bold text-gray-900 font-mono text-xs">{u.email}</div>
+                                {u.displayName && (
+                                  <div className="text-[11px] text-gray-500 mt-0.5">{u.displayName}</div>
+                                )}
                               </td>
                               <td className="py-3.5 px-4">
                                 <span
@@ -2563,16 +3249,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                                 >
                                   {u.status}
                                 </span>
-                                {u.status === 'rejected' && u.rejectionReason && (
-                                  <div className="text-[10px] text-red-600 font-medium truncate max-w-[140px] mt-0.5" title={u.rejectionReason}>
-                                    Note: {u.rejectionReason}
-                                  </div>
-                                )}
-                                {u.status === 'suspended' && u.suspensionReason && (
-                                  <div className="text-[10px] text-purple-600 font-medium truncate max-w-[140px] mt-0.5" title={u.suspensionReason}>
-                                    Note: {u.suspensionReason}
-                                  </div>
-                                )}
                               </td>
                               <td className="py-3.5 px-4">
                                 <span
@@ -2595,141 +3271,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                                     : u.role || 'user'}
                                 </span>
                               </td>
-                              <td className="py-3.5 px-4 font-mono font-bold text-[#0a9f35]">
-                                {u.referralCode || (
-                                  <span className="text-gray-400 font-normal italic">None assigned</span>
-                                )}
-                              </td>
-                            <td className="py-3.5 px-4 text-right">
-                              <div className="flex items-center justify-end gap-1.5 flex-wrap">
+                              <td className="py-3.5 px-4 text-right">
                                 <button
                                   type="button"
-                                  onClick={() => handleOpenEditUserContact(u)}
-                                  className="px-2.5 py-1.5 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 text-sky-800 font-bold text-[11px] cursor-pointer flex items-center gap-1"
-                                  title="Update user login email & phone number and sync database"
+                                  onClick={() => setSelectedUserDetailUid(u.uid)}
+                                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-gray-900 hover:bg-black text-white font-extrabold text-[11px] shadow-xs cursor-pointer transition-colors"
                                 >
-                                  <Mail className="w-3 h-3" />
-                                  <span>Edit Email / Phone</span>
+                                  <Eye className="w-3.5 h-3.5 text-emerald-400" />
+                                  <span>View Details</span>
                                 </button>
-
-                                {/* State 1: PENDING */}
-                                {u.status === 'pending' && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenApproveModal(u)}
-                                      className="px-3 py-1.5 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white font-extrabold text-[11px] shadow-xs cursor-pointer"
-                                      title="Approve user registration"
-                                    >
-                                      Approve
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenRejectModal(u)}
-                                      className="px-2.5 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] cursor-pointer"
-                                      title="Reject user registration"
-                                    >
-                                      Reject
-                                    </button>
-                                  </>
-                                )}
-
-                                {/* State 2: APPROVED */}
-                                {u.status === 'approved' && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleOpenApproveModal(u)}
-                                      className="px-2.5 py-1.5 rounded-lg border border-gray-200 hover:bg-gray-100 text-gray-700 font-bold text-[11px] cursor-pointer flex items-center gap-1"
-                                      title="Edit user access and permissions"
-                                    >
-                                      <Edit2 className="w-3 h-3" />
-                                      <span>Edit Access</span>
-                                    </button>
-                                    {!isDesignatedSuperAdmin && (
-                                      <>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleOpenSuspendModal(u)}
-                                          className="px-2 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 font-bold text-[11px] cursor-pointer flex items-center gap-1"
-                                          title="Suspend user account"
-                                        >
-                                          <Ban className="w-3 h-3" />
-                                          <span>Suspend</span>
-                                        </button>
-                                        <button
-                                          type="button"
-                                          onClick={() => handleOpenRejectModal(u)}
-                                          className="px-2 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 font-bold text-[11px] cursor-pointer"
-                                          title="Reject user"
-                                        >
-                                          Reject
-                                        </button>
-                                      </>
-                                    )}
-                                  </>
-                                )}
-
-                                {/* State 3: SUSPENDED */}
-                                {u.status === 'suspended' && (
-                                  <>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleActivateUser(u)}
-                                      className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shadow-xs cursor-pointer flex items-center gap-1"
-                                      title="Re-activate and restore user access"
-                                    >
-                                      <Check className="w-3 h-3" />
-                                      <span>Activate / Restore</span>
-                                    </button>
-                                    {!isDesignatedSuperAdmin && (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleOpenRejectModal(u)}
-                                        className="px-2 py-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] cursor-pointer"
-                                        title="Reject user"
-                                      >
-                                        Reject
-                                      </button>
-                                    )}
-                                  </>
-                                )}
-
-                                {/* State 4: REJECTED */}
-                                {u.status === 'rejected' && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleOpenApproveModal(u)}
-                                    className="px-3 py-1.5 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white font-extrabold text-[11px] shadow-xs cursor-pointer"
-                                    title="Approve / Restore user to active status"
-                                  >
-                                    Approve / Restore
-                                  </button>
-                                )}
-
-                                {/* Permanent Deletion (All non-super-admins) */}
-                                {!isDesignatedSuperAdmin && (
-                                  <button
-                                    type="button"
-                                    onClick={() => handleDeleteUser(u.uid, u.email)}
-                                    className="p-1.5 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 font-bold text-[11px] cursor-pointer"
-                                    title="Permanently delete user record"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
+                              </td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
                 </div>
               </div>
             </div>
-          )}
+            );
+          })()}
 
           {/* TAB 2: ROLES & GRANULAR PERMISSIONS (RBAC) */}
           {activeTab === 'roles' && (
@@ -2755,7 +3317,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                         manage_bundles: false,
                         manage_orders: true,
                         approve_users: false,
-                        manage_referrals: false,
                         manage_site_content: false,
                         manage_roles_permissions: false,
                         view_analytics: true,
@@ -3150,190 +3711,245 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
             </div>
           )}
 
-          {/* TAB 4: REFERRAL CODES */}
-          {activeTab === 'referrals' && (
-            <div className="space-y-6">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          {/* TAB 4: SUPER ADMIN BROADCAST MAIL COMPOSER */}
+          {activeTab === 'broadcast' && isSuperAdminAccount && (() => {
+            const selectedPalette =
+              BROADCAST_COLOR_PRESETS.find((p) => p.id === broadcastCardColor) || BROADCAST_COLOR_PRESETS[0];
+
+            const storeOwnerCount = new Set(
+              [
+                ...allUsers
+                  .filter(
+                    (u) =>
+                      u.role === 'store_owner' ||
+                      u.accountIntent === 'store_owner' ||
+                      stores.some((s) => s.ownerUid === u.uid || (u.email && s.ownerEmail?.toLowerCase() === u.email.toLowerCase()))
+                  )
+                  .map((u) => (u.email || '').toLowerCase())
+                  .filter(Boolean),
+                ...stores.map((s) => (s.ownerEmail || s.contactEmail || '').toLowerCase()).filter(Boolean),
+              ]
+            ).size;
+
+            const customerCount = allUsers.filter(
+              (u) =>
+                u.email &&
+                u.role !== 'store_owner' &&
+                u.accountIntent !== 'store_owner' &&
+                !stores.some((s) => s.ownerUid === u.uid || s.ownerEmail?.toLowerCase() === u.email?.toLowerCase())
+            ).length;
+
+            const allRecipientsCount = new Set(
+              [
+                ...allUsers.map((u) => (u.email || '').toLowerCase()).filter(Boolean),
+                ...stores.map((s) => (s.ownerEmail || s.contactEmail || '').toLowerCase()).filter(Boolean),
+              ]
+            ).size;
+
+            return (
+              <div className="space-y-6">
                 <div>
-                  <h3 className="text-xl font-extrabold text-gray-900">Admin Referral Codes</h3>
-                  <p className="text-xs text-gray-500">
-                    Promo codes generated for authorized agents, campus promoters, and marketing campaigns.
+                  <h3 className="text-xl font-extrabold text-gray-900 flex items-center gap-2">
+                    <Mail className="w-5 h-5 text-[#0a9f35]" />
+                    <span>Super Admin Mail Composer (Store Owners &amp; Customers)</span>
+                  </h3>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    Compose and dispatch styled email announcements with a custom colored background card, official Vidziko Data Hub link button (vidzikodatahub.co.ke), and security notice disclaimer.
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  {referralCodes.length > 0 && (
-                    <button
-                      onClick={async () => {
-                        if (
-                          confirm(
-                            `Delete ALL ${referralCodes.length} referral codes from the database?`
-                          )
-                        ) {
-                          try {
-                            await clearAllReferralCodes();
-                            onShowToast('All referral codes deleted.');
-                          } catch (err: any) {
-                            onShowToast('Error deleting referral codes: ' + err.message);
-                          }
-                        }
-                      }}
-                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black text-xs cursor-pointer transition-colors shadow-xs"
-                      title="Permanently remove all referral codes from the database"
-                    >
-                      <Trash2 className="w-4 h-4 text-white" />
-                      <span>Delete All Referral Codes ({referralCodes.length})</span>
-                    </button>
-                  )}
-
-                  <button
-                    onClick={() => {
-                      setEditingRef({
-                        code: 'VIDZ-' + Math.floor(1000 + Math.random() * 9000),
-                        assignedUserName: 'Promo Campaign',
-                        discountType: 'fixed',
-                        discountAmount: 15,
-                        applicableScope: 'all',
-                        eligibleBundleIds: [],
-                        bundleDiscounts: {},
-                        commissionPercent: 3,
-                        usageCount: 0,
-                        totalEarnings: 0,
-                        active: true,
-                      });
-                      setRefModalOpen(true);
-                    }}
-                    className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#0a9f35] text-white font-bold text-xs hover:bg-[#087e2a] cursor-pointer shadow-xs"
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+                  {/* Left: Mail Composer Form */}
+                  <form
+                    onSubmit={handleBroadcastEmailSubmit}
+                    className="bg-white rounded-2xl border border-gray-200 p-5 sm:p-6 shadow-xs space-y-4 text-xs"
                   >
-                    <Plus className="w-4 h-4" />
-                    <span>Issue New Referral Code</span>
-                  </button>
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-2">Select Recipients</label>
+                      <div className="grid grid-cols-2 gap-2.5">
+                        {[
+                          { id: 'all', label: 'All Store Owners & Customers', count: `${allRecipientsCount} emails` },
+                          { id: 'store_owners', label: 'Store Owners Only', count: `${storeOwnerCount} owners` },
+                          { id: 'customers', label: 'Customers Only', count: `${customerCount} customers` },
+                          { id: 'custom', label: 'Specific Email(s)', count: 'Manual list' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setBroadcastTarget(opt.id as any)}
+                            className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer ${
+                              broadcastTarget === opt.id
+                                ? 'border-[#0a9f35] bg-emerald-50 text-emerald-950'
+                                : 'border-gray-200 bg-white hover:border-gray-300 text-gray-700'
+                            }`}
+                          >
+                            <div className="font-black text-xs">{opt.label}</div>
+                            <div className="text-[10px] text-gray-500 mt-0.5">{opt.count}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {broadcastTarget === 'custom' && (
+                      <div>
+                        <label className="block font-bold text-gray-700 mb-1">
+                          Recipient Email Addresses (comma or newline separated) *
+                        </label>
+                        <textarea
+                          rows={2}
+                          value={broadcastCustomEmails}
+                          onChange={(e) => setBroadcastCustomEmails(e.target.value)}
+                          placeholder="owner1@example.com, customer2@example.com"
+                          className="w-full px-3 py-2 rounded-xl border border-gray-300 font-mono focus:outline-none focus:border-[#0a9f35]"
+                        />
+                      </div>
+                    )}
+
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Email Subject *</label>
+                      <input
+                        type="text"
+                        required
+                        maxLength={140}
+                        value={broadcastSubject}
+                        onChange={(e) => setBroadcastSubject(e.target.value)}
+                        placeholder="e.g. Important Platform Update & New Commission Rates"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-bold focus:outline-none focus:border-[#0a9f35]"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1.5 flex items-center gap-1.5">
+                        <Palette className="w-3.5 h-3.5 text-[#0a9f35]" />
+                        <span>Select Background Card Color</span>
+                      </label>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {BROADCAST_COLOR_PRESETS.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => setBroadcastCardColor(preset.id)}
+                            className={`flex items-center gap-2 p-2 rounded-xl border text-left cursor-pointer transition-all ${
+                              broadcastCardColor === preset.id
+                                ? 'border-gray-900 bg-gray-100 ring-2 ring-gray-900/15'
+                                : 'border-gray-200 bg-white hover:bg-gray-50'
+                            }`}
+                          >
+                            <span
+                              className="w-4 h-4 rounded-full shrink-0 border border-black/15"
+                              style={{ backgroundColor: preset.swatchHex }}
+                            />
+                            <span className="text-[11px] font-bold text-gray-800 truncate">{preset.label}</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-bold text-gray-700 mb-1">Message Body *</label>
+                      <textarea
+                        rows={6}
+                        required
+                        maxLength={4000}
+                        value={broadcastMessage}
+                        onChange={(e) => setBroadcastMessage(e.target.value)}
+                        placeholder="Type the announcement or message you want sent to your store owners and customers..."
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 leading-relaxed focus:outline-none focus:border-[#0a9f35]"
+                      />
+                      <span className="text-[10px] text-gray-400 mt-1 block">
+                        Sent from bingwadatasolutions@gmail.com with automatic colored card styling, vidzikodatahub.co.ke button, and Security Notice footer.
+                      </span>
+                    </div>
+
+                    {broadcastResult && (
+                      <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1">
+                        <div className="font-black flex items-center gap-1.5">
+                          <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                          <span>{broadcastResult.message}</span>
+                        </div>
+                        <div className="text-[11px] text-emerald-800">
+                          Delivered: {broadcastResult.sentCount} / {broadcastResult.totalRecipients} recipient(s)
+                        </div>
+                      </div>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={sendingBroadcast}
+                      className="w-full inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-extrabold shadow-sm cursor-pointer disabled:opacity-60"
+                    >
+                      <Send className="w-4 h-4" />
+                      <span>{sendingBroadcast ? 'Sending Broadcast Emails...' : 'Send Styled Email Now'}</span>
+                    </button>
+                  </form>
+
+                  {/* Right: Live Email Card Preview */}
+                  <div className="bg-white rounded-2xl border border-gray-200 p-5 shadow-xs space-y-3">
+                    <div className="flex items-center justify-between border-b border-gray-100 pb-2.5">
+                      <span className="text-xs font-black uppercase tracking-wider text-gray-500">
+                        Live Email Card Preview
+                      </span>
+                      <span className="text-[11px] font-bold text-gray-600">{selectedPalette.label} Card</span>
+                    </div>
+
+                    <div className="bg-[#f1f5f9] rounded-2xl p-4 sm:p-5 border border-slate-200 space-y-4">
+                      {/* Header preview */}
+                      <div className="bg-slate-900 text-white rounded-xl px-4 py-3 flex items-center justify-between">
+                        <div>
+                          <div className="text-sm font-black">VIDZIKO DATA HUB</div>
+                          <div className="text-[10px] text-slate-300 uppercase tracking-wider">Official Announcement</div>
+                        </div>
+                        <span className="text-[10px] font-mono text-emerald-300">bingwadatasolutions@gmail.com</span>
+                      </div>
+
+                      {/* Styled Card with Admin Selected Background Color */}
+                      <div
+                        className="rounded-2xl p-5 text-white shadow-md space-y-3"
+                        style={{
+                          background: selectedPalette.gradientCss,
+                          border: `2px solid ${selectedPalette.borderHex}`,
+                        }}
+                      >
+                        <div className="text-[10px] font-black uppercase tracking-widest opacity-85">
+                          Official Notice • Vidziko Data Hub
+                        </div>
+                        <div className="text-base sm:text-lg font-black leading-snug">
+                          {broadcastSubject.trim() || 'Your Email Subject Appears Here'}
+                        </div>
+                        <div className="bg-black/20 rounded-xl p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-white/95">
+                          {broadcastMessage.trim() || 'Type your message in the composer on the left. Your text is automatically placed inside this styled card.'}
+                        </div>
+                      </div>
+
+                      {/* Required Website Link Button */}
+                      <div className="text-center pt-1">
+                        <a
+                          href="https://vidzikodatahub.co.ke"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-block px-6 py-2.5 rounded-xl text-white text-xs font-extrabold shadow-sm"
+                          style={{ backgroundColor: selectedPalette.buttonBg }}
+                        >
+                          Visit Vidziko Data Hub (vidzikodatahub.co.ke)
+                        </a>
+                      </div>
+
+                      {/* Security Notice / Disclaimer */}
+                      <div className="bg-amber-50 border border-amber-200 rounded-xl p-3.5 text-[11px] text-amber-950 space-y-1.5">
+                        <div className="font-bold">Security Notice &amp; Disclaimer:</div>
+                        <p className="leading-relaxed">
+                          This official communication was sent by VIDZIKO DATA HUB via bingwadatasolutions@gmail.com. VIDZIKO DATA HUB support will never call or text you to ask for your password, M-Pesa PIN, or OTP verification code. If you have questions or concerns, contact support on 0114429864.
+                        </p>
+                        <div className="pt-1 font-semibold text-slate-800">
+                          Regards, Edward Omulanya — CEO, Vidziko Techs Solution
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
               </div>
-
-              {/* Referral Codes Table */}
-              <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-xs">
-                <table className="w-full text-left text-xs">
-                  <thead className="bg-gray-50 border-b border-gray-200 text-gray-500 uppercase tracking-wider font-extrabold">
-                    <tr>
-                      <th className="py-3 px-4">Referral Code</th>
-                      <th className="py-3 px-4">Assigned Agent / Beneficiary</th>
-                      <th className="py-3 px-4">Scope</th>
-                      <th className="py-3 px-4">Discount Price</th>
-                      <th className="py-3 px-4">Commission %</th>
-                      <th className="py-3 px-4">Expiry Date</th>
-                      <th className="py-3 px-4">Times Used</th>
-                      <th className="py-3 px-4">Total Earned</th>
-                      <th className="py-3 px-4 text-right">Actions</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-gray-100">
-                    {referralCodes.length === 0 ? (
-                      <tr>
-                        <td colSpan={9} className="py-8 text-center text-gray-400">
-                          No referral codes issued yet.
-                        </td>
-                      </tr>
-                    ) : (
-                      referralCodes.map((r) => {
-                        const isSelectedOnly = r.applicableScope === 'selected';
-                        const countSelected = r.eligibleBundleIds?.length || 0;
-                        const discountDisplay = typeof r.discountAmount === 'number'
-                          ? `KSh ${r.discountAmount} OFF`
-                          : (r.discountPercent ? `${r.discountPercent}% OFF` : 'KSh 10 OFF');
-
-                        const isExpired = r.expiresAt ? new Date(r.expiresAt).getTime() < Date.now() : false;
-
-                        return (
-                          <tr key={r.code} className="hover:bg-gray-50/70 transition-colors">
-                            <td className="py-3 px-4 font-mono font-black text-sm text-[#0a9f35]">
-                              {r.code}
-                            </td>
-                            <td className="py-3 px-4 font-semibold text-gray-800">
-                              {r.assignedUserName || 'General Public'}
-                            </td>
-                            <td className="py-3 px-4">
-                              <span
-                                className={`inline-flex items-center gap-1 text-[10px] font-extrabold uppercase px-2 py-0.5 rounded ${
-                                  isSelectedOnly
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-emerald-100 text-emerald-800'
-                                }`}
-                              >
-                                {isSelectedOnly ? `Selected (${countSelected})` : 'All Products'}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 font-black text-emerald-700">
-                              {discountDisplay}
-                            </td>
-                            <td className="py-3 px-4 font-bold text-gray-700">
-                              {r.commissionPercent ?? 3}%
-                            </td>
-                            <td className="py-3 px-4">
-                              {r.expiresAt ? (
-                                isExpired ? (
-                                  <span className="text-red-600 font-bold bg-red-50 px-2 py-0.5 rounded text-[10px]">
-                                    Expired ({new Date(r.expiresAt).toLocaleDateString()})
-                                  </span>
-                                ) : (
-                                  <span className="text-gray-700 font-medium">
-                                    {new Date(r.expiresAt).toLocaleDateString()}
-                                  </span>
-                                )
-                              ) : (
-                                <span className="text-gray-400 italic">No expiry</span>
-                              )}
-                            </td>
-                            <td className="py-3 px-4 font-bold text-gray-800">{r.usageCount}</td>
-                            <td className="py-3 px-4 font-bold text-gray-900">
-                              KSh {(r.totalEarnings || 0).toLocaleString()}
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <div className="flex items-center justify-end gap-1">
-                                <button
-                                  onClick={() => {
-                                    setEditingRef({
-                                      ...r,
-                                      applicableScope: r.applicableScope || 'all',
-                                      discountAmount: typeof r.discountAmount === 'number' ? r.discountAmount : 15,
-                                      eligibleBundleIds: r.eligibleBundleIds || [],
-                                      bundleDiscounts: r.bundleDiscounts || {},
-                                      expiresAt: r.expiresAt || null,
-                                    });
-                                    setRefModalOpen(true);
-                                  }}
-                                  className="p-1 text-gray-500 hover:text-black rounded"
-                                  title="Edit referral code"
-                                >
-                                  <Edit2 className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  onClick={async () => {
-                                    if (confirm(`Permanently delete referral code "${r.code}"?`)) {
-                                      try {
-                                        await deleteReferralCode(r.id || r.code);
-                                        onShowToast(`Referral code "${r.code}" deleted successfully.`);
-                                      } catch (err: any) {
-                                        onShowToast('Error deleting referral code: ' + err.message);
-                                      }
-                                    }
-                                  }}
-                                  className="p-1.5 rounded-lg text-red-500 hover:text-red-700 hover:bg-red-50 cursor-pointer transition-colors"
-                                  title="Permanently delete referral code"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                    )}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          )}
+            );
+          })()}
 
           {/* TAB: STORES & MULTI-VENDOR SALES LEDGER */}
           {activeTab === 'stores' && (
@@ -3481,6 +4097,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                 </div>
               </div>
 
+              {/* Focused User Store Filter Banner */}
+              {focusedStoreOwnerUid && (() => {
+                const ownerUser = allUsers.find((u) => u.uid === focusedStoreOwnerUid);
+                return (
+                  <div className="bg-indigo-50 border border-indigo-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="font-bold text-indigo-950">
+                      Showing stores owned by{' '}
+                      <span className="font-mono text-indigo-700">
+                        {ownerUser?.email || focusedStoreOwnerUid}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedUserDetailUid(focusedStoreOwnerUid);
+                          setActiveTab('users');
+                        }}
+                        className="px-3 py-1 rounded-lg bg-white border border-indigo-200 text-indigo-800 font-bold hover:bg-indigo-100 cursor-pointer"
+                      >
+                        Back to User Details
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFocusedStoreOwnerUid(null)}
+                        className="px-3 py-1 rounded-lg bg-indigo-600 text-white font-extrabold hover:bg-indigo-700 cursor-pointer"
+                      >
+                        Show All Stores
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Stores Table */}
               <div className="bg-white rounded-2xl border border-gray-200 overflow-hidden shadow-xs">
                 <div className="overflow-x-auto">
@@ -3498,14 +4148,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
-                      {stores.length === 0 ? (
-                        <tr>
-                          <td colSpan={8} className="py-8 text-center text-gray-400">
-                            No independent stores created yet. Users can register and create their stores with custom products and prices.
-                          </td>
-                        </tr>
-                      ) : (
-                        stores.map((s) => {
+                      {(() => {
+                        const focusedOwnerUser = focusedStoreOwnerUid
+                          ? allUsers.find((u) => u.uid === focusedStoreOwnerUid)
+                          : null;
+                        const visibleStores = focusedStoreOwnerUid
+                          ? stores.filter(
+                              (s) =>
+                                s.ownerUid === focusedStoreOwnerUid ||
+                                (focusedOwnerUser?.email &&
+                                  (s.ownerEmail?.toLowerCase() === focusedOwnerUser.email.toLowerCase() ||
+                                    s.contactEmail?.toLowerCase() === focusedOwnerUser.email.toLowerCase()))
+                            )
+                          : stores;
+                        if (visibleStores.length === 0) {
+                          return (
+                            <tr>
+                              <td colSpan={8} className="py-8 text-center text-gray-400">
+                                {focusedStoreOwnerUid
+                                  ? 'No stores found for this user.'
+                                  : 'No independent stores created yet. Users can register and create their stores with custom products and prices.'}
+                              </td>
+                            </tr>
+                          );
+                        }
+                        return visibleStores.map((s) => {
                           const todaySales = getStoreTodaySales(s.id);
                           const totalSales = getStoreTotalSales(s.id);
                           const storeUrl = typeof window !== 'undefined' ? `${window.location.origin}/?store=${s.slug}` : `/?store=${s.slug}`;
@@ -3533,7 +4200,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                                 </div>
                               </td>
                               <td className="py-3.5 px-4">
-                                <div className="font-bold text-gray-800">{maskPhoneNumber(s.contactPhone)}</div>
+                                <div className="font-bold text-gray-800">{s.contactPhone}</div>
                                 <div className="text-[11px] text-gray-500">{s.contactEmail || s.ownerEmail}</div>
                               </td>
                               <td className="py-3.5 px-4">
@@ -3743,8 +4410,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                               </td>
                             </tr>
                           );
-                        })
-                      )}
+                        });
+                      })()}
                     </tbody>
                   </table>
                 </div>
@@ -5123,11 +5790,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   </div>
                 </div>
 
-                {/* CARD 3: CONTACTS & PAYBILL */}
+                {/* CARD 3: HUB LOGO, CONTACTS & PAYBILL */}
                 <div className="bg-white p-6 rounded-2xl border border-gray-200 shadow-xs space-y-4">
                   <h4 className="text-sm font-extrabold text-gray-900 pb-2 border-b border-gray-100">
-                    Contacts & Payment Coordinates
+                    Hub Store Logo, Contacts &amp; Payment Coordinates
                   </h4>
+
+                  <div className="p-3.5 rounded-xl border border-gray-200 bg-gray-50/70 space-y-2.5 text-xs">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-gray-800">Main Hub Store Logo (Optional)</span>
+                      <span className="text-[10px] text-gray-500">PNG, JPG, WEBP, GIF • Max 2MB</span>
+                    </div>
+                    <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                      {sanitizeSafeCatalogOrImageUrl(contentForm.storeLogoUrl) ? (
+                        <img
+                          src={sanitizeSafeCatalogOrImageUrl(contentForm.storeLogoUrl)}
+                          alt={contentForm.title || 'Main Store Logo'}
+                          className="w-14 h-14 rounded-2xl object-cover border border-gray-200 bg-white shrink-0 shadow-xs"
+                        />
+                      ) : (
+                        <div className="w-14 h-14 rounded-2xl bg-emerald-50 border border-emerald-200 text-[#0a9f35] flex items-center justify-center shrink-0">
+                          <StoreIcon className="w-6 h-6" />
+                        </div>
+                      )}
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-gray-300 text-gray-800 font-bold text-xs cursor-pointer">
+                          <Upload className="w-3.5 h-3.5 text-[#0a9f35]" />
+                          <span>{uploadingHubLogo ? 'Loading...' : contentForm.storeLogoUrl ? 'Change Hub Logo' : 'Upload Hub Logo'}</span>
+                          <input
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp,image/gif"
+                            onChange={handleHubLogoUpload}
+                            className="hidden"
+                          />
+                        </label>
+                        {contentForm.storeLogoUrl && (
+                          <button
+                            type="button"
+                            onClick={() => setContentForm((prev) => ({ ...prev, storeLogoUrl: null }))}
+                            className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            <span>Remove Logo</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                     <div>
@@ -5215,6 +5924,22 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   </button>
                 </div>
               </form>
+            </div>
+          )}
+
+          {/* TAB: ADMIN ACCOUNT & HUB SETTINGS */}
+          {activeTab === 'settings' && (
+            <div className="max-w-3xl space-y-5">
+              <div>
+                <h3 className="text-xl font-extrabold text-gray-900 flex items-center gap-2">
+                  <Settings className="w-5 h-5 text-[#0a9f35]" />
+                  <span>Admin Account, Logo &amp; OTP Contact Settings</span>
+                </h3>
+                <p className="text-xs text-gray-500 mt-0.5">
+                  Manage your main store logo, public support phone &amp; email, change your login email via OTP sent to the new address, or change your phone number via email OTP confirmation.
+                </p>
+              </div>
+              <UnifiedAccountSettingsPanel onShowToast={onShowToast} />
             </div>
           )}
 
@@ -6245,6 +6970,39 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                 </div>
               </div>
 
+              {focusedWalletUid && (() => {
+                const walletUser = allUsers.find((u) => u.uid === focusedWalletUid);
+                return (
+                  <div className="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="font-bold text-emerald-950">
+                      Focused on wallet for{' '}
+                      <span className="font-mono text-emerald-700">
+                        {walletUser?.email || focusedWalletUid}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedUserDetailUid(focusedWalletUid);
+                          setActiveTab('users');
+                        }}
+                        className="px-3 py-1 rounded-lg bg-white border border-emerald-200 text-emerald-800 font-bold hover:bg-emerald-100 cursor-pointer"
+                      >
+                        Back to User Details
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFocusedWalletUid(null)}
+                        className="px-3 py-1 rounded-lg bg-emerald-600 text-white font-extrabold hover:bg-emerald-700 cursor-pointer"
+                      >
+                        Show All Wallets
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Store Owner Wallets Table */}
               <div className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
                 <div className="px-5 py-3.5 border-b border-gray-100 flex items-center justify-between">
@@ -6264,18 +7022,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-gray-100">
-                      {adminWallets.length === 0 ? (
-                        <tr>
-                          <td colSpan={6} className="py-8 text-center text-gray-400">
-                            No store wallets found yet.
-                          </td>
-                        </tr>
-                      ) : (
-                        adminWallets.map((w) => {
+                      {(() => {
+                        const visibleWallets = focusedWalletUid
+                          ? adminWallets.filter((w) => w.uid === focusedWalletUid)
+                          : adminWallets;
+                        if (visibleWallets.length === 0) {
+                          return (
+                            <tr>
+                              <td colSpan={6} className="py-8 text-center text-gray-400">
+                                {focusedWalletUid ? 'No store commission wallet found for this user yet.' : 'No store wallets found yet.'}
+                              </td>
+                            </tr>
+                          );
+                        }
+                        return visibleWallets.map((w) => {
                           const linkedStore = stores.find((s) => s.id === w.storeId || s.ownerUid === w.uid);
                           const isFull = (w.commissionSharePercent ?? 50) === 100;
                           return (
-                            <tr key={w.uid} className="hover:bg-gray-50/70">
+                            <tr key={w.uid} className={`hover:bg-gray-50/70 ${focusedWalletUid === w.uid ? 'bg-emerald-50/40' : ''}`}>
                               <td className="py-3 px-4">
                                 <div className="font-extrabold text-gray-900">{w.storeName || 'Unlinked Store'}</div>
                                 <div className="text-[11px] text-gray-500">{w.ownerEmail || w.uid}</div>
@@ -6323,8 +7087,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                               </td>
                             </tr>
                           );
-                        })
-                      )}
+                        });
+                      })()}
                     </tbody>
                   </table>
                 </div>
@@ -6467,14 +7231,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
           )}
         </div>
 
-        {/* MODAL: USER APPROVAL & REFERRAL CODE ISSUANCE */}
+        {/* MODAL: USER APPROVAL & ROLE ASSIGNMENT */}
         {approvingUser && (
           <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
             <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-gray-100 space-y-5">
               <div className="flex items-start justify-between">
                 <div>
                   <h4 className="text-xl font-black text-gray-900">
-                    Approve Member & Issue Referral Code
+                    Approve Member &amp; Assign Role
                   </h4>
                   <p className="text-xs text-gray-500 mt-0.5">
                     User: <strong className="text-gray-900">{approvingUser.email}</strong>
@@ -6544,10 +7308,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   <label className="block text-xs font-bold text-gray-700 mb-1">Assign User Role</label>
                   <select
                     value={approvalRole}
-                    onChange={(e) => {
-                      setApprovalRole(e.target.value);
-                      handleGenerateCode({ ...approvingUser, role: e.target.value });
-                    }}
+                    onChange={(e) => setApprovalRole(e.target.value)}
                     className="w-full px-3 py-2.5 rounded-xl border border-gray-300 text-xs font-bold"
                   >
                     {roles.map((r) => (
@@ -6556,32 +7317,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       </option>
                     ))}
                   </select>
-                </div>
-
-                {/* Referral Code Generation */}
-                <div>
-                  <div className="flex items-center justify-between mb-1">
-                    <label className="text-xs font-bold text-gray-700">
-                      Generated Referral Code for User
-                    </label>
-                    <button
-                      type="button"
-                      onClick={() => handleGenerateCode(approvingUser)}
-                      className="text-[11px] font-extrabold text-[#0a9f35] hover:underline flex items-center gap-1 cursor-pointer"
-                    >
-                      <Sparkles className="w-3 h-3" />
-                      Regenerate
-                    </button>
-                  </div>
-                  <input
-                    type="text"
-                    value={generatedRefCode}
-                    onChange={(e) => setGeneratedRefCode(e.target.value.toUpperCase())}
-                    className="w-full px-4 py-2.5 rounded-xl border border-gray-300 font-mono font-black text-base text-[#0a9f35] uppercase"
-                  />
-                  <span className="text-[10px] text-gray-400 mt-1 block">
-                    This referral code will be tied to this member's profile for sales attribution.
-                  </span>
                 </div>
 
                 {/* Granular Permission Overrides */}
@@ -6595,7 +7330,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                         'manage_bundles',
                         'manage_orders',
                         'approve_users',
-                        'manage_referrals',
                         'manage_site_content',
                         'view_analytics',
                       ] as (keyof PermissionMap)[]
@@ -6723,64 +7457,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   </button>
                 </div>
               </form>
-            </div>
-          </div>
-        )}
-
-        {/* MODAL: REJECT ACCOUNT EMAIL/PHONE CHANGE REQUEST */}
-        {rejectingChangeReq && (
-          <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-gray-100 space-y-4">
-              <div className="flex items-start justify-between">
-                <div>
-                  <h4 className="text-lg font-black text-gray-900">
-                    Reject Email / Phone Change Request
-                  </h4>
-                  <p className="text-xs text-gray-500 mt-0.5">
-                    User: <strong className="text-gray-900">{rejectingChangeReq.currentEmail}</strong>
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setRejectingChangeReq(null)}
-                  className="p-1.5 text-gray-400 hover:text-black rounded-lg cursor-pointer"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <div className="space-y-3 text-xs">
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">
-                    Rejection Reason (Optional)
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={changeReqRejectReason}
-                    onChange={(e) => setChangeReqRejectReason(e.target.value)}
-                    placeholder="e.g. Unable to verify ownership of requested email or phone."
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 focus:outline-none focus:border-red-500"
-                  />
-                </div>
-              </div>
-
-              <div className="flex gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => setRejectingChangeReq(null)}
-                  className="flex-1 py-2.5 rounded-xl border border-gray-200 text-xs font-bold text-gray-600 hover:bg-gray-100 cursor-pointer"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="button"
-                  disabled={processingChangeReqId === rejectingChangeReq.id}
-                  onClick={handleConfirmRejectChangeRequest}
-                  className="flex-1 py-2.5 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
-                >
-                  {processingChangeReqId === rejectingChangeReq.id ? 'Rejecting...' : 'Confirm Reject'}
-                </button>
-              </div>
             </div>
           </div>
         )}
@@ -6941,7 +7617,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       phone: newUserPhone.trim(),
                       role: newUserRole,
                       status: newUserStatus,
-                      referralCode: newUserRefCode.trim().toUpperCase() || undefined,
                     });
                     onShowToast(`User ${newUserEmail.trim()} added to the system!`);
                     setAddUserModalOpen(false);
@@ -7016,16 +7691,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       <option value="pending">Pending Approval</option>
                     </select>
                   </div>
-                </div>
-
-                <div>
-                  <label className="block font-bold text-gray-700 mb-1">Referral Code (Optional)</label>
-                  <input
-                    type="text"
-                    value={newUserRefCode}
-                    onChange={(e) => setNewUserRefCode(e.target.value.toUpperCase())}
-                    className="w-full px-3 py-2 rounded-xl border border-gray-300 font-mono font-bold text-[#0a9f35] uppercase"
-                  />
                 </div>
 
                 <div className="flex gap-2 pt-2">
@@ -7521,388 +8186,6 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
           </div>
         )}
 
-        {/* MODAL: REFERRAL CODE EDIT / CREATE */}
-        {refModalOpen && editingRef && (
-          <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-2xl w-full p-6 sm:p-7 shadow-2xl border border-gray-100 space-y-4 max-h-[92vh] flex flex-col">
-              <div className="flex items-center justify-between pb-3 border-b border-gray-100 flex-shrink-0">
-                <div>
-                  <h4 className="text-xl font-black text-gray-900 tracking-tight">Referral Code & Discount Rules</h4>
-                  <p className="text-xs text-gray-500 mt-0.5">
-                    Configure official system-generated code, fixed cash discounts (KSh), and applicable offers.
-                  </p>
-                </div>
-                <button
-                  onClick={() => setRefModalOpen(false)}
-                  className="p-1.5 text-gray-400 hover:text-black hover:bg-gray-100 rounded-full cursor-pointer transition-colors"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <form onSubmit={handleSaveRefSubmit} className="space-y-4 text-xs overflow-y-auto pr-1 flex-1">
-                {/* Code & Auto-generator */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <div className="flex items-center justify-between mb-1">
-                      <label className="font-bold text-gray-700">Official Referral Code</label>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const randomCode = 'VIDZ-' + Math.floor(1000 + Math.random() * 9000);
-                          setEditingRef({ ...editingRef, code: randomCode });
-                        }}
-                        className="text-[11px] font-extrabold text-[#0a9f35] hover:underline cursor-pointer"
-                      >
-                        ⚡ Generate Random
-                      </button>
-                    </div>
-                    <input
-                      type="text"
-                      required
-                      value={editingRef.code || ''}
-                      onChange={(e) => setEditingRef({ ...editingRef, code: e.target.value.toUpperCase() })}
-                      placeholder="e.g. VIDZ-2026"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-mono font-black text-sm tracking-wider uppercase focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-[#0a9f35]/15"
-                    />
-                    <span className="text-[10px] text-gray-400 mt-1 block">
-                      Must be generated in system. Customers cannot use arbitrary codes.
-                    </span>
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-gray-700 mb-1">Assigned Agent / Beneficiary</label>
-                    <input
-                      type="text"
-                      value={editingRef.assignedUserName || ''}
-                      onChange={(e) => setEditingRef({ ...editingRef, assignedUserName: e.target.value })}
-                      placeholder="e.g. Campus Ambassador, Promo Campaign"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-bold text-xs focus:outline-none focus:border-[#0a9f35]"
-                    />
-                    <span className="text-[10px] text-gray-400 mt-1 block">
-                      Agent or marketing initiative receiving commission.
-                    </span>
-                  </div>
-                </div>
-
-                {/* Scope Selection: All Products vs Selected Offers */}
-                <div className="bg-gray-50 p-4 rounded-2xl border border-gray-200">
-                  <label className="block font-extrabold text-gray-800 uppercase tracking-wider text-[11px] mb-2">
-                    Product Discount Scope
-                  </label>
-                  <div className="grid grid-cols-2 gap-3">
-                    <button
-                      type="button"
-                      onClick={() => setEditingRef({ ...editingRef, applicableScope: 'all' })}
-                      className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer ${
-                        editingRef.applicableScope !== 'selected'
-                          ? 'border-[#0a9f35] bg-[#eaf8ee] text-[#151a20]'
-                          : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300'
-                      }`}
-                    >
-                      <div className="font-black text-xs flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-[#0a9f35]" />
-                        <span>All Products</span>
-                      </div>
-                      <div className="text-[10px] text-gray-500 mt-1">
-                        Discount is applied to every offer across Safaricom, Airtel & Telkom.
-                      </div>
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const existingSelected = editingRef.eligibleBundleIds && editingRef.eligibleBundleIds.length > 0
-                          ? editingRef.eligibleBundleIds
-                          : adminOfferPool.slice(0, 3).map((b) => b.id);
-                        setEditingRef({
-                          ...editingRef,
-                          applicableScope: 'selected',
-                          eligibleBundleIds: existingSelected,
-                        });
-                      }}
-                      className={`p-3 rounded-xl border-2 text-left transition-all cursor-pointer ${
-                        editingRef.applicableScope === 'selected'
-                          ? 'border-[#0a9f35] bg-[#eaf8ee] text-[#151a20]'
-                          : 'border-gray-200 bg-white text-gray-600 hover:border-gray-300'
-                      }`}
-                    >
-                      <div className="font-black text-xs flex items-center gap-1.5">
-                        <span className="w-2 h-2 rounded-full bg-amber-500" />
-                        <span>Selected Offers Only</span>
-                      </div>
-                      <div className="text-[10px] text-gray-500 mt-1">
-                        Only specific selected bundles will receive a discount price.
-                      </div>
-                    </button>
-                  </div>
-                </div>
-
-                {/* Fixed Cash Discount Amount & Commission */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="bg-emerald-50/70 p-3.5 rounded-2xl border border-emerald-200">
-                    <label className="block font-black text-emerald-950 text-xs mb-1">
-                      Default Discount Price (KSh)
-                    </label>
-                    <div className="relative">
-                      <span className="absolute left-3 top-2.5 font-bold text-gray-500 text-xs">KSh</span>
-                      <input
-                        type="number"
-                        required
-                        min={1}
-                        max={5000}
-                        value={editingRef.discountAmount ?? 15}
-                        onChange={(e) =>
-                          setEditingRef({ ...editingRef, discountAmount: Number(e.target.value) })
-                        }
-                        placeholder="15"
-                        className="w-full pl-11 pr-3 py-2 bg-white rounded-xl border border-emerald-300 font-black text-base text-emerald-900 focus:outline-none focus:border-emerald-600"
-                      />
-                    </div>
-                    <span className="text-[10px] text-emerald-800 font-medium mt-1 block">
-                      Fixed price in KSh deducted from the customer's purchase (NOT percentage).
-                    </span>
-                  </div>
-
-                  <div className="bg-gray-50 p-3.5 rounded-2xl border border-gray-200">
-                    <label className="block font-black text-gray-800 text-xs mb-1">
-                      Agent Commission (%)
-                    </label>
-                    <div className="relative">
-                      <input
-                        type="number"
-                        min={0}
-                        max={50}
-                        value={editingRef.commissionPercent ?? 3}
-                        onChange={(e) =>
-                          setEditingRef({ ...editingRef, commissionPercent: Number(e.target.value) })
-                        }
-                        className="w-full px-3.5 py-2 bg-white rounded-xl border border-gray-300 font-bold text-base focus:outline-none focus:border-gray-500"
-                      />
-                      <span className="absolute right-3 top-2.5 font-bold text-gray-400">%</span>
-                    </div>
-                    <span className="text-[10px] text-gray-500 mt-1 block">
-                      Earned by the agent when their referral code is used.
-                    </span>
-                  </div>
-                </div>
-
-                {/* Per-Product Discount Customization & Selection Table */}
-                <div className="border border-gray-200 rounded-2xl overflow-hidden">
-                  <div className="bg-gray-100/80 px-4 py-2.5 flex items-center justify-between border-b border-gray-200">
-                    <div>
-                      <span className="font-extrabold text-gray-900 text-xs">
-                        {editingRef.applicableScope === 'selected'
-                          ? 'Select Eligible Offers & Custom Price Discounts'
-                          : 'Set Custom Price Discount Per Offer (Optional)'}
-                      </span>
-                      <p className="text-[10px] text-gray-500">
-                        {editingRef.applicableScope === 'selected'
-                          ? 'Check the boxes to choose which offers get discounted. You can also override the discount price per offer.'
-                          : 'All offers receive KSh ' + (editingRef.discountAmount ?? 15) + ' off, or set custom discount price below.'}
-                      </p>
-                    </div>
-
-                    {editingRef.applicableScope === 'selected' && (
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingRef({
-                              ...editingRef,
-                              eligibleBundleIds: adminOfferPool.map((b) => b.id),
-                            });
-                          }}
-                          className="text-[10px] font-bold text-[#0a9f35] bg-white px-2 py-1 rounded border border-gray-200 hover:bg-emerald-50 cursor-pointer"
-                        >
-                          Select All
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setEditingRef({
-                              ...editingRef,
-                              eligibleBundleIds: [],
-                            });
-                          }}
-                          className="text-[10px] font-bold text-gray-600 bg-white px-2 py-1 rounded border border-gray-200 hover:bg-gray-50 cursor-pointer"
-                        >
-                          Clear
-                        </button>
-                      </div>
-                    )}
-                  </div>
-
-                  <div className="max-h-56 overflow-y-auto divide-y divide-gray-100 bg-white">
-                    {adminOfferPool.length === 0 ? (
-                      <div className="p-4 text-center text-gray-400">No bundles in database.</div>
-                    ) : (
-                      adminOfferPool.map((b) => {
-                        const isEligible = editingRef.applicableScope === 'all'
-                          ? true
-                          : (editingRef.eligibleBundleIds || []).includes(b.id);
-                        
-                        const customDiscountVal = editingRef.bundleDiscounts?.[b.id];
-                        const currentDiscount = typeof customDiscountVal === 'number' && customDiscountVal > 0
-                          ? customDiscountVal
-                          : (isEligible ? (editingRef.discountAmount ?? 15) : 0);
-                        
-                        const previewPrice = Math.max(0, b.price - currentDiscount);
-
-                        const toggleEligible = () => {
-                          const currentList = editingRef.eligibleBundleIds || [];
-                          const updatedList = currentList.includes(b.id)
-                            ? currentList.filter((id) => id !== b.id)
-                            : [...currentList, b.id];
-                          setEditingRef({
-                            ...editingRef,
-                            eligibleBundleIds: updatedList,
-                          });
-                        };
-
-                        const handleCustomDiscountChange = (valStr: string) => {
-                          const val = Number(valStr);
-                          const updatedMap = { ...(editingRef.bundleDiscounts || {}) };
-                          if (valStr === '' || isNaN(val) || val <= 0) {
-                            delete updatedMap[b.id];
-                          } else {
-                            updatedMap[b.id] = val;
-                          }
-                          setEditingRef({
-                            ...editingRef,
-                            bundleDiscounts: updatedMap,
-                          });
-                        };
-
-                        return (
-                          <div
-                            key={b.id}
-                            className={`p-2.5 flex items-center justify-between gap-3 text-xs transition-colors ${
-                              isEligible ? 'bg-white' : 'bg-gray-50/80 opacity-60'
-                            }`}
-                          >
-                            <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                              {editingRef.applicableScope === 'selected' ? (
-                                <input
-                                  type="checkbox"
-                                  checked={isEligible}
-                                  onChange={toggleEligible}
-                                  className="w-4 h-4 rounded text-[#0a9f35] cursor-pointer"
-                                />
-                              ) : (
-                                <span className="w-2 h-2 rounded-full bg-[#0a9f35] flex-shrink-0" />
-                              )}
-
-                              <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
-                                  <span
-                                    className={`text-[9px] font-black uppercase px-1.5 py-0.2 rounded ${
-                                      b.network === 'saf'
-                                        ? 'bg-emerald-100 text-emerald-800'
-                                        : b.network === 'air'
-                                        ? 'bg-red-100 text-red-800'
-                                        : 'bg-sky-100 text-sky-800'
-                                    }`}
-                                  >
-                                    {b.networkName}
-                                  </span>
-                                  <span className="font-bold text-gray-900 truncate">{b.name}</span>
-                                </div>
-                                <div className="text-[10px] text-gray-400">
-                                  Regular: <span className="font-bold text-gray-600">KSh {b.price}</span> • {b.validity}
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Discount price input & preview */}
-                            <div className="flex items-center gap-2 flex-shrink-0">
-                              <div className="text-right">
-                                <label className="block text-[9px] font-bold text-gray-400">
-                                  Custom Discount (KSh)
-                                </label>
-                                <input
-                                  type="number"
-                                  min={0}
-                                  max={b.price}
-                                  disabled={!isEligible}
-                                  placeholder={String(editingRef.discountAmount ?? 15)}
-                                  value={customDiscountVal !== undefined ? customDiscountVal : ''}
-                                  onChange={(e) => handleCustomDiscountChange(e.target.value)}
-                                  className="w-20 px-2 py-1 text-right rounded-lg border border-gray-300 font-bold text-xs disabled:bg-gray-100"
-                                />
-                              </div>
-
-                              <div className="w-18 text-right">
-                                <span className="block text-[9px] text-gray-400 font-bold">Customer Pays</span>
-                                <span
-                                  className={`font-black text-xs ${
-                                    isEligible ? 'text-[#0a9f35]' : 'text-gray-400'
-                                  }`}
-                                >
-                                  KSh {previewPrice}
-                                </span>
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      })
-                    )}
-                  </div>
-                </div>
-
-                {/* Expiry Date */}
-                <div className="bg-gray-50 p-3.5 rounded-2xl border border-gray-200">
-                  <label className="block font-black text-gray-800 text-xs mb-1">
-                    Referral Code Expiry Date (Optional)
-                  </label>
-                  <input
-                    type="date"
-                    value={editingRef.expiresAt ? editingRef.expiresAt.substring(0, 10) : ''}
-                    onChange={(e) =>
-                      setEditingRef({
-                        ...editingRef,
-                        expiresAt: e.target.value ? new Date(e.target.value + 'T23:59:59').toISOString() : null,
-                      })
-                    }
-                    className="w-full px-3.5 py-2 bg-white rounded-xl border border-gray-300 font-bold text-xs focus:outline-none focus:border-[#0a9f35]"
-                  />
-                  <span className="text-[10px] text-gray-500 mt-1 block">
-                    After this date, the referral code is rejected with an expiry notice at checkout.
-                  </span>
-                </div>
-
-                {/* Active Switch */}
-                <label className="flex items-center gap-2 cursor-pointer font-bold text-gray-700 pt-1">
-                  <input
-                    type="checkbox"
-                    checked={editingRef.active ?? true}
-                    onChange={(e) => setEditingRef({ ...editingRef, active: e.target.checked })}
-                    className="w-4 h-4 rounded text-[#0a9f35]"
-                  />
-                  <span>Active & Ready for Checkout</span>
-                </label>
-
-                {/* Modal Buttons */}
-                <div className="flex gap-2 pt-3 border-t border-gray-100 flex-shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => setRefModalOpen(false)}
-                    className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold text-gray-600 hover:bg-gray-50 cursor-pointer"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="flex-1 py-2.5 rounded-xl bg-[#0a9f35] text-white font-black hover:bg-[#087e2a] cursor-pointer shadow-md shadow-[#0a9f35]/20"
-                  >
-                    Save Referral Code
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-
         {/* MODAL: ROLE & GRANULAR PERMISSIONS */}
         {roleModalOpen && editingRole && (
           <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
@@ -7963,8 +8246,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                     [
                       ['manage_bundles', 'Manage Bundles (Create, Edit pricing, delete)'],
                       ['manage_orders', 'Manage Orders (Update status, verify STK/M-Pesa)'],
-                      ['approve_users', 'Approve Users (Review signups, issue referral codes)'],
-                      ['manage_referrals', 'Manage Referral Codes (Create, commission rates)'],
+                      ['approve_users', 'Approve Users (Review signups and assign roles)'],
                       ['manage_site_content', 'Manage Site Content (Hero, texts, support)'],
                       ['manage_roles_permissions', 'Manage Roles & RBAC (Define custom permissions)'],
                       ['view_analytics', 'View Analytics (Sales volume, order counts)'],
@@ -8085,7 +8367,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   </div>
                   <div>
                     <span className="text-gray-400 block">Contact Phone</span>
-                    <strong className="text-white">{resendingStoreNotification.contactPhone ? maskPhoneNumber(resendingStoreNotification.contactPhone) : 'N/A'}</strong>
+                    <strong className="text-white">{resendingStoreNotification.contactPhone || 'N/A'}</strong>
                   </div>
                   <div>
                     <span className="text-gray-400 block">Registered Email</span>
@@ -8609,7 +8891,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                 </div>
                 <div className="flex justify-between">
                   <span className="text-gray-500 font-medium">Contact:</span>
-                  <span className="font-bold text-gray-800">{maskPhoneNumber(editingStoreSub.contactPhone)}</span>
+                  <span className="font-bold text-gray-800">{editingStoreSub.contactPhone}</span>
                 </div>
               </div>
 

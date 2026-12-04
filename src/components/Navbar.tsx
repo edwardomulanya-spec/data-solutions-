@@ -23,7 +23,6 @@ import {
   Info,
   Trash2,
 } from 'lucide-react';
-import { maskPhoneNumber } from '../lib/maskUtils';
 import { sanitizeSafeCatalogOrImageUrl } from '../lib/securityUtils';
 import type { NotificationCardTheme } from '../types';
 
@@ -237,11 +236,6 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <span className="max-w-[120px] sm:max-w-[150px] truncate">
                     {userProfile?.displayName || (userProfile?.email || user.email)?.split('@')[0]}
                   </span>
-                  {userProfile?.referralCode && (
-                    <span className="hidden md:inline-block bg-[#0a9f35] text-white text-[10px] px-1.5 py-0.5 rounded font-mono font-bold">
-                      {userProfile.referralCode}
-                    </span>
-                  )}
                 </button>
 
                 <button
@@ -353,14 +347,20 @@ export const Navbar: React.FC<NavbarProps> = ({
             )}
 
             <div className="pt-3 border-t border-gray-100 space-y-1.5 text-xs text-gray-600">
-              <div className="flex items-center gap-2">
+              <a
+                href={`tel:${currentStore?.contactPhone || siteSettings.supportPhone || '0114429864'}`}
+                className="flex items-center gap-2 hover:text-[#0a9f35]"
+              >
                 <PhoneCall className="w-3.5 h-3.5 text-[#0a9f35]" />
-                <span>Support Phone: <strong>{maskPhoneNumber(siteSettings.supportPhone || '0114429864')}</strong></span>
-              </div>
-              <div className="flex items-center gap-2">
+                <span>Support Phone: <strong>{currentStore?.contactPhone || siteSettings.supportPhone || '0114429864'}</strong></span>
+              </a>
+              <a
+                href={`mailto:${currentStore?.contactEmail || siteSettings.supportEmail || 'bingwadatasolutions@gmail.com'}`}
+                className="flex items-center gap-2 hover:text-[#0a9f35]"
+              >
                 <Mail className="w-3.5 h-3.5 text-[#0a9f35]" />
-                <span>Email: <strong>{siteSettings.supportEmail || 'bingwadatasolutions@gmail.com'}</strong></span>
-              </div>
+                <span>Email: <strong>{currentStore?.contactEmail || siteSettings.supportEmail || 'bingwadatasolutions@gmail.com'}</strong></span>
+              </a>
             </div>
           </div>
         )}

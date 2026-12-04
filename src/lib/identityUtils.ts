@@ -163,33 +163,15 @@ export const removeAccountLookup = async (
 };
 
 /**
- * Marks a previously active email or phone lookup as inactive/replaced so the old credential
- * is explicitly rejected on future sign-in, Google sign-in, sign-up, or password reset attempts.
+ * Removes a previously active email or phone lookup so the released identifier
+ * cannot log into the previous account and can be reused on a new store/account.
  */
 export const revokeAccountLookup = async (
   type: 'email' | 'phone',
   value?: string | null,
-  uid?: string | null
+  _uid?: string | null
 ): Promise<void> => {
-  const normalized = type === 'email' ? normalizeEmail(value) : normalizePhone(value);
-  if (!normalized) return;
-  try {
-    const docId = await getLookupDocId(type, normalized);
-    await apiSetDoc(
-      'account_lookups',
-      docId,
-      cleanFirestoreData({
-        type,
-        uid: uid || 'revoked',
-        authEmail: null,
-        active: false,
-        updatedAt: SERVER_TIMESTAMP_SENTINEL,
-      }),
-      false
-    );
-  } catch (err) {
-    console.warn('Lookup revoke notice:', err);
-  }
+  await removeAccountLookup(type, value);
 };
 
 export const resolveLoginEmailLookup = async (

@@ -120,8 +120,8 @@ export const StoreLicenseCardModal: React.FC<StoreLicenseCardModalProps> = ({
     ? [
         { label: 'Store Proprietor', value: maskSensitiveValue('Super Administrator') },
         { label: 'Proprietor Email', value: maskSensitiveValue('omulanyaedward@gmail.com') },
-        { label: 'Store Contact Email', value: maskSensitiveValue(siteSettings.supportEmail || 'bingwadatasolutions@gmail.com') },
-        { label: 'Support Phone Number', value: maskSensitiveValue(siteSettings.supportPhone || '0114429864') },
+        { label: 'Store Contact Email', value: siteSettings.supportEmail || 'bingwadatasolutions@gmail.com' },
+        { label: 'Support Phone Number', value: siteSettings.supportPhone || '0114429864' },
         { label: 'M-Pesa Paybill No.', value: maskSensitiveValue(siteSettings.paybillNumber || '1446558') },
         { label: 'Account Reference', value: maskSensitiveValue(siteSettings.accountName || 'BINGWA DATA') },
         { label: 'Hub Account ID', value: maskSensitiveValue('MAIN-HUB-001') },
@@ -138,11 +138,11 @@ export const StoreLicenseCardModal: React.FC<StoreLicenseCardModalProps> = ({
         },
         {
           label: 'Store Contact Email',
-          value: maskSensitiveValue(matchedStore.contactEmail || matchedStore.ownerEmail),
+          value: matchedStore.contactEmail || matchedStore.ownerEmail || 'Not Set',
         },
         {
-          label: 'Contact Phone Number',
-          value: maskSensitiveValue(matchedStore.contactPhone),
+          label: 'Support Phone Number',
+          value: matchedStore.contactPhone || 'Not Set',
         },
         ...(matchedStore.paymentConfig?.paybillNumber
           ? [
@@ -314,6 +314,22 @@ export const StoreLicenseCardModal: React.FC<StoreLicenseCardModalProps> = ({
                       <dt className="text-slate-500 font-medium">Storefront URL</dt>
                       <dd className="text-sky-700 font-mono text-right break-all">
                         {isMainStore ? '/' : `/?store=${matchedStore?.slug}`}
+                      </dd>
+                    </div>
+                    <div className="py-2 flex justify-between gap-4">
+                      <dt className="text-slate-500 font-medium">Support Phone</dt>
+                      <dd className="text-slate-900 font-mono font-semibold text-right">
+                        {isMainStore
+                          ? siteSettings.supportPhone || '0114429864'
+                          : matchedStore?.contactPhone || 'Not Set'}
+                      </dd>
+                    </div>
+                    <div className="py-2 flex justify-between gap-4">
+                      <dt className="text-slate-500 font-medium">Support Email</dt>
+                      <dd className="text-slate-900 font-semibold text-right break-all">
+                        {isMainStore
+                          ? siteSettings.supportEmail || 'bingwadatasolutions@gmail.com'
+                          : matchedStore?.contactEmail || matchedStore?.ownerEmail || 'Not Set'}
                       </dd>
                     </div>
                   </dl>

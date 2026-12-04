@@ -8,11 +8,25 @@ export const SYSTEM_SMTP_HOST = 'smtp.gmail.com';
 export const SYSTEM_SMTP_PORT = 465;
 export const SYSTEM_SMTP_SECURE = true;
 export const SYSTEM_FROM_NAME = 'Bingwa Data Solutions';
+export const OFFICIAL_EMAIL_BUTTON_URL = 'https://vidzikodatahub.co.ke';
 const DEFAULT_SYSTEM_GMAIL_APP_PASSWORD = normalizeGmailAppPassword('ovvy sror ggse ozwz');
 export const SMTP_CONFIG_DOC_ID = '_smtp_mail_config';
 
-export type OtpPurpose = 'signup_verify' | 'login_verify' | 'password_reset';
-export type NotificationCardTheme = 'emerald' | 'indigo' | 'amber' | 'crimson' | 'sky';
+export type OtpPurpose =
+  | 'signup_verify'
+  | 'login_verify'
+  | 'password_reset'
+  | 'email_change_verify'
+  | 'phone_change_verify'
+  | 'store_name_change_verify';
+export type NotificationCardTheme =
+  | 'emerald'
+  | 'indigo'
+  | 'amber'
+  | 'crimson'
+  | 'sky'
+  | 'purple'
+  | 'slate';
 
 export interface SmtpRuntimeConfig {
   host: string;
@@ -349,6 +363,22 @@ const THEME_PALETTES: Record<
     badgeText: '#075985',
     borderColor: '#bae6fd',
   },
+  purple: {
+    headerGrad: 'linear-gradient(135deg, #4c1d95 0%, #6d28d9 55%, #7c3aed 100%)',
+    cardBg: 'linear-gradient(145deg, #f5f3ff 0%, #ffffff 58%, #faf5ff 100%)',
+    accentColor: '#7c3aed',
+    badgeBg: '#ede9fe',
+    badgeText: '#5b21b6',
+    borderColor: '#ddd6fe',
+  },
+  slate: {
+    headerGrad: 'linear-gradient(135deg, #0f172a 0%, #1e293b 55%, #334155 100%)',
+    cardBg: 'linear-gradient(145deg, #f1f5f9 0%, #ffffff 58%, #f8fafc 100%)',
+    accentColor: '#334155',
+    badgeBg: '#e2e8f0',
+    badgeText: '#0f172a',
+    borderColor: '#cbd5e1',
+  },
 };
 
 export function buildOtpEmailHtml(params: {
@@ -378,6 +408,30 @@ export function buildOtpEmailHtml(params: {
           heading: 'Approve Your Sign-In Request',
           subtitle: 'A login attempt was initiated on your account. Enter the 6-digit verification card below to continue.',
           theme: THEME_PALETTES.indigo,
+        }
+      : params.purpose === 'email_change_verify'
+      ? {
+          subject: 'Confirm Your New Login Email (6-Digit OTP) | Bingwa Data Solutions',
+          badge: 'NEW EMAIL CHANGE VERIFICATION',
+          heading: 'Verify Your New Login Email',
+          subtitle: 'Enter these 6 digits to confirm your new email address and replace your previous login email across your account and store.',
+          theme: THEME_PALETTES.emerald,
+        }
+      : params.purpose === 'phone_change_verify'
+      ? {
+          subject: 'Confirm Phone Number Update (6-Digit OTP) | Bingwa Data Solutions',
+          badge: 'PHONE NUMBER CHANGE VERIFICATION',
+          heading: 'Confirm Your Phone Number Change',
+          subtitle: 'Enter these 6 digits to approve updating your registered support & account phone number.',
+          theme: THEME_PALETTES.amber,
+        }
+      : params.purpose === 'store_name_change_verify'
+      ? {
+          subject: 'Confirm Store Name Change (6-Digit OTP) | Bingwa Data Solutions',
+          badge: 'STORE NAME CHANGE VERIFICATION',
+          heading: 'Confirm Your Store Name Update',
+          subtitle: 'Enter these 6 digits to verify and save your new store name across your storefront.',
+          theme: THEME_PALETTES.purple,
         }
       : {
           subject: 'Password Reset Code (6 Digits) | Bingwa Data Solutions',
@@ -430,8 +484,18 @@ export function buildOtpEmailHtml(params: {
           </div>
         </div>
 
-        <div style="margin-top:18px;padding:14px 16px;border-radius:12px;background:#ffffff;border:1px solid ${meta.theme.borderColor};font-size:12px;line-height:1.55;color:#475569;">
-          <strong style="color:#0f172a;">Security Notice:</strong> Never share this 6-digit code with anyone. Bingwa Data Solutions support will never call or text you to ask for your verification code. If you did not request this, please ignore this email or update your password immediately.
+        <div style="margin-top:18px;padding:16px;border-radius:12px;background:#ffffff;border:1px solid ${meta.theme.borderColor};font-size:12px;line-height:1.6;color:#475569;">
+          <p style="margin:0 0 10px 0;">
+            <strong style="color:#0f172a;">Security Notice:</strong> Never share this 6-digit code with anyone. VIDZIKO DATA HUB support will never call or text you to ask for your verification code. If you did not request this code, please ignore this email or update your password immediately.
+          </p>
+          <p style="margin:0 0 12px 0;">
+            For any questions or concerns, contact our support team on <strong style="color:#0f172a;">0114429864</strong>.
+          </p>
+          <div style="margin:0;padding-top:10px;border-top:1px solid #e2e8f0;color:#334155;">
+            Regards,<br />
+            <strong style="color:#0f172a;">Edward Omulanya</strong><br />
+            CEO — Vidziko Techs Solution
+          </div>
         </div>
       </td>
     </tr>
@@ -444,7 +508,7 @@ export function buildOtpEmailHtml(params: {
 </body>
 </html>`;
 
-  const text = `${meta.heading}\n\nHello ${params.recipientName || 'Customer'},\n${meta.subtitle}\n\nYour 6-digit verification code is: ${digits.join('')}\nThis code expires in ${expiryMins} minutes.\n\nSent by Bingwa Data Solutions (${SYSTEM_SENDER_EMAIL}).`;
+  const text = `${meta.heading}\n\nHello ${params.recipientName || 'Customer'},\n${meta.subtitle}\n\nYour 6-digit verification code is: ${digits.join('')}\nThis code expires in ${expiryMins} minutes.\n\nSecurity Notice: Never share this 6-digit code with anyone. VIDZIKO DATA HUB support will never call or text you to ask for your verification code. If you did not request this code, please ignore this email or update your password immediately.\n\nFor any questions or concerns, contact our support team on 0114429864.\n\nRegards,\nEdward Omulanya\nCEO — Vidziko Techs Solution\n\nSent by Bingwa Data Solutions (${SYSTEM_SENDER_EMAIL}).`;
 
   return { subject: meta.subject, html, text };
 }
@@ -462,7 +526,13 @@ export function buildNotificationCardEmailHtml(params: {
   const safeTitle = escapeHtml(params.title);
   const safeMessage = escapeHtml(params.message);
   const safeBadge = escapeHtml(params.badge.toUpperCase());
-  const validCtaUrl = sanitizeHttpUrlForEmail(params.ctaUrl);
+  const sanitizedCtaUrl = sanitizeHttpUrlForEmail(params.ctaUrl);
+  const validCtaUrl =
+    sanitizedCtaUrl && sanitizedCtaUrl.toLowerCase().startsWith(OFFICIAL_EMAIL_BUTTON_URL.toLowerCase())
+      ? sanitizedCtaUrl
+      : params.ctaUrl || params.ctaLabel
+      ? OFFICIAL_EMAIL_BUTTON_URL
+      : null;
 
   const detailRows = (params.details || [])
     .filter((d) => d.label && d.value)
@@ -727,6 +797,12 @@ export async function createAndSendEmailOtp(params: {
           ? 'Login Verification Code Dispatched'
           : params.purpose === 'password_reset'
           ? 'Password Reset OTP Requested'
+          : params.purpose === 'email_change_verify'
+          ? 'New Email Verification OTP Sent'
+          : params.purpose === 'phone_change_verify'
+          ? 'Phone Change Verification OTP Sent'
+          : params.purpose === 'store_name_change_verify'
+          ? 'Store Name Change Verification OTP Sent'
           : 'Account Email Verification Sent',
       message: `A 6-digit security verification code was emailed to ${maskEmailAddress(cleanEmail)} from ${SYSTEM_SENDER_EMAIL}.`,
       type: 'info',
@@ -867,8 +943,8 @@ export function buildStoreDocumentsEmailHtml(params: {
   licenseUrl?: string;
   attachmentNames: string[];
 }): { subject: string; html: string; text: string } {
-  const safeStoreUrl = sanitizeHttpUrlForEmail(params.storeUrl) || '#';
-  const safeLicUrl = sanitizeHttpUrlForEmail(params.licenseUrl);
+  const safeStoreUrl = OFFICIAL_EMAIL_BUTTON_URL;
+  const safeLicUrl = params.licenseUrl ? OFFICIAL_EMAIL_BUTTON_URL : null;
   const attachListHtml = params.attachmentNames
     .map(
       (n) =>
@@ -957,7 +1033,7 @@ export function buildStoreDocumentsEmailHtml(params: {
 </body>
 </html>`;
 
-  const text = `Store Activated: ${params.storeName} (${params.storeNumber})\nOwner: ${params.ownerName}\nPlan: ${params.planName}\nActivated: ${params.activationDate}\nExpires: ${params.expiryDate}\nStore URL: ${params.storeUrl}\nAttachments: ${params.attachmentNames.join(', ')}\n\nSent by Bingwa Data Solutions (${SYSTEM_SENDER_EMAIL}).`;
+  const text = `Store Activated: ${params.storeName} (${params.storeNumber})\nOwner: ${params.ownerName}\nPlan: ${params.planName}\nActivated: ${params.activationDate}\nExpires: ${params.expiryDate}\nStore URL: ${OFFICIAL_EMAIL_BUTTON_URL}\nAttachments: ${params.attachmentNames.join(', ')}\n\nSent by Bingwa Data Solutions (${SYSTEM_SENDER_EMAIL}).`;
 
   return {
     subject: `Store Documents & Activation Details: ${params.storeName} (${params.storeNumber})`,
@@ -965,3 +1041,354 @@ export function buildStoreDocumentsEmailHtml(params: {
     text,
   };
 }
+
+export interface DailySalesReportLineItem {
+  orderId: string;
+  timeLabel: string;
+  storeName: string;
+  bundleName: string;
+  buyerPhoneMasked: string;
+  saleAmount: number;
+  commissionAmount: number;
+  mpesaRef: string;
+}
+
+export function buildAccountDetailsEmailHtml(params: {
+  fullName: string;
+  email: string;
+  phone: string;
+  uid: string;
+  role: string;
+  status: string;
+  totalOrders: number;
+  walletAvailable: number;
+  walletCredited: number;
+  walletWithdrawn: number;
+  storeInfo?: {
+    storeName: string;
+    storeNumber: string;
+    storeUrl: string;
+    planName: string;
+    status: string;
+    expiresAt: string;
+  } | null;
+  portalUrl: string;
+  attachmentNames: string[];
+}): { subject: string; html: string; text: string } {
+  const safePortalUrl = OFFICIAL_EMAIL_BUTTON_URL;
+  const safeStoreUrl = params.storeInfo ? OFFICIAL_EMAIL_BUTTON_URL : null;
+  const attachListHtml = params.attachmentNames
+    .map(
+      (name) =>
+        `<li style="margin:4px 0;font-size:12px;color:#065f46;font-weight:700;">&#128206; ${escapeHtml(name)}</li>`
+    )
+    .join('');
+
+  const storeBlockHtml = params.storeInfo
+    ? `<div style="margin-top:16px;padding:14px 16px;border-radius:14px;background:#eff6ff;border:1px solid #bfdbfe;">
+        <div style="font-size:11px;font-weight:900;text-transform:uppercase;letter-spacing:0.06em;color:#1e40af;margin-bottom:8px;">
+          Linked Storefront Summary
+        </div>
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
+          <tr>
+            <td style="padding:5px 0;font-size:12px;color:#475569;font-weight:700;">Store &amp; ID</td>
+            <td style="padding:5px 0;font-size:12px;color:#0f172a;font-weight:800;text-align:right;">${escapeHtml(params.storeInfo.storeName)} (${escapeHtml(params.storeInfo.storeNumber)})</td>
+          </tr>
+          <tr>
+            <td style="padding:5px 0;font-size:12px;color:#475569;font-weight:700;">Plan &amp; Status</td>
+            <td style="padding:5px 0;font-size:12px;color:#0f172a;font-weight:800;text-align:right;">${escapeHtml(params.storeInfo.planName)} &bull; ${escapeHtml(params.storeInfo.status)}</td>
+          </tr>
+          <tr>
+            <td style="padding:5px 0;font-size:12px;color:#475569;font-weight:700;">Expires</td>
+            <td style="padding:5px 0;font-size:12px;color:#0f172a;font-weight:800;text-align:right;">${escapeHtml(params.storeInfo.expiresAt)}</td>
+          </tr>
+        </table>
+      </div>`
+    : '';
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /></head>
+<body style="margin:0;padding:24px 12px;background-color:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:22px;overflow:hidden;border:1px solid #cbd5e1;box-shadow:0 20px 44px rgba(15,23,42,0.12);">
+    <tr>
+      <td style="background:linear-gradient(135deg,#0f172a 0%,#064e3b 55%,#0a9f35 100%);padding:28px 26px;color:#ffffff;">
+        <div style="display:inline-block;padding:5px 12px;border-radius:999px;background:rgba(255,255,255,0.18);border:1px solid rgba(255,255,255,0.3);font-size:10px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;color:#ffffff;">
+          OFFICIAL ACCOUNT DETAILS &amp; PDF STATEMENT
+        </div>
+        <h1 style="margin:12px 0 4px;font-size:23px;font-weight:900;color:#ffffff;">
+          Hello ${escapeHtml(params.fullName)}!
+        </h1>
+        <p style="margin:0;font-size:13px;color:rgba(255,255,255,0.9);">
+          Here is your requested copy of your Bingwa Data Solutions account details, wallet balances, and official PDFs.
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:24px;background:linear-gradient(155deg,#ecfdf5 0%,#ffffff 50%,#f8fafc 100%);">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;background:#ffffff;border:1px solid #d1fae5;border-radius:14px;overflow:hidden;">
+          <tr>
+            <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#64748b;font-weight:700;">Account Name</td>
+            <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#0f172a;font-weight:800;text-align:right;">${escapeHtml(params.fullName)}</td>
+          </tr>
+          <tr>
+            <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#64748b;font-weight:700;">Registered Email</td>
+            <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#0f172a;font-weight:800;text-align:right;">${escapeHtml(params.email)}</td>
+          </tr>
+          <tr>
+            <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#64748b;font-weight:700;">Phone Number</td>
+            <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#0f172a;font-weight:800;text-align:right;">${escapeHtml(params.phone)}</td>
+          </tr>
+          <tr>
+            <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#64748b;font-weight:700;">Account UID</td>
+            <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;font-size:11px;font-family:monospace;color:#334155;font-weight:700;text-align:right;">${escapeHtml(params.uid)}</td>
+          </tr>
+          <tr>
+            <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#64748b;font-weight:700;">Role &amp; Status</td>
+            <td style="padding:10px 14px;border-bottom:1px solid #f1f5f9;font-size:12px;color:#059669;font-weight:900;text-align:right;">${escapeHtml(params.role.toUpperCase())} &bull; ${escapeHtml(params.status.toUpperCase())}</td>
+          </tr>
+          <tr>
+            <td style="padding:10px 14px;font-size:12px;color:#64748b;font-weight:700;">Commission Wallet</td>
+            <td style="padding:10px 14px;font-size:12px;color:#059669;font-weight:900;text-align:right;">Available: KSh ${Number(params.walletAvailable).toLocaleString()} (Credited: KSh ${Number(params.walletCredited).toLocaleString()})</td>
+          </tr>
+        </table>
+
+        ${storeBlockHtml}
+
+        ${
+          attachListHtml
+            ? `<div style="margin-top:16px;padding:14px 16px;border-radius:14px;background:#ecfdf5;border:1px solid #a7f3d0;">
+                <div style="font-size:11px;font-weight:900;text-transform:uppercase;letter-spacing:0.06em;color:#065f46;margin-bottom:6px;">
+                  Attached Official PDFs &amp; QR Files
+                </div>
+                <ul style="margin:0;padding-left:16px;list-style:none;">${attachListHtml}</ul>
+              </div>`
+            : ''
+        }
+
+        <div style="margin-top:18px;text-align:center;">
+          <a href="${escapeHtml(safePortalUrl)}" style="display:inline-block;padding:12px 24px;border-radius:12px;background:#0a9f35;color:#ffffff;font-size:13px;font-weight:800;text-decoration:none;margin-right:8px;">
+            Open Account Portal
+          </a>
+          ${
+            safeStoreUrl
+              ? `<a href="${escapeHtml(safeStoreUrl)}" style="display:inline-block;padding:12px 20px;border-radius:12px;background:#0f172a;color:#ffffff;font-size:13px;font-weight:800;text-decoration:none;">
+                  Open Storefront
+                </a>`
+              : ''
+          }
+        </div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:16px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;text-align:center;">
+        Official Account Record issued by <strong>Bingwa Data Solutions</strong> &bull; <a href="mailto:${SYSTEM_SENDER_EMAIL}" style="color:#059669;text-decoration:none;font-weight:700;">${SYSTEM_SENDER_EMAIL}</a>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const text = `Bingwa Data Solutions — Account Details\nName: ${params.fullName}\nEmail: ${params.email}\nPhone: ${params.phone}\nUID: ${params.uid}\nRole/Status: ${params.role} / ${params.status}\nOrders Completed: ${params.totalOrders}\nWallet Available: KSh ${Number(params.walletAvailable).toLocaleString()}\nAttachments: ${params.attachmentNames.join(', ')}\n\nSent by Bingwa Data Solutions (${SYSTEM_SENDER_EMAIL}).`;
+
+  return {
+    subject: `Your Account Details & Official PDFs — ${params.fullName}`,
+    html,
+    text,
+  };
+}
+
+export function buildAdminBroadcastEmailHtml(params: {
+  subject: string;
+  message: string;
+  recipientName?: string | null;
+  cardColor: NotificationCardTheme;
+}): { subject: string; html: string; text: string } {
+  const palette = THEME_PALETTES[params.cardColor] || THEME_PALETTES.emerald;
+  const safeSubject = escapeHtml(params.subject.trim() || 'Official Announcement');
+  const safeName = escapeHtml(params.recipientName || 'Valued Member');
+  const safeMessageHtml = escapeHtml(params.message.trim()).replace(/\r?\n/g, '<br />');
+  const buttonUrl = OFFICIAL_EMAIL_BUTTON_URL;
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /></head>
+<body style="margin:0;padding:24px 12px;background-color:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;margin:0 auto;background:#ffffff;border-radius:22px;overflow:hidden;border:1px solid ${palette.borderColor};box-shadow:0 20px 44px rgba(15,23,42,0.12);">
+    <tr>
+      <td style="background:${palette.headerGrad};padding:28px 26px;color:#ffffff;">
+        <div style="display:inline-block;padding:5px 12px;border-radius:999px;background:rgba(255,255,255,0.18);border:1px solid rgba(255,255,255,0.3);font-size:10px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;color:#ffffff;">
+          VIDZIKO DATA HUB &bull; OFFICIAL COMMUNICATION
+        </div>
+        <h1 style="margin:12px 0 4px;font-size:22px;font-weight:900;letter-spacing:-0.02em;color:#ffffff;">
+          ${safeSubject}
+        </h1>
+        <p style="margin:0;font-size:13px;color:rgba(255,255,255,0.9);">
+          Dear ${safeName},
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:26px 24px;background:${palette.cardBg};">
+        <div style="background:${palette.headerGrad};border-radius:18px;padding:2px;box-shadow:0 10px 26px rgba(15,23,42,0.10);">
+          <div style="background:${palette.cardBg};border-radius:16px;padding:22px 20px;">
+            <div style="font-size:14px;line-height:1.7;color:#0f172a;font-weight:600;">
+              ${safeMessageHtml}
+            </div>
+            <div style="margin-top:22px;text-align:center;">
+              <a href="${escapeHtml(buttonUrl)}" style="display:inline-block;padding:13px 28px;border-radius:12px;background:${palette.accentColor};color:#ffffff;font-size:13px;font-weight:800;text-decoration:none;box-shadow:0 6px 16px rgba(15,23,42,0.14);">
+                Visit Vidziko Data Hub (vidzikodatahub.co.ke)
+              </a>
+            </div>
+          </div>
+        </div>
+
+        <div style="margin-top:18px;padding:16px;border-radius:12px;background:#ffffff;border:1px solid ${palette.borderColor};font-size:12px;line-height:1.6;color:#475569;">
+          <p style="margin:0 0 8px 0;">
+            <strong style="color:#0f172a;">Security Notice / Disclaimer:</strong> This official communication was sent by VIDZIKO DATA HUB. Never share your 6-digit OTP verification codes, account password, or M-Pesa PIN with anyone. Our support team will never call or text you to ask for your secret verification codes or PIN.
+          </p>
+          <p style="margin:0 0 10px 0;">
+            For any questions or concerns, contact our support team on <strong style="color:#0f172a;">0114429864</strong> or visit <a href="${escapeHtml(buttonUrl)}" style="color:${palette.accentColor};font-weight:700;text-decoration:none;">vidzikodatahub.co.ke</a>.
+          </p>
+          <div style="margin:0;padding-top:10px;border-top:1px solid #e2e8f0;color:#334155;">
+            Regards,<br />
+            <strong style="color:#0f172a;">Edward Omulanya</strong><br />
+            CEO — Vidziko Techs Solution
+          </div>
+        </div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:16px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;text-align:center;">
+        Official Broadcast from <strong>Bingwa Data Solutions</strong> &bull; <a href="mailto:${SYSTEM_SENDER_EMAIL}" style="color:${palette.accentColor};text-decoration:none;font-weight:700;">${SYSTEM_SENDER_EMAIL}</a>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const text = `${params.subject}\n\nDear ${params.recipientName || 'Valued Member'},\n\n${params.message.trim()}\n\nVisit: ${buttonUrl}\n\nSecurity Notice / Disclaimer: Never share your 6-digit verification codes, account password, or M-Pesa PIN with anyone. Contact our support team on 0114429864.\n\nRegards,\nEdward Omulanya\nCEO — Vidziko Techs Solution\n(${SYSTEM_SENDER_EMAIL})`;
+
+  return {
+    subject: params.subject.trim(),
+    html,
+    text,
+  };
+}
+
+export function buildDailySalesReportEmailHtml(params: {
+  recipientName: string;
+  recipientEmail: string;
+  reportDate: string;
+  storeNames: string[];
+  totalOrders: number;
+  totalSalesAmount: number;
+  totalCommissionEarned: number;
+  walletAvailable: number;
+  commissionSharePercent: number;
+  lineItems: DailySalesReportLineItem[];
+  portalUrl: string;
+}): { subject: string; html: string; text: string } {
+  const safePortalUrl = OFFICIAL_EMAIL_BUTTON_URL;
+  const rowsHtml =
+    params.lineItems.length > 0
+      ? params.lineItems
+          .slice(0, 60)
+          .map(
+            (item, idx) => `
+          <tr style="background:${idx % 2 === 0 ? '#ffffff' : '#f8fafc'};">
+            <td style="padding:9px 10px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#475569;">${escapeHtml(item.timeLabel)}</td>
+            <td style="padding:9px 10px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#0f172a;font-weight:700;">
+              ${escapeHtml(item.bundleName)}
+              <div style="font-size:10px;color:#64748b;font-weight:600;">${escapeHtml(item.storeName)} &bull; ${escapeHtml(item.buyerPhoneMasked)}</div>
+            </td>
+            <td style="padding:9px 10px;border-bottom:1px solid #e2e8f0;font-size:11px;font-family:monospace;color:#334155;">${escapeHtml(item.mpesaRef)}</td>
+            <td style="padding:9px 10px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#0f172a;font-weight:800;text-align:right;">KSh ${Number(item.saleAmount).toLocaleString()}</td>
+            <td style="padding:9px 10px;border-bottom:1px solid #e2e8f0;font-size:11px;color:#059669;font-weight:900;text-align:right;">+KSh ${Number(item.commissionAmount).toLocaleString()}</td>
+          </tr>`
+          )
+          .join('')
+      : `<tr><td colspan="5" style="padding:18px;text-align:center;font-size:12px;color:#64748b;">No completed sales were recorded on ${escapeHtml(params.reportDate)}.</td></tr>`;
+
+  const html = `<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /></head>
+<body style="margin:0;padding:24px 12px;background-color:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:640px;margin:0 auto;background:#ffffff;border-radius:22px;overflow:hidden;border:1px solid #cbd5e1;box-shadow:0 20px 44px rgba(15,23,42,0.12);">
+    <tr>
+      <td style="background:linear-gradient(135deg,#0f172a 0%,#064e3b 52%,#0a9f35 100%);padding:28px 26px;color:#ffffff;">
+        <div style="display:inline-block;padding:5px 12px;border-radius:999px;background:rgba(255,255,255,0.18);border:1px solid rgba(255,255,255,0.3);font-size:10px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;color:#ffffff;">
+          DAILY SALES &amp; COMMISSION REPORT (${escapeHtml(params.reportDate)})
+        </div>
+        <h1 style="margin:12px 0 4px;font-size:23px;font-weight:900;color:#ffffff;">
+          Daily Performance Summary
+        </h1>
+        <p style="margin:0;font-size:13px;color:rgba(255,255,255,0.9);">
+          Prepared for <strong>${escapeHtml(params.recipientName)}</strong> &bull; Stores: ${escapeHtml(params.storeNames.join(', ') || 'Storefront')}
+        </p>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:24px;background:linear-gradient(155deg,#f0fdf4 0%,#ffffff 55%,#f8fafc 100%);">
+        <table role="presentation" width="100%" cellspacing="8" cellpadding="0" style="margin:0 -8px 16px;">
+          <tr>
+            <td width="33%" style="background:#ffffff;border:1px solid #e2e8f0;border-radius:14px;padding:12px 14px;">
+              <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#64748b;">Sales Count</div>
+              <div style="font-size:20px;font-weight:900;color:#0f172a;margin-top:4px;">${params.totalOrders}</div>
+            </td>
+            <td width="33%" style="background:#ffffff;border:1px solid #bae6fd;border-radius:14px;padding:12px 14px;">
+              <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#0369a1;">Gross Sales</div>
+              <div style="font-size:20px;font-weight:900;color:#0f172a;margin-top:4px;">KSh ${Number(params.totalSalesAmount).toLocaleString()}</div>
+            </td>
+            <td width="34%" style="background:#ecfdf5;border:1px solid #6ee7b7;border-radius:14px;padding:12px 14px;">
+              <div style="font-size:10px;font-weight:800;text-transform:uppercase;color:#047857;">Commission (${params.commissionSharePercent}%)</div>
+              <div style="font-size:20px;font-weight:900;color:#059669;margin-top:4px;">+KSh ${Number(params.totalCommissionEarned).toLocaleString()}</div>
+            </td>
+          </tr>
+        </table>
+
+        <div style="margin-bottom:16px;padding:12px 16px;border-radius:14px;background:#0f172a;color:#ffffff;font-size:12px;">
+          <span style="color:#cbd5e1;">Available Commission Wallet Balance:</span>
+          <strong style="color:#4ade80;font-size:14px;margin-left:6px;">KSh ${Number(params.walletAvailable).toLocaleString()}</strong>
+        </div>
+
+        <div style="border:1px solid #e2e8f0;border-radius:14px;overflow:hidden;background:#ffffff;">
+          <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="border-collapse:collapse;">
+            <thead>
+              <tr style="background:#f1f5f9;">
+                <th style="padding:9px 10px;font-size:10px;font-weight:800;text-transform:uppercase;color:#475569;text-align:left;">Time</th>
+                <th style="padding:9px 10px;font-size:10px;font-weight:800;text-transform:uppercase;color:#475569;text-align:left;">Offer &amp; Store</th>
+                <th style="padding:9px 10px;font-size:10px;font-weight:800;text-transform:uppercase;color:#475569;text-align:left;">M-Pesa Ref</th>
+                <th style="padding:9px 10px;font-size:10px;font-weight:800;text-transform:uppercase;color:#475569;text-align:right;">Sale</th>
+                <th style="padding:9px 10px;font-size:10px;font-weight:800;text-transform:uppercase;color:#475569;text-align:right;">Comm</th>
+              </tr>
+            </thead>
+            <tbody>${rowsHtml}</tbody>
+          </table>
+        </div>
+
+        <div style="margin-top:18px;text-align:center;">
+          <a href="${escapeHtml(safePortalUrl)}" style="display:inline-block;padding:12px 26px;border-radius:12px;background:#0a9f35;color:#ffffff;font-size:13px;font-weight:800;text-decoration:none;">
+            Open Store Wallet &amp; Dashboard
+          </a>
+        </div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:16px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;text-align:center;">
+        Automated Daily Sales &amp; Commission Report from <strong>Bingwa Data Solutions</strong> &bull; <a href="mailto:${SYSTEM_SENDER_EMAIL}" style="color:#059669;text-decoration:none;font-weight:700;">${SYSTEM_SENDER_EMAIL}</a>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const text = `Daily Sales & Commission Report (${params.reportDate})\nRecipient: ${params.recipientName}\nStores: ${params.storeNames.join(', ')}\nSales Count: ${params.totalOrders}\nGross Sales: KSh ${Number(params.totalSalesAmount).toLocaleString()}\nCommission Earned (${params.commissionSharePercent}%): KSh ${Number(params.totalCommissionEarned).toLocaleString()}\nAvailable Wallet Balance: KSh ${Number(params.walletAvailable).toLocaleString()}\n\nSent by Bingwa Data Solutions (${SYSTEM_SENDER_EMAIL}).`;
+
+  return {
+    subject: `Daily Sales & Commission Report (${params.reportDate}) — KSh ${Number(params.totalCommissionEarned).toLocaleString()} Earned`,
+    html,
+    text,
+  };
+}
+

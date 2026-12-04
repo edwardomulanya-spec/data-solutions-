@@ -9,6 +9,7 @@ import {
   apiAdminGetUsers,
   apiAdminUpdateUser,
   apiBulkDeleteOffers,
+  apiCheckIdentityAvailability,
   apiCreateOffer,
   apiCreateOrder,
   apiDeleteDoc,
@@ -17,16 +18,17 @@ import {
   apiGetMyOrders,
   apiGetOffers,
   apiQueryCollection,
+  apiRequestContactChangeOtp,
   apiSetDoc,
   apiUpdateDoc,
   apiUpdateOffer,
   apiUpdateOrderStatus,
+  apiVerifyContactChangeOtp,
   apiVerifyStore,
   getBackendAuthHeaders,
   SERVER_TIMESTAMP_SENTINEL,
 } from '../lib/backendApi';
 import {
-  AccountChangeRequest,
   Bundle,
   BundleCategory,
   BundleRatingSummary,
@@ -35,7 +37,6 @@ import {
   Order,
   OrderStatus,
   PermissionMap,
-  ReferralCode,
   Review,
   RoleDefinition,
   SiteSettings,
@@ -56,7 +57,6 @@ import {
   getAccountLookup,
   upsertAccountLookup,
   removeAccountLookup,
-  revokeAccountLookup,
 } from '../lib/identityUtils';
 
 export const DEFAULT_EXTERNAL_SYNC: ExternalSyncConfig = {
@@ -76,7 +76,6 @@ interface DataContextType {
   siteSettings: SiteSettings;
   roles: RoleDefinition[];
   orders: Order[];
-  referralCodes: ReferralCode[];
   allUsers: UserProfile[];
   usersLoading: boolean;
   usersError: string | null;
@@ -87,7 +86,6 @@ interface DataContextType {
     phone?: string;
     role?: string;
     status?: string;
-    referralCode?: string;
     customPermissions?: Partial<PermissionMap>;
   }) => Promise<void>;
   externalSyncConfig: ExternalSyncConfig;
@@ -111,18 +109,14 @@ interface DataContextType {
   deleteBundle: (bundleId: string) => Promise<void>;
   clearAllBundles: (scope?: 'all' | 'main' | string) => Promise<void>;
   updateSiteSettings: (settings: Partial<SiteSettings>) => Promise<void>;
-  approveUser: (uid: string, role: string, referralCode: string, customPermissions?: Partial<PermissionMap>) => Promise<void>;
+  approveUser: (uid: string, role: string, customPermissions?: Partial<PermissionMap>) => Promise<void>;
   rejectUser: (uid: string, reason?: string) => Promise<void>;
   suspendUser: (uid: string, reason?: string) => Promise<void>;
   activateUser: (uid: string) => Promise<void>;
   deleteUser: (uid: string) => Promise<void>;
-  saveReferralCode: (refData: Partial<ReferralCode>) => Promise<void>;
-  deleteReferralCode: (codeId: string) => Promise<void>;
-  clearAllReferralCodes: () => Promise<void>;
   wipeAllSystemContents: () => Promise<void>;
   saveRole: (role: RoleDefinition) => Promise<void>;
   deleteRole: (roleId: string) => Promise<void>;
-  validateReferralCode: (code: string) => Promise<{ valid: boolean; discountAmount: number; discountPercent: number; codeObj?: ReferralCode; message?: string }>;
   seedDefaultData: () => Promise<void>;
   // Store Actions
   createStore: (storeData: Omit<Store, 'id' | 'createdAt' | 'totalSales' | 'todaySales' | 'ordersCount'> & { slug: string }) => Promise<string>;
@@ -156,26 +150,52 @@ interface DataContextType {
   getBundleRatingSummary: (bundleId: string) => BundleRatingSummary;
   saveExternalSyncConfig: (config: ExternalSyncConfig) => Promise<void>;
   fetchAndSyncExternalBundles: (endpointUrl: string, authType: string, token: string) => Promise<{ success: boolean; message: string; count: number }>;
-  // Account Email & Phone Change Requests + Direct Admin Update
-  accountChangeRequests: AccountChangeRequest[];
+  // Self-Service OTP Account Contact Changes & Direct Admin Contact Update
   checkIdentityAvailability: (
     email?: string,
     phone?: string,
     excludeUid?: string
   ) => Promise<{ available: boolean; emailTaken: boolean; phoneTaken: boolean; message?: string }>;
-  submitAccountChangeRequest: (params: {
-    newEmail?: string;
+  requestContactChangeOtp: (
+    params:
+      | { type: 'email'; newEmail: string; confirmEmail: string }
+      | { type: 'phone'; newPhone: string }
+      | { type: 'store_name'; storeId: string; newStoreName: string }
+  ) => Promise<{
+    success: boolean;
+    type: 'email' | 'phone' | 'store_name';
+    targetEmail: string;
+    maskedEmail: string;
     newPhone?: string;
-    reason?: string;
-  }) => Promise<{ success: boolean; message: string; requestId?: string }>;
+    storeId?: string;
+    newStoreName?: string;
+    expiresInSeconds: number;
+    message: string;
+  }>;
+  verifyContactChangeOtp: (
+    params:
+      | { type: 'email'; newEmail: string; code: string }
+      | { type: 'phone'; newPhone: string; code: string }
+      | { type: 'store_name'; storeId: string; newStoreName: string; code: string }
+  ) => Promise<{
+    success: boolean;
+    type: 'email' | 'phone' | 'store_name';
+    user: UserProfile;
+    updatedStoresCount?: number;
+    loginLink?: string;
+    oldEmailDeleted?: boolean;
+    storeId?: string;
+    newStoreName?: string;
+    siteTitle?: string;
+    store?: Store;
+    message: string;
+  }>;
   applyImmediateAccountChange: (params: {
     newEmail?: string;
     newPhone?: string;
     currentPassword?: string;
     reason?: string;
   }) => Promise<{ success: boolean; updatedInAuth: boolean; verificationSent?: boolean; message: string }>;
-  approveAccountChangeRequest: (requestId: string) => Promise<void>;
-  rejectAccountChangeRequest: (requestId: string, reason?: string) => Promise<void>;
   adminUpdateUserContact: (uid: string, updates: { email?: string; phone?: string }) => Promise<void>;
 }
 
@@ -187,11 +207,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [siteSettings, setSiteSettings] = useState<SiteSettings>(DEFAULT_SITE_SETTINGS);
   const [roles, setRoles] = useState<RoleDefinition[]>(DEFAULT_ROLES);
   const [orders, setOrders] = useState<Order[]>([]);
-  const [referralCodes, setReferralCodes] = useState<ReferralCode[]>([]);
   const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
   const [usersLoading, setUsersLoading] = useState(false);
   const [usersError, setUsersError] = useState<string | null>(null);
-  const [accountChangeRequests, setAccountChangeRequests] = useState<AccountChangeRequest[]>([]);
   const [externalSyncConfig, setExternalSyncConfig] = useState<ExternalSyncConfig>(DEFAULT_EXTERNAL_SYNC);
   const [reviews, setReviews] = useState<Review[]>([]);
   const [reviewsLoaded, setReviewsLoaded] = useState(false);
@@ -218,7 +236,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         generalRes,
         extSyncRes,
         bundlesRes,
-        referralsRes,
         rolesRes,
         storesRes,
         plansRes,
@@ -227,7 +244,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         apiGetDoc<SiteSettings>('site_settings', 'general', false),
         apiGetDoc<ExternalSyncConfig>('site_settings', 'external_sync', false),
         apiGetOffers<Bundle>({ includeInactive: true, storeId: 'all' }),
-        apiQueryCollection<ReferralCode>('referral_codes', {}, false),
         apiQueryCollection<RoleDefinition>('roles', {}, false),
         apiQueryCollection<Store>('stores', {}, false),
         apiQueryCollection<SubscriptionPlanItem>('subscription_plans', {}, false),
@@ -258,10 +274,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const loaded = (Array.isArray(bundlesRes.value) ? bundlesRes.value : []).map((b) => ({ ...b, id: b.id } as Bundle));
         loaded.sort((a, b) => (a.order ?? 99) - (b.order ?? 99));
         setBundles(loaded);
-      }
-
-      if (referralsRes.status === 'fulfilled') {
-        setReferralCodes(referralsRes.value.map((d) => ({ ...d.data, id: d.id } as ReferralCode)));
       }
 
       if (rolesRes.status === 'fulfilled') {
@@ -325,7 +337,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       if (!user) {
         setOrders([]);
         setAllUsers([]);
-        setAccountChangeRequests([]);
         return;
       }
 
@@ -393,23 +404,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUsersError(null);
         setUsersLoading(false);
       }
-
-      // Account change requests
-      tasks.push(
-        (async () => {
-          try {
-            const docs = await apiQueryCollection<AccountChangeRequest>(
-              'account_change_requests',
-              canApproveUsers ? {} : { filters: [{ field: 'uid', op: '==', value: user.uid }] }
-            );
-            const loaded = docs.map((d) => ({ ...d.data, id: d.id } as AccountChangeRequest));
-            loaded.sort((a, b) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
-            setAccountChangeRequests(loaded);
-          } catch (err) {
-            console.warn('Account change requests backend sync notice:', err);
-          }
-        })()
-      );
 
       await Promise.allSettled(tasks);
     },
@@ -502,26 +496,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       });
       await apiSetDoc('site_settings', 'roles_map', rolesMap, true);
 
-      const refSnap = await apiQueryCollection('referral_codes', {});
-      if (refSnap.length === 0) {
-        await apiSetDoc(
-          'referral_codes',
-          'VIDZIKO-KENYA',
-          {
-            code: 'VIDZIKO-KENYA',
-            assignedUserId: null,
-            assignedUserName: 'Official Marketplace Promo',
-            discountPercent: 5,
-            commissionPercent: 2,
-            usageCount: 14,
-            totalEarnings: 820,
-            active: true,
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-          },
-          true
-        );
-      }
-
       try {
         await apiSetDoc(
           'admins',
@@ -543,7 +517,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
             displayName: 'Designated Administrator',
             status: 'approved',
             role: 'super_admin',
-            referralCode: 'VIDZ-ADMIN-01',
             approvedAt: SERVER_TIMESTAMP_SENTINEL,
             createdAt: SERVER_TIMESTAMP_SENTINEL,
           },
@@ -644,7 +617,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       storeId: targetStoreId,
       storeName: targetStoreName,
       discountAmount: typeof orderData.discountAmount === 'number' ? orderData.discountAmount : 0,
-      referralCode: orderData.referralCode || null,
       userId: orderData.userId || null,
       userEmail: orderData.userEmail || null,
     });
@@ -775,7 +747,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     phone?: string;
     role?: string;
     status?: string;
-    referralCode?: string;
     customPermissions?: Partial<PermissionMap>;
   }) => {
     const cleanEmail = normalizeEmail(userData.email);
@@ -800,7 +771,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
           phone: cleanPhone || null,
           role: userData.role || 'user',
           status: userData.status || 'approved',
-          referralCode: userData.referralCode?.trim().toUpperCase() || null,
           customPermissions: userData.customPermissions,
         })
       );
@@ -822,15 +792,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const approveUser = async (
     uid: string,
     role: string,
-    referralCode: string,
     customPermissions?: Partial<PermissionMap>
   ) => {
     try {
-      const cleanCode = referralCode.trim().toUpperCase();
       const updateData: any = {
         status: 'approved',
         role: role || 'user',
-        referralCode: cleanCode || null,
         approvedAt: SERVER_TIMESTAMP_SENTINEL,
         approvedBy: user?.email || 'admin',
       };
@@ -840,31 +807,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       await apiAdminUpdateUser(uid, cleanFirestoreData(updateData));
 
-      if (cleanCode) {
-        const userTarget = allUsers.find((u) => u.uid === uid);
-        await apiSetDoc(
-          'referral_codes',
-          cleanCode,
-          cleanFirestoreData({
-            code: cleanCode,
-            assignedUserId: uid,
-            assignedUserName: userTarget?.displayName || userTarget?.email || 'Approved Agent',
-            discountType: 'fixed',
-            discountAmount: 15,
-            applicableScope: 'all',
-            eligibleBundleIds: [],
-            bundleDiscounts: {},
-            discountPercent: 5,
-            commissionPercent: 3,
-            usageCount: 0,
-            totalEarnings: 0,
-            active: true,
-            createdAt: SERVER_TIMESTAMP_SENTINEL,
-          }),
-          true
-        );
-      }
-
       setAllUsers((prev) =>
         prev.map((u) =>
           u.uid === uid
@@ -872,7 +814,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 ...u,
                 status: 'approved',
                 role: role || 'user',
-                referralCode: cleanCode || u.referralCode,
                 ...(customPermissions ? { customPermissions } : {}),
               }
             : u
@@ -961,7 +902,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const targetAuthEmail = target?.authEmail?.toLowerCase().trim() || null;
 
     setAllUsers((prev) => prev.filter((u) => u.uid !== uid));
-    setAccountChangeRequests((prev) => prev.filter((r) => r.uid !== uid));
 
     Array.from(syncedLookupUidsRef.current).forEach((k) => {
       if (k.startsWith(`${uid}:`)) {
@@ -1008,13 +948,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setBundles((prev) => prev.filter((b) => !delBundleIds.has(b.id)));
       }
 
-      const userReferrals = referralCodes.filter((r) => r.assignedUserId === uid);
-      await Promise.allSettled(
-        userReferrals.map((r) =>
-          apiDeleteDoc('referral_codes', r.id || r.code).catch(() => {})
-        )
-      );
-
       const emailsToClear = new Set<string>();
       const phonesToClear = new Set<string>();
       if (targetEmail) emailsToClear.add(targetEmail);
@@ -1049,6 +982,35 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     let emailTaken = false;
     let phoneTaken = false;
+    let serverEmailMsg: string | undefined;
+    let serverPhoneMsg: string | undefined;
+
+    try {
+      const serverCheck = await apiCheckIdentityAvailability({
+        ...(cleanEmail ? { email: cleanEmail } : {}),
+        ...(cleanPhone ? { phone: cleanPhone } : {}),
+        ...(excludeUid ? { excludeUid } : {}),
+      });
+      emailTaken = Boolean(serverCheck.emailTaken);
+      phoneTaken = Boolean(serverCheck.phoneTaken);
+      serverEmailMsg = serverCheck.emailReason || undefined;
+      serverPhoneMsg = serverCheck.phoneReason || undefined;
+      return {
+        available: !emailTaken && !phoneTaken,
+        emailTaken,
+        phoneTaken,
+        message:
+          emailTaken && phoneTaken
+            ? 'Both this email address and phone number are already used by another active account or store.'
+            : emailTaken
+            ? serverEmailMsg || 'This email address is already linked to another active account or store.'
+            : phoneTaken
+            ? serverPhoneMsg || 'This phone number is already registered to another active account or store.'
+            : undefined,
+      };
+    } catch {
+      // Fallback to loaded state + lookup check if offline
+    }
 
     const isUidActiveInLoadedState = (candidateUid: string): boolean => {
       if (allUsers.some((u) => u.uid === candidateUid)) return true;
@@ -1069,7 +1031,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
 
     if (cleanEmail) {
-      // 1. Check loaded users (for admin)
       if (
         allUsers.some(
           (u) =>
@@ -1080,7 +1041,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         emailTaken = true;
       }
 
-      // 2. Check loaded stores (publicly synced across app)
       if (
         !emailTaken &&
         stores.some(
@@ -1094,26 +1054,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         emailTaken = true;
       }
 
-      // 3. Check pending account change requests
-      if (
-        !emailTaken &&
-        accountChangeRequests.some(
-          (req) =>
-            req.status === 'pending' &&
-            req.uid !== excludeUid &&
-            (!isAdmin || allUsers.length === 0 || allUsers.some((u) => u.uid === req.uid)) &&
-            normalizeEmail(req.newEmail) === cleanEmail
-        )
-      ) {
-        emailTaken = true;
-      }
-
-      // 4. Check Firestore hashed account lookup
       if (!emailTaken) {
         const lookup = await getAccountLookup('email', cleanEmail);
         if (lookup && lookup.active !== false && lookup.uid !== excludeUid) {
           if (isAdmin && allUsers.length > 0 && !isUidActiveInLoadedState(lookup.uid)) {
-            // Orphaned lookup from a previously deleted account — clean it up instead of blocking
             await removeAccountLookup('email', cleanEmail);
           } else {
             emailTaken = true;
@@ -1121,7 +1065,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      // 5. Direct backend database query fallback against stores
       if (!emailTaken) {
         try {
           const [q1, q2] = await Promise.all([
@@ -1149,12 +1092,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     if (cleanPhone) {
-      // 1. Check loaded users (for admin)
       if (allUsers.some((u) => u.uid !== excludeUid && normalizePhone(u.phone) === cleanPhone)) {
         phoneTaken = true;
       }
 
-      // 2. Check loaded stores
       if (
         !phoneTaken &&
         stores.some(
@@ -1168,21 +1109,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         phoneTaken = true;
       }
 
-      // 3. Check pending account change requests
-      if (
-        !phoneTaken &&
-        accountChangeRequests.some(
-          (req) =>
-            req.status === 'pending' &&
-            req.uid !== excludeUid &&
-            (!isAdmin || allUsers.length === 0 || allUsers.some((u) => u.uid === req.uid)) &&
-            normalizePhone(req.newPhone) === cleanPhone
-        )
-      ) {
-        phoneTaken = true;
-      }
-
-      // 4. Check Firestore hashed account lookup
       if (!phoneTaken) {
         const lookup = await getAccountLookup('phone', cleanPhone);
         if (lookup && lookup.active !== false && lookup.uid !== excludeUid) {
@@ -1197,11 +1123,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     let message: string | undefined;
     if (emailTaken && phoneTaken) {
-      message = 'Both this email address and phone number are already used by another account. Submission denied.';
+      message = 'Both this email address and phone number are already used by another active account or store. Submission denied.';
     } else if (emailTaken) {
-      message = 'This email address is already registered to another account. Submission denied.';
+      message = serverEmailMsg || 'This email address is already linked to another active account or store. Submission denied.';
     } else if (phoneTaken) {
-      message = 'This phone number is already used by another account. Submission denied.';
+      message = serverPhoneMsg || 'This phone number is already used by another active account or store. Submission denied.';
     }
 
     return {
@@ -1212,90 +1138,53 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
-  const submitAccountChangeRequest = async (params: {
-    newEmail?: string;
-    newPhone?: string;
-    reason?: string;
-  }): Promise<{ success: boolean; message: string; requestId?: string }> => {
+  const requestContactChangeOtp = async (
+    params:
+      | { type: 'email'; newEmail: string; confirmEmail: string }
+      | { type: 'phone'; newPhone: string }
+      | { type: 'store_name'; storeId: string; newStoreName: string }
+  ) => {
     if (!user) {
-      throw new Error('You must be logged in to submit an email or phone change request.');
+      throw new Error('You must be signed in to verify and update your account or store details.');
     }
+    return apiRequestContactChangeOtp(params);
+  };
 
-    const rawEmail = (params.newEmail || '').trim();
-    const rawPhone = (params.newPhone || '').trim();
-    const cleanNewEmail = rawEmail ? normalizeEmail(rawEmail) : '';
-    const cleanNewPhone = rawPhone ? normalizePhone(rawPhone) : '';
-
-    if (!cleanNewEmail && !rawPhone) {
-      throw new Error('Please enter a new email address, a new phone number, or both.');
+  const verifyContactChangeOtp = async (
+    params:
+      | { type: 'email'; newEmail: string; code: string }
+      | { type: 'phone'; newPhone: string; code: string }
+      | { type: 'store_name'; storeId: string; newStoreName: string; code: string }
+  ) => {
+    if (!user) {
+      throw new Error('You must be signed in to complete this change.');
     }
-
-    if (cleanNewEmail && !isValidEmailFormat(cleanNewEmail)) {
-      throw new Error('Please enter a valid email address.');
+    const res = await apiVerifyContactChangeOtp(params);
+    if (res.type === 'store_name') {
+      if (res.storeId === 'main_hub' && res.newStoreName) {
+        setSiteSettings((prev) => ({ ...prev, title: res.newStoreName! }));
+      } else if (res.storeId && res.newStoreName) {
+        setStores((prev) =>
+          prev.map((s) =>
+            s.id === res.storeId ? { ...s, name: res.newStoreName! } : s
+          )
+        );
+      }
     }
-    if (rawPhone && !isValidPhoneFormat(rawPhone)) {
-      throw new Error('Please enter a valid phone number (9 to 15 digits).');
-    }
-
-    const currentEmail = normalizeEmail(userProfile?.email || user.email);
-    const currentPhone = (userProfile?.phone || '').trim();
-
-    if (cleanNewEmail && cleanNewEmail === currentEmail && !rawPhone) {
-      throw new Error('The entered email is already your current login email.');
-    }
-    if (rawPhone && normalizePhone(rawPhone) === normalizePhone(currentPhone) && !cleanNewEmail) {
-      throw new Error('The entered phone number is already your current phone number.');
-    }
-    if (
-      cleanNewEmail &&
-      rawPhone &&
-      cleanNewEmail === currentEmail &&
-      normalizePhone(rawPhone) === normalizePhone(currentPhone)
-    ) {
-      throw new Error('Both entered email and phone number match your current account details.');
-    }
-
-    // Strictly verify that neither email nor phone exists on another account
-    const check = await checkIdentityAvailability(
-      cleanNewEmail || undefined,
-      rawPhone || undefined,
-      user.uid
-    );
-    if (!check.available) {
-      throw new Error(
-        check.message || 'Entered email or phone number is already used by another account. Submission denied.'
-      );
-    }
-
-    const reqId = `acr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const payload = cleanFirestoreData({
-      id: reqId,
-      uid: user.uid,
-      requesterName: userProfile?.displayName || user.displayName || currentEmail.split('@')[0],
-      currentEmail,
-      currentPhone: currentPhone || null,
-      newEmail: cleanNewEmail || null,
-      newPhone: rawPhone || null,
-      normalizedNewEmail: cleanNewEmail || null,
-      normalizedNewPhone: cleanNewPhone || null,
-      reason: params.reason?.trim() || null,
-      status: 'pending' as const,
-      createdAt: SERVER_TIMESTAMP_SENTINEL,
-      updatedAt: SERVER_TIMESTAMP_SENTINEL,
-    });
-
-    try {
-      await apiSetDoc('account_change_requests', reqId, payload, false);
-      await syncOrdersAndPrivateData();
-      return {
-        success: true,
-        requestId: reqId,
-        message: 'Your change request has been verified and submitted to the administrator for approval.',
-      };
-    } catch (err) {
-      handleFirestoreError(err, OperationType.CREATE, `account_change_requests/${reqId}`);
-      throw err;
-    }
+    await Promise.allSettled([refreshProfile(), syncPublicData(), syncOrdersAndPrivateData()]);
+    return {
+      success: res.success,
+      type: res.type,
+      user: res.user,
+      updatedStoresCount: res.updatedStoresCount,
+      loginLink: res.loginLink,
+      oldEmailDeleted: res.oldEmailDeleted,
+      storeId: res.storeId,
+      newStoreName: res.newStoreName,
+      siteTitle: res.siteTitle,
+      store: res.store,
+      message: res.message,
+    };
   };
 
   const syncUserEmailAndPhoneInDb = async (
@@ -1376,10 +1265,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (_) {}
 
     if (cleanNewEmail && oldEmail && oldEmail !== finalEmail) {
-      await revokeAccountLookup('email', oldEmail, uid);
+      await removeAccountLookup('email', oldEmail);
     }
     if (cleanNewEmail && preservedAuthEmail && preservedAuthEmail !== finalEmail && preservedAuthEmail !== oldEmail) {
-      await revokeAccountLookup('email', preservedAuthEmail, uid);
+      await removeAccountLookup('email', preservedAuthEmail);
     }
     if (rawNewPhone !== undefined && oldPhone && normalizePhone(oldPhone) !== normalizePhone(finalPhone)) {
       await removeAccountLookup('phone', oldPhone);
@@ -1516,46 +1405,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       currentPassword: params.currentPassword,
     });
 
-    const priorPending = accountChangeRequests.filter((r) => r.uid === user.uid && r.status === 'pending');
-    for (const req of priorPending) {
-      try {
-        await apiUpdateDoc(
-          'account_change_requests',
-          req.id,
-          cleanFirestoreData({
-            status: 'approved',
-            reviewedBy: 'self-verified',
-            reviewedAt: SERVER_TIMESTAMP_SENTINEL,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          })
-        );
-      } catch (_) {}
-    }
-
-    const reqId = `acr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    const auditPayload = cleanFirestoreData({
-      id: reqId,
-      uid: user.uid,
-      requesterName: (userProfile?.displayName || user.displayName || currentEmail.split('@')[0]).slice(0, 100),
-      currentEmail,
-      currentPhone: currentPhone || null,
-      newEmail: cleanNewEmail || null,
-      newPhone: rawPhone || null,
-      normalizedNewEmail: cleanNewEmail || null,
-      normalizedNewPhone: cleanNewPhone || null,
-      reason: params.reason?.trim()?.slice(0, 300) || null,
-      status: 'approved' as const,
-      reviewedBy: 'self-verified',
-      reviewedAt: SERVER_TIMESTAMP_SENTINEL,
-      createdAt: SERVER_TIMESTAMP_SENTINEL,
-      updatedAt: SERVER_TIMESTAMP_SENTINEL,
-    });
-    try {
-      await apiSetDoc('account_change_requests', reqId, auditPayload, false);
-    } catch (err) {
-      console.warn('Self-change audit log notice:', err);
-    }
-
     await Promise.allSettled([syncPublicData(), syncOrdersAndPrivateData()]);
 
     const updatedParts: string[] = [];
@@ -1574,66 +1423,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   };
 
-  const approveAccountChangeRequest = async (requestId: string) => {
-    let targetReq = accountChangeRequests.find((r) => r.id === requestId);
-    if (!targetReq) {
-      try {
-        const snap = await apiGetDoc<AccountChangeRequest>('account_change_requests', requestId);
-        if (snap.exists && snap.data) {
-          targetReq = { ...snap.data, id: snap.id } as AccountChangeRequest;
-        }
-      } catch (err) {
-        handleFirestoreError(err, OperationType.GET, `account_change_requests/${requestId}`);
-        throw err;
-      }
-    }
-    if (!targetReq) {
-      throw new Error('Change request record not found.');
-    }
-
-    await syncUserEmailAndPhoneInDb(targetReq.uid, {
-      newEmail: targetReq.newEmail || undefined,
-      newPhone: targetReq.newPhone || undefined,
-    });
-
-    try {
-      await apiUpdateDoc(
-        'account_change_requests',
-        requestId,
-        cleanFirestoreData({
-          status: 'approved',
-          reviewedBy: userProfile?.email || user?.email || 'admin',
-          reviewedAt: SERVER_TIMESTAMP_SENTINEL,
-          updatedAt: SERVER_TIMESTAMP_SENTINEL,
-        })
-      );
-      await syncOrdersAndPrivateData();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `account_change_requests/${requestId}`);
-      throw err;
-    }
-  };
-
-  const rejectAccountChangeRequest = async (requestId: string, reason?: string) => {
-    try {
-      await apiUpdateDoc(
-        'account_change_requests',
-        requestId,
-        cleanFirestoreData({
-          status: 'rejected',
-          rejectionReason: reason?.trim() || null,
-          reviewedBy: userProfile?.email || user?.email || 'admin',
-          reviewedAt: SERVER_TIMESTAMP_SENTINEL,
-          updatedAt: SERVER_TIMESTAMP_SENTINEL,
-        })
-      );
-      await syncOrdersAndPrivateData();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.UPDATE, `account_change_requests/${requestId}`);
-      throw err;
-    }
-  };
-
   const adminUpdateUserContact = async (
     uid: string,
     updates: { email?: string; phone?: string }
@@ -1649,85 +1438,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
   };
 
-  const saveReferralCode = async (refData: Partial<ReferralCode>) => {
-    if (!refData.code) return;
-    const cleanCode = refData.code.trim().toUpperCase();
-    try {
-      await apiSetDoc(
-        'referral_codes',
-        cleanCode,
-        cleanFirestoreData({
-          code: cleanCode,
-          assignedUserId: refData.assignedUserId || null,
-          assignedUserName: refData.assignedUserName || 'Direct Code',
-          discountType: 'fixed',
-          discountAmount: Number(refData.discountAmount ?? 10),
-          applicableScope: refData.applicableScope || 'all',
-          eligibleBundleIds: Array.isArray(refData.eligibleBundleIds) ? refData.eligibleBundleIds : [],
-          bundleDiscounts: refData.bundleDiscounts || {},
-          discountPercent: Number(refData.discountPercent ?? 5),
-          commissionPercent: Number(refData.commissionPercent ?? 3),
-          usageCount: Number(refData.usageCount ?? 0),
-          totalEarnings: Number(refData.totalEarnings ?? 0),
-          active: refData.active ?? true,
-          expiresAt: refData.expiresAt || null,
-          createdAt: SERVER_TIMESTAMP_SENTINEL,
-        }),
-        true
-      );
-      await syncPublicData();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.WRITE, `referral_codes/${cleanCode}`);
-      throw err;
-    }
-  };
-
-  const deleteReferralCode = async (codeOrId: string) => {
-    const clean = codeOrId.trim();
-    const upper = clean.toUpperCase();
-    setReferralCodes((prev) => prev.filter((r) => r.id !== clean && r.code !== upper));
-    try {
-      try {
-        await apiDeleteDoc('referral_codes', clean);
-      } catch {}
-      const snap = await apiQueryCollection('referral_codes', {
-        filters: [{ field: 'code', op: '==', value: upper }],
-      });
-      for (const d of snap) {
-        await apiDeleteDoc('referral_codes', d.id);
-      }
-      await syncPublicData();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, `referral_codes/${clean}`);
-      throw err;
-    }
-  };
-
-  const clearAllReferralCodes = async () => {
-    setReferralCodes([]);
-    try {
-      const snap = await apiQueryCollection('referral_codes', {});
-      await Promise.allSettled(snap.map((d) => apiDeleteDoc('referral_codes', d.id)));
-      await syncPublicData();
-    } catch (err) {
-      handleFirestoreError(err, OperationType.DELETE, 'referral_codes');
-      throw err;
-    }
-  };
-
   const wipeAllSystemContents = async () => {
     setBundles([]);
-    setReferralCodes([]);
     try {
-      const [bundleSnap, refSnap] = await Promise.all([
-        apiQueryCollection('bundles', {}),
-        apiQueryCollection('referral_codes', {}),
-      ]);
-      const deletions = [
-        ...bundleSnap.map((d) => apiDeleteDoc('bundles', d.id)),
-        ...refSnap.map((d) => apiDeleteDoc('referral_codes', d.id)),
-      ];
-      await Promise.allSettled(deletions);
+      const bundleSnap = await apiQueryCollection('bundles', {});
+      await Promise.allSettled(bundleSnap.map((d) => apiDeleteDoc('bundles', d.id)));
       await syncPublicData();
     } catch (err) {
       console.warn('Wipe all system contents error:', err);
@@ -1754,86 +1469,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       handleFirestoreError(err, OperationType.DELETE, `roles/${roleId}`);
       throw err;
     }
-  };
-
-  const validateReferralCode = async (
-    code: string
-  ): Promise<{
-    valid: boolean;
-    discountAmount: number;
-    discountPercent: number;
-    codeObj?: ReferralCode;
-    message?: string;
-  }> => {
-    const clean = code.trim().toUpperCase();
-    if (!clean) {
-      return { valid: false, discountAmount: 0, discountPercent: 0, message: 'Please enter a referral code.' };
-    }
-
-    const found = referralCodes.find((r) => r.code === clean && r.active);
-    if (found) {
-      if (found.expiresAt) {
-        const expDate = new Date(found.expiresAt);
-        if (!isNaN(expDate.getTime()) && expDate.getTime() < Date.now()) {
-          return {
-            valid: false,
-            discountAmount: 0,
-            discountPercent: 0,
-            message: `Referral code ${clean} expired on ${expDate.toLocaleDateString()}.`,
-          };
-        }
-      }
-      const discountAmt = typeof found.discountAmount === 'number'
-        ? found.discountAmount
-        : (found.discountPercent ? found.discountPercent * 2 : 10);
-      return {
-        valid: true,
-        discountAmount: discountAmt,
-        discountPercent: found.discountPercent || 5,
-        codeObj: found,
-      };
-    }
-
-    try {
-      const snap = await apiQueryCollection<ReferralCode>('referral_codes', {
-        filters: [{ field: 'code', op: '==', value: clean }],
-        limitCount: 1,
-      });
-      if (snap.length > 0) {
-        const item = { ...snap[0].data, id: snap[0].id } as ReferralCode;
-        if (item.active) {
-          if (item.expiresAt) {
-            const expDate = new Date(item.expiresAt);
-            if (!isNaN(expDate.getTime()) && expDate.getTime() < Date.now()) {
-              return {
-                valid: false,
-                discountAmount: 0,
-                discountPercent: 0,
-                message: `Referral code ${clean} expired on ${expDate.toLocaleDateString()}.`,
-              };
-            }
-          }
-          const discountAmt = typeof item.discountAmount === 'number'
-            ? item.discountAmount
-            : (item.discountPercent ? item.discountPercent * 2 : 10);
-          return {
-            valid: true,
-            discountAmount: discountAmt,
-            discountPercent: item.discountPercent || 5,
-            codeObj: item,
-          };
-        }
-      }
-    } catch (e) {
-      console.warn('Referral check notice:', e);
-    }
-
-    return {
-      valid: false,
-      discountAmount: 0,
-      discountPercent: 0,
-      message: 'Invalid referral code. Only official system-generated active codes are accepted.',
-    };
   };
 
   const saveExternalSyncConfig = async (config: ExternalSyncConfig) => {
@@ -2075,7 +1710,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     setStores((prev) => prev.filter((s) => s.id !== storeId && s.slug !== storeId));
     if (effectiveOwnerUid) {
-      setAccountChangeRequests((prev) => prev.filter((r) => r.uid !== effectiveOwnerUid));
       Array.from(syncedLookupUidsRef.current).forEach((k) => {
         if (k.startsWith(`${effectiveOwnerUid}:`)) {
           syncedLookupUidsRef.current.delete(k);
@@ -2095,12 +1729,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
         try {
           await apiDeleteDoc('deleted_accounts', effectiveOwnerUid);
-        } catch (_) {}
-        try {
-          const reqDocs = await apiQueryCollection('account_change_requests', {
-            filters: [{ field: 'uid', op: '==', value: effectiveOwnerUid }],
-          });
-          await Promise.allSettled(reqDocs.map((d) => apiDeleteDoc('account_change_requests', d.id)));
         } catch (_) {}
       }
 
@@ -2502,7 +2130,6 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         siteSettings,
         roles,
         orders,
-        referralCodes,
         allUsers,
         usersLoading,
         usersError,
@@ -2533,13 +2160,9 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         suspendUser,
         activateUser,
         deleteUser,
-        saveReferralCode,
-        deleteReferralCode,
-        clearAllReferralCodes,
         wipeAllSystemContents,
         saveRole,
         deleteRole,
-        validateReferralCode,
         seedDefaultData,
         createStore,
         updateStore,
@@ -2561,12 +2184,10 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         getBundleRatingSummary,
         saveExternalSyncConfig,
         fetchAndSyncExternalBundles,
-        accountChangeRequests,
         checkIdentityAvailability,
-        submitAccountChangeRequest,
+        requestContactChangeOtp,
+        verifyContactChangeOtp,
         applyImmediateAccountChange,
-        approveAccountChangeRequest,
-        rejectAccountChangeRequest,
         adminUpdateUserContact,
       }}
     >

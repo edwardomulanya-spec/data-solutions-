@@ -23,6 +23,12 @@ import {
   isStoreSubscriptionActiveNow,
   enforceExpiredStoreSubscriptions,
   recordStoreSubscriptionActivation,
+  PAYMENT_EXPIRY_WINDOW_MS,
+  parsePaymentTimestampMs,
+  isPaymentRequestExpired,
+  expireStalePendingPayments,
+  checkGlobalEmailConflict,
+  checkGlobalPhoneConflict,
   type CallerContext,
 } from './sqliteGateway.js';
 import {
@@ -47,6 +53,12 @@ import {
   syncFirebaseAuthUsersToSqlite,
   removeUserCredentialFromSqlite,
   updateUserCredentialEmailInSqlite,
+  revokeAccountLookupInSqlite,
+  deleteAccountLookupFromSqlite,
+  deleteAllAccountLookupsForUid,
+  updateFirebaseEmailIfConfigured,
+  deleteFirebaseUserIfConfigured,
+  normalizeSqlitePhone,
   issueSignedActionToken,
   verifySignedActionToken,
   updateFirebasePasswordIfConfigured,
@@ -58,6 +70,7 @@ import {
   SYSTEM_SMTP_SECURE,
   SYSTEM_FROM_NAME,
   SMTP_CONFIG_DOC_ID,
+  OFFICIAL_EMAIL_BUTTON_URL,
   resolveSmtpConfig,
   buildMaskedSmtpSummary,
   encryptGmailAppPassword,
@@ -67,9 +80,14 @@ import {
   createAndSendEmailOtp,
   verifyEmailOtpCode,
   buildStoreDocumentsEmailHtml,
+  buildAccountDetailsEmailHtml,
+  buildDailySalesReportEmailHtml,
+  buildAdminBroadcastEmailHtml,
   maskEmailAddress,
   type EmailAttachmentPayload,
   type OtpPurpose,
+  type NotificationCardTheme,
+  type DailySalesReportLineItem,
 } from './emailAndNotifyService.js';
 import { validateHarshPassword } from '../lib/passwordPolicy.js';
 import {
@@ -112,6 +130,128 @@ const MIGRATED_ORDER_IDS = new Map<string, string>();
 const AIRTIME_DISPATCH_LOCKS = new Map<string, Promise<any>>();
 const LOGIN_FAILURE_WINDOWS = new Map<string, { count: number; resetAt: number }>();
 
+function cleanupExpiredInMemoryPaymentSessions(nowMs = Date.now()): void {
+  const nowIso = new Date(nowMs).toISOString();
+  const expiryReason = 'Payment was not completed within 2 hours and has been marked as failed.';
+  for (const [key, sess] of PAYMENT_SESSIONS.entries()) {
+    if (!sess || sess.status !== 'pending') continue;
+    if (isPaymentRequestExpired(sess.createdAt, sess.updatedAt, nowMs)) {
+      sess.status = 'failed';
+      sess.failureMessage = sess.failureMessage || expiryReason;
+      sess.expiredAfter2Hours = true;
+      sess.updatedAt = nowIso;
+      PAYMENT_SESSIONS.set(key, sess);
+    }
+  }
+}
+
+export function runPendingPaymentExpirySweep(): number {
+  const count = expireStalePendingPayments();
+  cleanupExpiredInMemoryPaymentSessions();
+  return count;
+}
+
+function checkPaymentWindowExpiredAfter2Hours(params: {
+  orderId?: string | null;
+  checkoutRequestId?: string | null;
+  paymentId?: string | null;
+}): { expired: boolean; alreadyCompleted: boolean; createdAtMs: number | null } {
+  const nowMs = Date.now();
+  const db = getSqliteDb();
+  const cleanOrderId = String(params.orderId || '').trim();
+  const cleanCheckoutId = String(params.checkoutRequestId || '').trim();
+  const cleanPaymentId = String(params.paymentId || '').trim();
+
+  let alreadyCompleted = false;
+  let alreadyExpiredFlag = false;
+  let earliestCreatedMs: number | null = null;
+
+  const trackCreated = (val: any, fallbackIso?: string | null) => {
+    const ms = parsePaymentTimestampMs(val, fallbackIso);
+    if (Number.isFinite(ms) && (earliestCreatedMs === null || ms < earliestCreatedMs)) {
+      earliestCreatedMs = ms;
+    }
+  };
+
+  try {
+    if (cleanPaymentId) {
+      const pRow = db
+        .prepare('SELECT status, created_at, data_json FROM payments WHERE id = ? LIMIT 1')
+        .get(cleanPaymentId) as { status?: string; created_at?: string; data_json?: string } | undefined;
+      if (pRow) {
+        const pData = pRow.data_json ? JSON.parse(pRow.data_json) : {};
+        if (String(pRow.status || pData.status || '').toUpperCase() === 'SUCCESSFUL') alreadyCompleted = true;
+        if (pData.expiredAfter2Hours) alreadyExpiredFlag = true;
+        trackCreated(pData.createdAt, pRow.created_at);
+      }
+    }
+    if (cleanCheckoutId) {
+      const pByCk = db
+        .prepare('SELECT status, created_at, data_json FROM payments WHERE checkout_request_id = ? LIMIT 1')
+        .get(cleanCheckoutId) as { status?: string; created_at?: string; data_json?: string } | undefined;
+      if (pByCk) {
+        const pData = pByCk.data_json ? JSON.parse(pByCk.data_json) : {};
+        if (String(pByCk.status || pData.status || '').toUpperCase() === 'SUCCESSFUL') alreadyCompleted = true;
+        if (pData.expiredAfter2Hours) alreadyExpiredFlag = true;
+        trackCreated(pData.createdAt, pByCk.created_at);
+      }
+      const cbRow = db
+        .prepare('SELECT status, callback_confirmed, created_at, data_json FROM payment_callbacks WHERE checkout_request_id = ? LIMIT 1')
+        .get(cleanCheckoutId) as { status?: string; callback_confirmed?: number; created_at?: string; data_json?: string } | undefined;
+      if (cbRow) {
+        const cbData = cbRow.data_json ? JSON.parse(cbRow.data_json) : {};
+        if (cbRow.callback_confirmed && String(cbRow.status || cbData.status || '').toLowerCase() === 'completed') {
+          alreadyCompleted = true;
+        }
+        if (cbData.expiredAfter2Hours) alreadyExpiredFlag = true;
+        trackCreated(cbData.createdAt, cbRow.created_at);
+      }
+    }
+    if (cleanOrderId) {
+      const pByOrd = db
+        .prepare('SELECT status, created_at, data_json FROM payments WHERE order_id = ? ORDER BY created_at ASC LIMIT 1')
+        .get(cleanOrderId) as { status?: string; created_at?: string; data_json?: string } | undefined;
+      if (pByOrd) {
+        const pData = pByOrd.data_json ? JSON.parse(pByOrd.data_json) : {};
+        if (String(pByOrd.status || pData.status || '').toUpperCase() === 'SUCCESSFUL') alreadyCompleted = true;
+        if (pData.expiredAfter2Hours) alreadyExpiredFlag = true;
+        trackCreated(pData.createdAt, pByOrd.created_at);
+      }
+      const ordRow = db
+        .prepare('SELECT status, callback_confirmed, created_at, data_json FROM orders WHERE id = ? LIMIT 1')
+        .get(cleanOrderId) as { status?: string; callback_confirmed?: number; created_at?: string; data_json?: string } | undefined;
+      if (ordRow) {
+        const oData = ordRow.data_json ? JSON.parse(ordRow.data_json) : {};
+        if (ordRow.callback_confirmed && String(ordRow.status || oData.status || '').toLowerCase() === 'completed') {
+          alreadyCompleted = true;
+        }
+        if (oData.expiredAfter2Hours) alreadyExpiredFlag = true;
+        trackCreated(oData.createdAt, ordRow.created_at);
+      }
+    }
+  } catch {
+    // Ignore parse errors
+  }
+
+  if (cleanOrderId && PAYMENT_SESSIONS.has(cleanOrderId)) {
+    const sess = PAYMENT_SESSIONS.get(cleanOrderId);
+    if (sess?.status === 'completed' && sess?.callbackConfirmed) alreadyCompleted = true;
+    if (sess?.expiredAfter2Hours) alreadyExpiredFlag = true;
+    trackCreated(sess?.createdAt);
+  }
+
+  if (alreadyCompleted) {
+    return { expired: false, alreadyCompleted: true, createdAtMs: earliestCreatedMs };
+  }
+
+  const expiredByAge = earliestCreatedMs !== null && nowMs - earliestCreatedMs >= PAYMENT_EXPIRY_WINDOW_MS;
+  return {
+    expired: alreadyExpiredFlag || expiredByAge,
+    alreadyCompleted: false,
+    createdAtMs: earliestCreatedMs,
+  };
+}
+
 function getClientIpAddress(req: IncomingMessage): string {
   const fwd = req.headers['x-forwarded-for'];
   const raw = Array.isArray(fwd) ? fwd[0] : typeof fwd === 'string' ? fwd.split(',')[0] : '';
@@ -149,7 +289,7 @@ function clearLoginFailures(key: string): void {
 function parseEmailAttachmentsFromBody(rawList: unknown): EmailAttachmentPayload[] {
   if (!Array.isArray(rawList)) return [];
   const out: EmailAttachmentPayload[] = [];
-  for (const item of rawList.slice(0, 4)) {
+  for (const item of rawList.slice(0, 6)) {
     if (!item || typeof item !== 'object') continue;
     const rawName = String((item as any).filename || 'document').replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 80);
     const dataUrl = String((item as any).dataUrl || '').trim();
@@ -222,7 +362,6 @@ async function ensureUserProfileForAuth(params: {
       authProvider: params.authProvider || 'password',
       status: 'approved',
       role: isSuper ? 'super_admin' : isStoreOwner ? 'store_owner' : 'user',
-      referralCode: isSuper ? 'VIDZ-SUPER-01' : null,
       accountIntent: isStoreOwner ? 'store_owner' : 'customer',
       storeId: matchedStore?.id || null,
       storeSlug: matchedStore?.data?.slug || null,
@@ -1870,32 +2009,6 @@ async function applyConfirmedOrderMetricsOnce(orderData: Record<string, any>, or
     }).catch(() => {});
   }
 
-  if (orderData.referralCode) {
-    const upperCode = String(orderData.referralCode).trim().toUpperCase();
-    const matchedRefs = await dbQueryCollection(
-      'referral_codes',
-      { filters: [{ field: 'code', op: '==', value: upperCode }], limitCount: 1 },
-      null,
-      { system: true }
-    ).catch(() => []);
-    if (matchedRefs.length > 0) {
-      const target = matchedRefs[0];
-      const commPct = Number(target.data?.commissionPercent || 0);
-      const commAmt = Math.round((amount * commPct) / 100);
-      await dbUpdateDoc(
-        'referral_codes',
-        target.id,
-        {
-          usageCount: (Number(target.data?.usageCount) || 0) + 1,
-          totalEarnings: (Number(target.data?.totalEarnings) || 0) + commAmt,
-          updatedAt: { __serverTimestamp: true },
-        },
-        null,
-        { system: true }
-      ).catch(() => {});
-    }
-  }
-
   await dbUpdateDoc(
     'orders',
     orderId,
@@ -1988,7 +2101,6 @@ async function promoteOrderToMpesaReceipt(
     quantity: Number(baseDoc.quantity || 1),
     unitPrice: Number(baseDoc.unitPrice ?? resolvedAmount),
     amount: resolvedAmount > 0 ? resolvedAmount : 1,
-    referralCode: baseDoc.referralCode ?? null,
     discountAmount: typeof baseDoc.discountAmount === 'number' ? baseDoc.discountAmount : 0,
     paymentMethodType:
       baseDoc.paymentMethodType === 'paybill' || cbData?.paymentMethodType === 'paybill' ? 'paybill' : 'till',
@@ -2299,7 +2411,6 @@ function formatDarajaErrorMessage(
 async function computeAuthoritativeOrderPricing(params: {
   bundleId?: string | null;
   category?: string | null;
-  referralCode?: string | null;
   submittedAmount?: number;
   quantity?: number;
 }): Promise<{
@@ -2311,7 +2422,6 @@ async function computeAuthoritativeOrderPricing(params: {
   network?: string;
   category?: string;
   storeId?: string | null;
-  appliedReferralCode: string | null;
 }> {
   const qty = Math.max(1, Math.min(20, Math.round(Number(params.quantity || 1))));
   let unitPrice = Number(params.submittedAmount || 0);
@@ -2373,47 +2483,8 @@ async function computeAuthoritativeOrderPricing(params: {
   }
 
   const grossAmount = Math.round(unitPrice * qty);
-  let discountAmount = 0;
-  let appliedReferralCode: string | null = null;
-
-  if (params.referralCode) {
-    const upperCode = String(params.referralCode).trim().toUpperCase();
-    if (upperCode) {
-      const matched = await dbQueryCollection(
-        'referral_codes',
-        { filters: [{ field: 'code', op: '==', value: upperCode }], limitCount: 1 },
-        null,
-        { system: true }
-      ).catch(() => []);
-      if (matched.length > 0) {
-        const ref = matched[0].data || {};
-        const isExpired = ref.expiresAt ? new Date(ref.expiresAt).getTime() < Date.now() : false;
-        const eligible =
-          ref.active !== false &&
-          !isExpired &&
-          (ref.applicableScope !== 'selected' ||
-            !cleanBundleId ||
-            (Array.isArray(ref.eligibleBundleIds) && ref.eligibleBundleIds.includes(cleanBundleId)));
-        if (eligible) {
-          appliedReferralCode = upperCode;
-          const specific =
-            cleanBundleId && ref.bundleDiscounts && typeof ref.bundleDiscounts[cleanBundleId] === 'number'
-              ? Number(ref.bundleDiscounts[cleanBundleId])
-              : null;
-          if (specific !== null && specific >= 0) {
-            discountAmount = specific;
-          } else if (typeof ref.discountAmount === 'number' && ref.discountAmount > 0) {
-            discountAmount = ref.discountAmount;
-          } else if (typeof ref.discountPercent === 'number' && ref.discountPercent > 0) {
-            discountAmount = Math.round((grossAmount * ref.discountPercent) / 100);
-          }
-          discountAmount = Math.max(0, Math.min(discountAmount, grossAmount - 1));
-        }
-      }
-    }
-  }
-
-  const finalAmount = Math.max(1, grossAmount - discountAmount);
+  const discountAmount = 0;
+  const finalAmount = Math.max(1, grossAmount);
   return {
     unitPrice,
     quantity: qty,
@@ -2423,8 +2494,370 @@ async function computeAuthoritativeOrderPricing(params: {
     network: resolvedNetwork,
     category: resolvedCategory,
     storeId: resolvedStoreId,
-    appliedReferralCode,
   };
+}
+
+function getNairobiDateStr(nowMs = Date.now()): string {
+  return new Date(nowMs + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
+}
+
+function getNairobiHour(nowMs = Date.now()): number {
+  return new Date(nowMs + 3 * 60 * 60 * 1000).getUTCHours();
+}
+
+function getNairobiDayUtcBounds(dateStr: string): { dateStr: string; startIso: string; endIso: string } {
+  const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : getNairobiDateStr();
+  const midnightUtcMs = Date.parse(`${cleanDate}T00:00:00.000Z`) - 3 * 60 * 60 * 1000;
+  const startMs = Number.isFinite(midnightUtcMs) ? midnightUtcMs : Date.now() - 24 * 60 * 60 * 1000;
+  return {
+    dateStr: cleanDate,
+    startIso: new Date(startMs).toISOString(),
+    endIso: new Date(startMs + 24 * 60 * 60 * 1000).toISOString(),
+  };
+}
+
+async function sendDailySalesAndCommissionReportForUser(params: {
+  targetUid: string;
+  dateStr?: string;
+  siteOrigin?: string;
+  force?: boolean;
+  sendInAppNotification?: boolean;
+}): Promise<{
+  emailSent: boolean;
+  skipped?: boolean;
+  recipient: string;
+  reportDate: string;
+  message: string;
+  summary: {
+    totalOrders: number;
+    totalSalesAmount: number;
+    totalCommissionEarned: number;
+    walletAvailable: number;
+  };
+}> {
+  await ensureSqliteReady();
+  const db = getSqliteDb();
+  const { dateStr, startIso, endIso } = getNairobiDayUtcBounds(params.dateStr || getNairobiDateStr());
+
+  const userRow = db
+    .prepare('SELECT uid, email, display_name, data_json FROM users WHERE uid = ? LIMIT 1')
+    .get(params.targetUid) as
+    | { uid: string; email: string; display_name: string; data_json: string }
+    | undefined;
+
+  let userData: Record<string, any> = {};
+  if (userRow?.data_json) {
+    try {
+      userData = JSON.parse(userRow.data_json);
+    } catch {}
+  }
+
+  const storeRows = db
+    .prepare(
+      'SELECT id, slug, name, owner_uid, owner_email, contact_email, data_json FROM stores WHERE owner_uid = ? OR LOWER(owner_email) = LOWER(?)'
+    )
+    .all(params.targetUid, userRow?.email || '') as Array<{
+    id: string;
+    slug: string;
+    name: string;
+    owner_uid: string;
+    owner_email: string;
+    contact_email: string | null;
+    data_json: string;
+  }>;
+
+  const recipientEmail = String(
+    userRow?.email || storeRows[0]?.owner_email || storeRows[0]?.contact_email || ''
+  )
+    .trim()
+    .toLowerCase();
+
+  if (!recipientEmail || !recipientEmail.includes('@')) {
+    return {
+      emailSent: false,
+      skipped: true,
+      recipient: '',
+      reportDate: dateStr,
+      message: 'No valid email address found on this account.',
+      summary: { totalOrders: 0, totalSalesAmount: 0, totalCommissionEarned: 0, walletAvailable: 0 },
+    };
+  }
+
+  if (!params.force) {
+    const alreadySent = db
+      .prepare(
+        "SELECT id FROM email_logs WHERE category = 'daily_sales_report' AND LOWER(recipient_email) = LOWER(?) AND status = 'sent' AND subject LIKE ? LIMIT 1"
+      )
+      .get(recipientEmail, `%(${dateStr})%`) as { id?: string } | undefined;
+    if (alreadySent?.id) {
+      return {
+        emailSent: false,
+        skipped: true,
+        recipient: recipientEmail,
+        reportDate: dateStr,
+        message: `Daily sales report for ${dateStr} already sent to ${maskEmailAddress(recipientEmail)}.`,
+        summary: { totalOrders: 0, totalSalesAmount: 0, totalCommissionEarned: 0, walletAvailable: 0 },
+      };
+    }
+  }
+
+  const walletRow = db
+    .prepare('SELECT available_balance, data_json FROM store_wallets WHERE uid = ? LIMIT 1')
+    .get(params.targetUid) as { available_balance?: number; data_json?: string } | undefined;
+  let walletData: Record<string, any> = {};
+  if (walletRow?.data_json) {
+    try {
+      walletData = JSON.parse(walletRow.data_json);
+    } catch {}
+  }
+  const walletAvailable = Number(walletData.availableBalance ?? walletRow?.available_balance ?? 0);
+
+  // Build map of credited commission transactions for this user in the target day
+  const txRows = db
+    .prepare(
+      "SELECT id, amount, data_json FROM wallet_transactions WHERE uid = ? AND type = 'commission_credit' AND created_at >= ? AND created_at < ?"
+    )
+    .all(params.targetUid, startIso, endIso) as Array<{ id: string; amount: number; data_json: string }>;
+
+  const txCommissionByOrderId = new Map<string, number>();
+  let fallbackTxCommissionTotal = 0;
+  for (const tx of txRows) {
+    try {
+      const parsed = JSON.parse(tx.data_json || '{}');
+      const ordId = parsed?.orderId ? String(parsed.orderId) : '';
+      const amt = Number(tx.amount ?? parsed?.amount ?? 0);
+      if (ordId) {
+        txCommissionByOrderId.set(ordId, (txCommissionByOrderId.get(ordId) || 0) + amt);
+      } else {
+        fallbackTxCommissionTotal += amt;
+      }
+    } catch {
+      fallbackTxCommissionTotal += Number(tx.amount || 0);
+    }
+  }
+
+  const storeMap = new Map<string, { name: string; sharePercent: number }>();
+  for (const sr of storeRows) {
+    let stData: Record<string, any> = {};
+    try {
+      stData = JSON.parse(sr.data_json || '{}');
+    } catch {}
+    const tier = resolveStoreCommissionTier(db, sr.id, stData);
+    storeMap.set(sr.id, { name: sr.name || stData.name || 'Storefront', sharePercent: tier.commissionSharePercent });
+  }
+
+  const orderRows: Array<{
+    id: string;
+    store_id: string | null;
+    offer_id: string | null;
+    bundle_name: string;
+    quantity: number;
+    amount: number;
+    recipient_phone: string;
+    mpesa_ref: string | null;
+    created_at: string;
+    data_json: string;
+  }> = [];
+
+  if (storeRows.length > 0) {
+    const placeholders = storeRows.map(() => '?').join(',');
+    const fetched = db
+      .prepare(
+        `SELECT id, store_id, offer_id, bundle_name, quantity, amount, recipient_phone, mpesa_ref, created_at, data_json
+         FROM orders
+         WHERE store_id IN (${placeholders})
+           AND LOWER(status) = 'completed'
+           AND LOWER(category) != 'subscription'
+           AND created_at >= ?
+           AND created_at < ?
+         ORDER BY created_at DESC`
+      )
+      .all(...storeRows.map((s) => s.id), startIso, endIso) as typeof orderRows;
+    orderRows.push(...fetched);
+  } else {
+    const fetched = db
+      .prepare(
+        `SELECT id, store_id, offer_id, bundle_name, quantity, amount, recipient_phone, mpesa_ref, created_at, data_json
+         FROM orders
+         WHERE user_id = ?
+           AND LOWER(status) = 'completed'
+           AND LOWER(category) != 'subscription'
+           AND created_at >= ?
+           AND created_at < ?
+         ORDER BY created_at DESC`
+      )
+      .all(params.targetUid, startIso, endIso) as typeof orderRows;
+    orderRows.push(...fetched);
+  }
+
+  let totalSalesAmount = 0;
+  let totalCommissionEarned = 0;
+  const lineItems: DailySalesReportLineItem[] = [];
+
+  for (const ord of orderRows) {
+    let ordData: Record<string, any> = {};
+    try {
+      ordData = JSON.parse(ord.data_json || '{}');
+    } catch {}
+    const sid = String(ord.store_id || ordData.storeId || '');
+    const storeMeta = storeMap.get(sid);
+    const sharePercent = storeMeta?.sharePercent ?? Number(walletData.commissionSharePercent ?? 50);
+
+    let comm = txCommissionByOrderId.get(ord.id);
+    if (comm === undefined) {
+      let offerComm = 0;
+      if (ord.offer_id) {
+        const oRow = db.prepare('SELECT commission FROM offers WHERE id = ? LIMIT 1').get(ord.offer_id) as
+          | { commission?: number }
+          | undefined;
+        offerComm = Number(oRow?.commission ?? 0);
+      }
+      if (!offerComm && ord.bundle_name && sid) {
+        const oRow = db
+          .prepare('SELECT commission FROM offers WHERE store_id = ? AND LOWER(name) = LOWER(?) LIMIT 1')
+          .get(sid, ord.bundle_name) as { commission?: number } | undefined;
+        offerComm = Number(oRow?.commission ?? 0);
+      }
+      const qty = Math.max(1, Number(ord.quantity || ordData.quantity || 1));
+      comm = Math.round(offerComm * qty * (sharePercent / 100) * 100) / 100;
+    }
+
+    const saleAmt = Number(ord.amount || ordData.amount || 0);
+    totalSalesAmount += saleAmt;
+    totalCommissionEarned += comm;
+
+    const eatDate = new Date(new Date(ord.created_at).getTime() + 3 * 60 * 60 * 1000);
+    const timeLabel = `${String(eatDate.getUTCHours()).padStart(2, '0')}:${String(eatDate.getUTCMinutes()).padStart(2, '0')} EAT`;
+
+    lineItems.push({
+      orderId: ord.id,
+      timeLabel,
+      storeName: storeMeta?.name || String(ordData.storeName || 'Main Store'),
+      bundleName: ord.bundle_name || String(ordData.bundleName || 'Bundle'),
+      buyerPhoneMasked: maskPhoneNumber(ord.recipient_phone || ordData.recipientPhone || '') || 'N/A',
+      saleAmount: saleAmt,
+      commissionAmount: comm,
+      mpesaRef: String(ord.mpesa_ref || ordData.mpesaRef || ord.id.slice(0, 10)),
+    });
+  }
+
+  if (fallbackTxCommissionTotal > 0 && orderRows.length === 0) {
+    totalCommissionEarned += fallbackTxCommissionTotal;
+  }
+
+  const primarySharePercent =
+    storeRows.length > 0
+      ? storeMap.get(storeRows[0].id)?.sharePercent ?? 50
+      : Number(walletData.commissionSharePercent ?? 50);
+
+  const portalUrl = 'https://vidzikodatahub.co.ke';
+  const recipientName = String(
+    userRow?.display_name || userData?.displayName || storeRows[0]?.name || recipientEmail.split('@')[0]
+  );
+
+  const rendered = buildDailySalesReportEmailHtml({
+    recipientName,
+    recipientEmail,
+    reportDate: dateStr,
+    storeNames: storeRows.map((s) => s.name),
+    totalOrders: orderRows.length,
+    totalSalesAmount: Math.round(totalSalesAmount * 100) / 100,
+    totalCommissionEarned: Math.round(totalCommissionEarned * 100) / 100,
+    walletAvailable: Math.round(walletAvailable * 100) / 100,
+    commissionSharePercent: primarySharePercent,
+    lineItems,
+    portalUrl,
+  });
+
+  const emailRes = await sendSystemEmail({
+    to: recipientEmail,
+    subject: rendered.subject,
+    html: rendered.html,
+    text: rendered.text,
+    category: 'daily_sales_report',
+  });
+
+  if (params.sendInAppNotification !== false) {
+    await dispatchUserNotificationAndEmail({
+      uid: params.targetUid,
+      recipientEmail: null,
+      sendEmail: false,
+      title: `Daily Sales & Commission Report (${dateStr})`,
+      message: emailRes.ok
+        ? `Your daily report (${orderRows.length} sales, KSh ${totalSalesAmount.toLocaleString()} gross, +KSh ${totalCommissionEarned.toLocaleString()} commission) was emailed from ${SYSTEM_SENDER_EMAIL} to ${maskEmailAddress(recipientEmail)}.`
+        : `Daily summary prepared (${orderRows.length} sales, +KSh ${totalCommissionEarned.toLocaleString()} commission). Email note: ${emailRes.error || 'SMTP disabled'}.`,
+      type: emailRes.ok ? 'success' : 'warning',
+      category: 'daily_sales_report',
+      badge: 'DAILY SALES REPORT',
+      cardTheme: emailRes.ok ? 'emerald' : 'amber',
+      details: [
+        { label: 'Report Date', value: dateStr },
+        { label: 'Completed Sales', value: `${orderRows.length} order(s) (KSh ${totalSalesAmount.toLocaleString()})` },
+        { label: 'Commission Earned', value: `+KSh ${totalCommissionEarned.toLocaleString()}` },
+        { label: 'Wallet Available', value: `KSh ${walletAvailable.toLocaleString()}` },
+      ],
+    }).catch(() => {});
+  }
+
+  return {
+    emailSent: emailRes.ok,
+    recipient: maskEmailAddress(recipientEmail),
+    reportDate: dateStr,
+    message: emailRes.ok
+      ? `Daily sales & commission report for ${dateStr} emailed from ${SYSTEM_SENDER_EMAIL} to ${maskEmailAddress(recipientEmail)}.`
+      : emailRes.error || `Could not send daily report from ${SYSTEM_SENDER_EMAIL}.`,
+    summary: {
+      totalOrders: orderRows.length,
+      totalSalesAmount: Math.round(totalSalesAmount * 100) / 100,
+      totalCommissionEarned: Math.round(totalCommissionEarned * 100) / 100,
+      walletAvailable: Math.round(walletAvailable * 100) / 100,
+    },
+  };
+}
+
+export async function runDailySalesReportSweepIfDue(force = false): Promise<{
+  triggered: boolean;
+  reason?: string;
+  reportDate: string;
+  sentCount: number;
+  skippedCount: number;
+}> {
+  const reportDate = getNairobiDateStr();
+  if (!force && getNairobiHour() < 20) {
+    return { triggered: false, reason: 'before_20_eat', reportDate, sentCount: 0, skippedCount: 0 };
+  }
+
+  await ensureSqliteReady();
+  const smtpCfg = resolveSmtpConfig();
+  if (!smtpCfg.enabled || !smtpCfg.pass) {
+    return { triggered: false, reason: 'smtp_not_configured', reportDate, sentCount: 0, skippedCount: 0 };
+  }
+
+  const db = getSqliteDb();
+  const ownerRows = db
+    .prepare('SELECT DISTINCT owner_uid FROM stores WHERE active = 1 AND owner_uid IS NOT NULL')
+    .all() as Array<{ owner_uid: string }>;
+
+  let sentCount = 0;
+  let skippedCount = 0;
+
+  for (const row of ownerRows) {
+    if (!row.owner_uid) continue;
+    try {
+      const res = await sendDailySalesAndCommissionReportForUser({
+        targetUid: row.owner_uid,
+        dateStr: reportDate,
+        force,
+        sendInAppNotification: true,
+      });
+      if (res.emailSent) sentCount += 1;
+      else skippedCount += 1;
+    } catch {
+      skippedCount += 1;
+    }
+  }
+
+  return { triggered: true, reportDate, sentCount, skippedCount };
 }
 
 export async function handleApiV1Request(
@@ -2551,6 +2984,8 @@ export async function handleApiV1Request(
           'GET /api/v1/admin/activities',
           'POST /api/v1/auth/otp/send',
           'POST /api/v1/auth/otp/verify',
+          'POST /api/v1/identity/check-availability',
+          'POST /api/v1/auth/register-sqlite',
           'POST /api/v1/auth/login-initiate',
           'POST /api/v1/auth/login-verify',
           'POST /api/v1/auth/forgot-password/reset',
@@ -2558,10 +2993,184 @@ export async function handleApiV1Request(
           'GET /api/v1/notifications',
           'POST /api/v1/notifications/:id/read',
           'POST /api/v1/notifications/read-all',
+          'POST /api/v1/account/change-contact/send-otp',
+          'POST /api/v1/account/change-contact/verify',
+          'POST /api/v1/admin/broadcast-email',
           'GET /api/v1/admin/email-config',
           'PUT /api/v1/admin/email-config',
           'POST /api/v1/admin/email-test',
         ],
+      });
+    }
+
+    // 1-identity-check. Check Global Email & Phone Uniqueness Across Active Accounts and Stores
+    if (pathname === '/api/v1/identity/check-availability' && req.method === 'POST') {
+      const body = await parseBody(req);
+      const caller = firebaseToken ? await resolveCallerContext(firebaseToken).catch(() => null) : null;
+      const email = String(body?.email || '').trim().toLowerCase();
+      const phone = String(body?.phone || '').trim();
+      const excludeUid =
+        body?.excludeUid && caller?.signedIn && (caller.isAdmin || caller.uid === String(body.excludeUid))
+          ? String(body.excludeUid).trim()
+          : caller?.signedIn && body?.allowCallerOwnAccount
+          ? caller.uid
+          : null;
+      const excludeStoreId =
+        body?.excludeStoreId && caller?.signedIn ? String(body.excludeStoreId).trim() : null;
+
+      const db = getSqliteDb();
+      const emailRes = email
+        ? checkGlobalEmailConflict(db, email, { excludeUid, excludeStoreId })
+        : { conflict: false };
+      const phoneRes = phone
+        ? checkGlobalPhoneConflict(db, phone, { excludeUid, excludeStoreId })
+        : { conflict: false };
+
+      return send(200, {
+        success: true,
+        emailAvailable: !emailRes.conflict,
+        emailTaken: Boolean(emailRes.conflict),
+        emailReason: emailRes.reason || null,
+        phoneAvailable: !phoneRes.conflict,
+        phoneTaken: Boolean(phoneRes.conflict),
+        phoneReason: phoneRes.reason || null,
+      });
+    }
+
+    // 1-register-sqlite. Complete OTP-Verified Signup Directly in SQLite (Supports Reusable Freed Emails)
+    if (pathname === '/api/v1/auth/register-sqlite' && req.method === 'POST') {
+      const body = await parseBody(req);
+      const cleanEmail = String(body?.email || '').trim().toLowerCase();
+      const password = typeof body?.password === 'string' ? body.password : '';
+      const verificationToken = String(body?.verificationToken || '').trim();
+      const displayNameRaw = String(body?.displayName || '').trim();
+      const phoneRaw = String(body?.phone || '').trim();
+      const accountIntent = body?.accountIntent === 'store_owner' ? 'store_owner' : 'customer';
+
+      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        return send(400, { success: false, code: 'INVALID_EMAIL', message: 'Please provide a valid email address.' });
+      }
+      const claims = verifySignedActionToken(verificationToken, 'signup_verify');
+      if (!claims || String(claims.email || '').trim().toLowerCase() !== cleanEmail) {
+        return send(401, {
+          success: false,
+          code: 'OTP_VERIFICATION_REQUIRED',
+          message: 'Please verify your 6-digit email OTP code before completing registration.',
+        });
+      }
+      const pwdCheck = validateHarshPassword(password);
+      if (!pwdCheck.valid) {
+        return send(400, {
+          success: false,
+          code: 'WEAK_PASSWORD',
+          message: pwdCheck.error || 'Password does not meet security requirements.',
+        });
+      }
+
+      const db = getSqliteDb();
+      const emailConflict = checkGlobalEmailConflict(db, cleanEmail);
+      if (emailConflict.conflict) {
+        return send(409, {
+          success: false,
+          code: 'EMAIL_IN_USE',
+          message:
+            emailConflict.reason ||
+            'This email address is already registered to an active account or store.',
+        });
+      }
+      if (phoneRaw) {
+        const phoneConflict = checkGlobalPhoneConflict(db, phoneRaw);
+        if (phoneConflict.conflict) {
+          return send(409, {
+            success: false,
+            code: 'PHONE_IN_USE',
+            message:
+              phoneConflict.reason ||
+              'This phone number is already registered to another active account or store.',
+          });
+        }
+      }
+
+      const uid = `usr_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
+      const nowTs = isoToTimestampObj(new Date().toISOString());
+      const safeDisplayName = validateSafePlainText(
+        displayNameRaw || cleanEmail.split('@')[0] || 'Member',
+        'Display name',
+        { required: true, maxLength: 128 }
+      );
+      const safePhone = phoneRaw
+        ? validateSafePlainText(phoneRaw, 'Phone number', { maxLength: 30 })
+        : null;
+
+      const isSuper = isSuperAdminTokenUser({ uid, email: cleanEmail, emailVerified: true });
+      const newProfile: Record<string, any> = {
+        uid,
+        internalId: generateInternalUserId(uid),
+        email: cleanEmail,
+        authEmail: cleanEmail,
+        displayName: safeDisplayName,
+        phone: safePhone,
+        photoURL: null,
+        authProvider: 'sqlite',
+        status: 'approved',
+        role: isSuper ? 'super_admin' : accountIntent === 'store_owner' ? 'store_owner' : 'user',
+        accountIntent,
+        storeId: null,
+        storeSlug: null,
+        storeNumber: null,
+        emailVerified: true,
+        lastLoginAt: nowTs,
+        approvedAt: nowTs,
+        createdAt: nowTs,
+        updatedAt: nowTs,
+      };
+
+      await dbSetDoc('users', uid, newProfile, false, null, { system: true });
+      upsertUserCredentialInSqlite({
+        uid,
+        email: cleanEmail,
+        authEmail: cleanEmail,
+        password,
+      });
+      upsertAccountLookupInSqlite({
+        uid,
+        email: cleanEmail,
+        authEmail: cleanEmail,
+        phone: safePhone,
+      });
+
+      const sessionToken = issueLocalSessionToken({
+        uid,
+        email: cleanEmail,
+        emailVerified: true,
+        name: safeDisplayName,
+        picture: null,
+        signInProvider: 'sqlite',
+      });
+
+      await dispatchUserNotificationAndEmail({
+        uid,
+        recipientEmail: cleanEmail,
+        title: 'Welcome to Bingwa Data Solutions!',
+        message: `Your account (${safeDisplayName}) has been created and verified successfully.`,
+        type: 'success',
+        category: 'account_created',
+        badge: 'ACCOUNT READY',
+        cardTheme: 'emerald',
+        details: [
+          { label: 'Account ID', value: newProfile.internalId },
+          { label: 'Login Email', value: cleanEmail },
+          { label: 'Account Type', value: accountIntent === 'store_owner' ? 'Store Owner' : 'Customer' },
+        ],
+        ctaLabel: 'Open Account',
+        ctaUrl: OFFICIAL_EMAIL_BUTTON_URL,
+      }).catch(() => {});
+
+      return send(201, {
+        success: true,
+        uid,
+        user: newProfile,
+        sessionToken,
       });
     }
 
@@ -2579,6 +3188,19 @@ export async function handleApiV1Request(
 
       let resolvedUid: string | null = null;
       let recipientName: string | null = body?.name ? String(body.name).trim().slice(0, 80) : null;
+
+      if (rawPurpose === 'signup_verify') {
+        const emailConflict = checkGlobalEmailConflict(getSqliteDb(), cleanEmail);
+        if (emailConflict.conflict) {
+          return send(409, {
+            success: false,
+            code: 'EMAIL_IN_USE',
+            message:
+              emailConflict.reason ||
+              'This email address is already linked to an active account or store. Please use a different email.',
+          });
+        }
+      }
 
       if (rawPurpose === 'password_reset') {
         const db = getSqliteDb();
@@ -3071,6 +3693,54 @@ export async function handleApiV1Request(
       return send(200, { success: true, id: notifId });
     }
 
+    if (pathname === '/api/v1/notifications' && req.method === 'DELETE') {
+      const caller = await requireCaller(firebaseToken);
+      const db = getSqliteDb();
+      const allRows = db
+        .prepare('SELECT id, user_id, data_json FROM notifications')
+        .all() as Array<{ id: string; user_id: string | null; data_json: string }>;
+      const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
+      const delStmt = db.prepare('DELETE FROM notifications WHERE id = ?');
+      let deleted = 0;
+      for (const row of allRows) {
+        try {
+          const parsed = JSON.parse(row.data_json || '{}');
+          const rowEmail = parsed?.recipientEmail ? String(parsed.recipientEmail).trim().toLowerCase() : '';
+          if ((row.user_id && row.user_id === caller.uid) || (callerEmail && rowEmail && rowEmail === callerEmail)) {
+            delStmt.run(row.id);
+            deleted += 1;
+          }
+        } catch {}
+      }
+      return send(200, { success: true, deleted });
+    }
+
+    if (pathname.startsWith('/api/v1/notifications/') && req.method === 'DELETE') {
+      const caller = await requireCaller(firebaseToken);
+      const notifId = decodeURIComponent(pathname.replace('/api/v1/notifications/', '').trim());
+      if (!notifId || notifId.includes('/')) {
+        return send(400, { success: false, message: 'Invalid notification ID.' });
+      }
+      const db = getSqliteDb();
+      const row = db
+        .prepare('SELECT id, user_id, data_json FROM notifications WHERE id = ? LIMIT 1')
+        .get(notifId) as { id: string; user_id: string | null; data_json: string } | undefined;
+      if (!row) {
+        return send(404, { success: false, message: 'Notification not found.' });
+      }
+      let parsed: Record<string, any> = {};
+      try {
+        parsed = JSON.parse(row.data_json || '{}');
+      } catch {}
+      const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
+      const rowEmail = parsed?.recipientEmail ? String(parsed.recipientEmail).trim().toLowerCase() : '';
+      if (row.user_id !== caller.uid && !(callerEmail && rowEmail === callerEmail) && !caller.isAdmin) {
+        return send(403, { success: false, message: 'Not authorized to delete this notification.' });
+      }
+      db.prepare('DELETE FROM notifications WHERE id = ?').run(notifId);
+      return send(200, { success: true, deletedId: notifId });
+    }
+
     // 1-store-docs-email. Send Official Store Details, License PDF, Receipt PDF & QR PNG to Owner Email
     if (pathname.startsWith('/api/v1/stores/') && pathname.endsWith('/send-documents-email') && req.method === 'POST') {
       const caller = await requireCaller(firebaseToken);
@@ -3108,9 +3778,8 @@ export async function handleApiV1Request(
       const sub = st.subscription || {};
       const actDate = sub.activatedAt ? new Date(sub.activatedAt).toLocaleDateString('en-KE') : new Date().toLocaleDateString('en-KE');
       const expDate = sub.expiresAt ? new Date(sub.expiresAt).toLocaleDateString('en-KE') : 'Active';
-      const siteOrigin = resolveHostingPlatformOrigin() || (hostHeader ? `https://${hostHeader}` : 'https://bingwadatasolutions.com');
-      const storeUrl = String(body?.storeUrl || `${siteOrigin}/?store=${st.slug || storeSnap.id}`);
-      const licenseUrl = String(body?.licenseUrl || `${siteOrigin}/?license=${encodeURIComponent(st.storeNumber || st.slug || storeSnap.id)}`);
+      const storeUrl = 'https://vidzikodatahub.co.ke';
+      const licenseUrl = 'https://vidzikodatahub.co.ke';
 
       const rendered = buildStoreDocumentsEmailHtml({
         storeName: String(st.name || 'My Store'),
@@ -3190,6 +3859,1052 @@ export async function handleApiV1Request(
         message: anySent
           ? `Official store details & ${attachments.length} document attachment(s) sent from ${SYSTEM_SENDER_EMAIL} to ${maskEmailAddress(primaryRecipient)}!`
           : lastError || `Could not send email from ${SYSTEM_SENDER_EMAIL}. Check SMTP password settings.`,
+      });
+    }
+
+    // 1-account-resend-email. Resend Full Account Details & Attached PDFs to User Email
+    if (pathname === '/api/v1/account/resend-details-email' && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      const body = await parseBody(req);
+      const targetUid =
+        caller.isAdmin && body?.targetUid ? String(body.targetUid).trim() : String(caller.uid || '').trim();
+      if (!targetUid) {
+        return send(401, { success: false, message: 'Authenticated user ID required.' });
+      }
+
+      const db = getSqliteDb();
+      const userSnap = await dbGetDoc('users', targetUid, null, { system: true });
+      const uData = userSnap.data || {};
+      const targetEmail = String(
+        (caller.isAdmin && body?.recipientEmail ? body.recipientEmail : '') ||
+          body?.recipientEmail ||
+          uData.email ||
+          (targetUid === caller.uid ? caller.email : '') ||
+          ''
+      )
+        .trim()
+        .toLowerCase();
+
+      if (!targetEmail || !targetEmail.includes('@')) {
+        return send(400, { success: false, message: 'No valid email address found on this account.' });
+      }
+
+      const attachments = parseEmailAttachmentsFromBody(body?.attachments);
+
+      const ordCountRow = db
+        .prepare("SELECT COUNT(*) AS cnt FROM orders WHERE user_id = ? AND LOWER(status) = 'completed'")
+        .get(targetUid) as { cnt?: number } | undefined;
+      const totalOrders = Number(ordCountRow?.cnt || 0);
+
+      const walletRow = db
+        .prepare('SELECT available_balance, total_credited, total_withdrawn, data_json FROM store_wallets WHERE uid = ? LIMIT 1')
+        .get(targetUid) as
+        | { available_balance?: number; total_credited?: number; total_withdrawn?: number; data_json?: string }
+        | undefined;
+      let wData: Record<string, any> = {};
+      if (walletRow?.data_json) {
+        try {
+          wData = JSON.parse(walletRow.data_json);
+        } catch {}
+      }
+      const walletAvailable = Number(wData.availableBalance ?? walletRow?.available_balance ?? 0);
+      const walletCredited = Number(wData.totalCredited ?? walletRow?.total_credited ?? 0);
+      const walletWithdrawn = Number(wData.totalWithdrawn ?? walletRow?.total_withdrawn ?? 0);
+
+      const storeRow = db
+        .prepare('SELECT id, slug, name, store_number, data_json FROM stores WHERE owner_uid = ? OR LOWER(owner_email) = LOWER(?) LIMIT 1')
+        .get(targetUid, targetEmail) as
+        | { id: string; slug: string; name: string; store_number: string | null; data_json: string }
+        | undefined;
+      const siteOrigin = OFFICIAL_EMAIL_BUTTON_URL;
+
+      let storeInfo: Parameters<typeof buildAccountDetailsEmailHtml>[0]['storeInfo'] = null;
+      if (storeRow) {
+        let sData: Record<string, any> = {};
+        try {
+          sData = JSON.parse(storeRow.data_json || '{}');
+        } catch {}
+        const sub = sData.subscription || {};
+        storeInfo = {
+          storeName: String(storeRow.name || sData.name || 'My Store'),
+          storeNumber: String(storeRow.store_number || sData.storeNumber || `STORE-${storeRow.id.slice(0, 6).toUpperCase()}`),
+          storeUrl: OFFICIAL_EMAIL_BUTTON_URL,
+          planName: String(sub.planName || sub.plan || 'Store Plan'),
+          status: String(sub.status || (sData.active === false ? 'suspended' : 'active')).toUpperCase(),
+          expiresAt: sub.expiresAt ? new Date(sub.expiresAt).toLocaleDateString('en-KE') : 'Active',
+        };
+      }
+
+      const fullName = String(
+        uData.displayName || (targetUid === caller.uid ? caller.name : '') || targetEmail.split('@')[0]
+      );
+      const rendered = buildAccountDetailsEmailHtml({
+        fullName,
+        email: targetEmail,
+        phone: String(uData.phone || 'Not set'),
+        uid: targetUid,
+        role: String(uData.role || 'user'),
+        status: String(uData.status || 'approved'),
+        totalOrders,
+        walletAvailable,
+        walletCredited,
+        walletWithdrawn,
+        storeInfo,
+        portalUrl: siteOrigin,
+        attachmentNames: attachments.map((a) => a.filename),
+      });
+
+      const emailRes = await sendSystemEmail({
+        to: targetEmail,
+        subject: rendered.subject,
+        html: rendered.html,
+        text: rendered.text,
+        category: 'account_details_resend',
+        attachments,
+      });
+
+      await dispatchUserNotificationAndEmail({
+        uid: targetUid,
+        recipientEmail: null,
+        sendEmail: false,
+        title: 'Account Details & PDFs Sent',
+        message: emailRes.ok
+          ? `Your account summary & ${attachments.length} PDF attachment(s) were sent from ${SYSTEM_SENDER_EMAIL} to ${maskEmailAddress(targetEmail)}.`
+          : `Account resend attempted. Email note: ${emailRes.error || 'SMTP configuration issue'}.`,
+        type: emailRes.ok ? 'success' : 'warning',
+        category: 'account_details_resend',
+        badge: 'ACCOUNT SUMMARY',
+        cardTheme: emailRes.ok ? 'emerald' : 'amber',
+        details: [
+          { label: 'Recipient', value: maskEmailAddress(targetEmail) },
+          { label: 'Attachments', value: `${attachments.length} File(s)` },
+        ],
+      }).catch(() => {});
+
+      return send(200, {
+        success: emailRes.ok,
+        emailSent: emailRes.ok,
+        recipient: maskEmailAddress(targetEmail),
+        attachmentsCount: attachments.length,
+        message: emailRes.ok
+          ? `Account details & ${attachments.length} PDF file(s) sent from ${SYSTEM_SENDER_EMAIL} to ${maskEmailAddress(targetEmail)}!`
+          : emailRes.error || `Could not send email from ${SYSTEM_SENDER_EMAIL}.`,
+      });
+    }
+
+    // 1-self-change-otp. Send OTP for Self-Service Email, Phone, or Store Name Change (Zero Admin Approval Needed)
+    if (pathname === '/api/v1/account/change-contact/send-otp' && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      if (!caller.uid) {
+        return send(401, { success: false, message: 'Sign in required.' });
+      }
+      const body = await parseBody(req);
+      const changeType = String(body?.type || '').trim().toLowerCase();
+      if (changeType !== 'email' && changeType !== 'phone' && changeType !== 'store_name') {
+        return send(400, { success: false, message: 'Change type must be email, phone, or store_name.' });
+      }
+
+      const db = getSqliteDb();
+      const userSnap = await dbGetDoc('users', caller.uid, null, { system: true });
+      const uData = userSnap.data || {};
+      const currentEmail = String(uData.email || caller.email || '').trim().toLowerCase();
+      const currentPhone = String(uData.phone || '').trim();
+      const recipientName = String(uData.displayName || caller.name || currentEmail.split('@')[0] || 'Account Holder');
+
+      if (changeType === 'email') {
+        const newEmail = String(body?.newEmail || '').trim().toLowerCase();
+        const confirmEmail = String(body?.confirmEmail || '').trim().toLowerCase();
+        if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+          return send(400, { success: false, code: 'INVALID_EMAIL', message: 'Please enter a valid new email address.' });
+        }
+        if (confirmEmail && newEmail !== confirmEmail) {
+          return send(400, { success: false, code: 'EMAIL_MISMATCH', message: 'New email and confirm email do not match.' });
+        }
+        if (currentEmail && newEmail === currentEmail) {
+          return send(400, { success: false, code: 'SAME_EMAIL', message: 'The new email matches your current login email.' });
+        }
+
+        const emailConflict = checkGlobalEmailConflict(db, newEmail, {
+          excludeUid: caller.uid,
+          excludeOwnStoresForUid: caller.uid,
+        });
+        if (emailConflict.conflict) {
+          return send(409, {
+            success: false,
+            code: 'EMAIL_IN_USE',
+            message: emailConflict.reason || 'This email address is already registered to another active account or store.',
+          });
+        }
+
+        const fbExisting = await checkFirebaseUserByEmailIfConfigured(newEmail).catch(() => null);
+        if (fbExisting?.exists && fbExisting.uid && fbExisting.uid !== caller.uid) {
+          const isDeletedHolder = Boolean(
+            db.prepare('SELECT uid FROM deleted_accounts WHERE uid = ? LIMIT 1').get(fbExisting.uid)
+          );
+          const hasSqliteUser = Boolean(
+            db.prepare('SELECT uid FROM users WHERE uid = ? LIMIT 1').get(fbExisting.uid)
+          );
+          if (!isDeletedHolder && hasSqliteUser) {
+            return send(409, { success: false, code: 'EMAIL_IN_USE', message: 'This email address is already used by another account.' });
+          }
+        }
+
+        const otpRes = await createAndSendEmailOtp({
+          email: newEmail,
+          purpose: 'email_change_verify',
+          uid: caller.uid,
+          recipientName,
+          ttlMinutes: 10,
+        });
+        if (!otpRes.ok) {
+          return send(otpRes.status, { success: false, code: otpRes.code, message: otpRes.message });
+        }
+
+        return send(200, {
+          success: true,
+          type: 'email',
+          targetEmail: newEmail,
+          maskedEmail: otpRes.maskedEmail,
+          expiresInSeconds: otpRes.expiresInSeconds,
+          message: `A 6-digit verification code has been sent to ${newEmail}. Enter it below to confirm and replace your login email.`,
+        });
+      }
+
+      if (changeType === 'store_name') {
+        const storeId = String(body?.storeId || '').trim();
+        const newStoreName = validateSafePlainText(body?.newStoreName, 'New store name', {
+          required: true,
+          minLength: 2,
+          maxLength: 120,
+        }).trim();
+
+        if (!storeId) {
+          return send(400, { success: false, message: 'Store ID is required to change store name.' });
+        }
+
+        let currentName = '';
+        let otpTargetEmail = currentEmail;
+
+        if (storeId === 'main_hub') {
+          if (!caller.isSuperAdmin && !caller.hasPermission('manage_site_content')) {
+            return send(403, { success: false, message: 'Only Super Admin or authorized hub managers can rename the main platform.' });
+          }
+          const siteSnap = await dbGetDoc('site_settings', 'main', null, { system: true });
+          currentName = String(siteSnap.data?.title || 'Bingwa Data Solutions').trim();
+        } else {
+          const storeSnap = await dbGetDoc('stores', storeId, null, { system: true });
+          if (!storeSnap.exists || !storeSnap.data) {
+            return send(404, { success: false, message: 'Store not found.' });
+          }
+          const st = storeSnap.data;
+          const isStaffEditor =
+            Array.isArray(st.staff) &&
+            st.staff.some(
+              (m: any) =>
+                m &&
+                ((m.id && m.id === caller.uid) ||
+                  (caller.email && m.email && String(m.email).toLowerCase() === caller.email))
+            );
+          const canManageStore =
+            caller.isAdmin ||
+            st.ownerUid === caller.uid ||
+            (caller.email && String(st.ownerEmail || '').toLowerCase() === caller.email) ||
+            isStaffEditor;
+
+          if (!canManageStore) {
+            return send(403, { success: false, message: 'Not authorized to change this store name.' });
+          }
+          currentName = String(st.name || '').trim();
+          if (!otpTargetEmail || !otpTargetEmail.includes('@')) {
+            otpTargetEmail = String(st.ownerEmail || st.contactEmail || '').trim().toLowerCase();
+          }
+        }
+
+        if (currentName && newStoreName.toLowerCase() === currentName.toLowerCase()) {
+          return send(400, {
+            success: false,
+            code: 'SAME_STORE_NAME',
+            message: 'The new store name matches your current store name.',
+          });
+        }
+
+        if (!otpTargetEmail || !otpTargetEmail.includes('@')) {
+          return send(400, {
+            success: false,
+            code: 'NO_EMAIL_FOR_OTP',
+            message: 'A valid registered email address is required to receive the verification OTP.',
+          });
+        }
+
+        const otpRes = await createAndSendEmailOtp({
+          email: otpTargetEmail,
+          purpose: 'store_name_change_verify',
+          uid: caller.uid,
+          recipientName,
+          ttlMinutes: 10,
+        });
+        if (!otpRes.ok) {
+          return send(otpRes.status, { success: false, code: otpRes.code, message: otpRes.message });
+        }
+
+        return send(200, {
+          success: true,
+          type: 'store_name',
+          storeId,
+          newStoreName,
+          targetEmail: otpTargetEmail,
+          maskedEmail: otpRes.maskedEmail,
+          expiresInSeconds: otpRes.expiresInSeconds,
+          message: `A 6-digit verification code has been sent to ${otpTargetEmail}. Enter it below to update your store name to "${newStoreName}".`,
+        });
+      }
+
+      // changeType === 'phone'
+      const rawNewPhone = validateSafePlainText(body?.newPhone, 'New phone number', {
+        required: true,
+        maxLength: 25,
+      });
+      const normNewPhone = normalizeSqlitePhone(rawNewPhone);
+      const normCurrentPhone = normalizeSqlitePhone(currentPhone);
+      if (!normNewPhone || normNewPhone.length < 9 || normNewPhone.length > 15) {
+        return send(400, {
+          success: false,
+          code: 'INVALID_PHONE',
+          message: 'Please enter a valid phone number (e.g. 0712345678 or 254712345678).',
+        });
+      }
+      if (normCurrentPhone && normNewPhone === normCurrentPhone) {
+        return send(400, { success: false, code: 'SAME_PHONE', message: 'The new phone number matches your current phone number.' });
+      }
+
+      const phoneConflict = checkGlobalPhoneConflict(db, rawNewPhone, {
+        excludeUid: caller.uid,
+        excludeOwnStoresForUid: caller.uid,
+      });
+      if (phoneConflict.conflict) {
+        return send(409, {
+          success: false,
+          code: 'PHONE_IN_USE',
+          message: phoneConflict.reason || 'This phone number is already registered to another user or store.',
+        });
+      }
+
+      if (!currentEmail || !currentEmail.includes('@')) {
+        return send(400, {
+          success: false,
+          code: 'NO_EMAIL_FOR_OTP',
+          message: 'Your account needs a valid registered email address to receive the confirmation OTP.',
+        });
+      }
+
+      const otpRes = await createAndSendEmailOtp({
+        email: currentEmail,
+        purpose: 'phone_change_verify',
+        uid: caller.uid,
+        recipientName,
+        ttlMinutes: 10,
+      });
+      if (!otpRes.ok) {
+        return send(otpRes.status, { success: false, code: otpRes.code, message: otpRes.message });
+      }
+
+      return send(200, {
+        success: true,
+        type: 'phone',
+        newPhone: rawNewPhone,
+        targetEmail: currentEmail,
+        maskedEmail: otpRes.maskedEmail,
+        expiresInSeconds: otpRes.expiresInSeconds,
+        message: `A 6-digit confirmation code has been sent to ${currentEmail}. Enter it below to save your new phone number.`,
+      });
+    }
+
+    // 1-self-change-verify. Verify OTP & Immediately Apply Email, Phone, or Store Name Change System-Wide
+    if (pathname === '/api/v1/account/change-contact/verify' && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      if (!caller.uid) {
+        return send(401, { success: false, message: 'Sign in required.' });
+      }
+      const body = await parseBody(req);
+      const changeType = String(body?.type || '').trim().toLowerCase();
+      const code = String(body?.code || '').trim();
+      if (changeType !== 'email' && changeType !== 'phone' && changeType !== 'store_name') {
+        return send(400, { success: false, message: 'Change type must be email, phone, or store_name.' });
+      }
+
+      const db = getSqliteDb();
+      const userSnap = await dbGetDoc('users', caller.uid, null, { system: true });
+      const uData = userSnap.data || {};
+      const oldEmail = String(uData.email || caller.email || '').trim().toLowerCase();
+      const oldAuthEmail = String(uData.authEmail || '').trim().toLowerCase();
+      const oldPhone = String(uData.phone || '').trim();
+      const nowTs = isoToTimestampObj(new Date().toISOString());
+
+      if (changeType === 'email') {
+        const newEmail = String(body?.newEmail || '').trim().toLowerCase();
+        if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+          return send(400, { success: false, message: 'Valid new email address is required.' });
+        }
+
+        const verified = verifyEmailOtpCode({
+          email: newEmail,
+          purpose: 'email_change_verify',
+          code,
+          consume: true,
+        });
+        if (!verified.ok) {
+          return send(verified.status, { success: false, code: verified.code, message: verified.message });
+        }
+
+        const emailConflict = checkGlobalEmailConflict(db, newEmail, {
+          excludeUid: caller.uid,
+          excludeOwnStoresForUid: caller.uid,
+        });
+        if (emailConflict.conflict) {
+          return send(409, {
+            success: false,
+            code: 'EMAIL_IN_USE',
+            message: emailConflict.reason || 'This email address was just claimed by another active account or store.',
+          });
+        }
+
+        await dbSetDoc(
+          'users',
+          caller.uid,
+          {
+            uid: caller.uid,
+            email: newEmail,
+            authEmail: newEmail,
+            emailVerified: true,
+            updatedAt: nowTs,
+          },
+          true,
+          null,
+          { system: true }
+        );
+
+        updateUserCredentialEmailInSqlite({
+          uid: caller.uid,
+          email: newEmail,
+          authEmail: newEmail,
+        });
+
+        // Completely delete previous email references from lookups & OTP logs so old email can never sign into this account and can be reused elsewhere
+        if (oldEmail && oldEmail !== newEmail) {
+          deleteAccountLookupFromSqlite({ type: 'email', value: oldEmail, uid: caller.uid });
+          db.prepare('DELETE FROM email_otps WHERE LOWER(email) = ?').run(oldEmail);
+        }
+        if (oldAuthEmail && oldAuthEmail !== oldEmail && oldAuthEmail !== newEmail) {
+          deleteAccountLookupFromSqlite({ type: 'email', value: oldAuthEmail, uid: caller.uid });
+          db.prepare('DELETE FROM email_otps WHERE LOWER(email) = ?').run(oldAuthEmail);
+        }
+        upsertAccountLookupInSqlite({
+          uid: caller.uid,
+          email: newEmail,
+          authEmail: newEmail,
+          phone: uData.phone || null,
+        });
+
+        const adminSnap = await dbGetDoc('admins', caller.uid, null, { system: true }).catch(() => null);
+        if (adminSnap?.exists) {
+          await dbSetDoc('admins', caller.uid, { uid: caller.uid, email: newEmail, updatedAt: nowTs }, true, null, { system: true }).catch(() => {});
+        }
+
+        // Replace ownerEmail + matching contactEmail + staff rows across all linked stores
+        const storeRows = db
+          .prepare('SELECT id, data_json FROM stores WHERE owner_uid = ? OR (LOWER(owner_email) = ? AND ? != \'\')')
+          .all(caller.uid, oldEmail, oldEmail) as Array<{ id: string; data_json: string }>;
+        let updatedStoresCount = 0;
+        for (const row of storeRows) {
+          try {
+            const sData = JSON.parse(row.data_json || '{}');
+            const prevContact = String(sData.contactEmail || '').trim().toLowerCase();
+            const updatedStaff = Array.isArray(sData.staff)
+              ? sData.staff.map((m: any) =>
+                  m && (m.id === caller.uid || (oldEmail && String(m.email || '').toLowerCase() === oldEmail))
+                    ? { ...m, email: newEmail }
+                    : m
+                )
+              : sData.staff;
+            await dbUpdateDoc(
+              'stores',
+              row.id,
+              {
+                ownerEmail: newEmail,
+                ...(!prevContact || prevContact === oldEmail ? { contactEmail: newEmail } : {}),
+                ...(Array.isArray(updatedStaff) ? { staff: updatedStaff } : {}),
+                updatedAt: nowTs,
+              },
+              null,
+              { system: true }
+            );
+            updatedStoresCount += 1;
+          } catch {}
+        }
+
+        // Update store_wallets and store_subscriptions ownerEmail if present
+        const walletSnap = await dbGetDoc('store_wallets', caller.uid, null, { system: true }).catch(() => null);
+        if (walletSnap?.exists) {
+          await dbUpdateDoc('store_wallets', caller.uid, { ownerEmail: newEmail, updatedAt: nowTs }, null, { system: true }).catch(() => {});
+        }
+        const subRows = db
+          .prepare('SELECT id FROM store_subscriptions WHERE owner_uid = ? OR (LOWER(owner_email) = ? AND ? != \'\')')
+          .all(caller.uid, oldEmail, oldEmail) as Array<{ id: string }>;
+        for (const sr of subRows) {
+          await dbUpdateDoc('store_subscriptions', sr.id, { ownerEmail: newEmail, updatedAt: nowTs }, null, { system: true }).catch(() => {});
+        }
+
+        await updateFirebaseEmailIfConfigured({ uid: caller.uid, newEmail }).catch(() => {});
+
+        const updatedSnap = await dbGetDoc('users', caller.uid, null, { system: true });
+        const updatedProfile = updatedSnap.data || { ...uData, uid: caller.uid, email: newEmail, authEmail: newEmail };
+        const freshSessionToken = issueLocalSessionToken({
+          uid: caller.uid,
+          email: newEmail,
+          emailVerified: true,
+          name: updatedProfile.displayName || caller.name,
+          picture: updatedProfile.photoURL || caller.picture,
+          signInProvider: updatedProfile.authProvider || caller.signInProvider || 'password',
+        });
+
+        const loginLinkUrl = `${OFFICIAL_EMAIL_BUTTON_URL}/?action=login&email=${encodeURIComponent(newEmail)}`;
+
+        await dispatchUserNotificationAndEmail({
+          uid: caller.uid,
+          recipientEmail: newEmail,
+          title: 'Login Email Updated — Use Your New Email Link',
+          message: `Your login & store email has been verified and replaced with ${newEmail}. Your previous email${oldEmail ? ` (${oldEmail})` : ''} has been deleted from your account. Use your new email and click the sign-in button below to log in.`,
+          type: 'success',
+          category: 'account_email_updated',
+          badge: 'EMAIL REPLACED • LOGIN LINK',
+          cardTheme: 'emerald',
+          details: [
+            ...(oldEmail ? [{ label: 'Deleted Old Email', value: oldEmail }] : []),
+            { label: 'New Active Login Email', value: newEmail },
+            { label: 'Direct Login Link', value: loginLinkUrl },
+            ...(updatedStoresCount > 0 ? [{ label: 'Linked Stores Synced', value: `${updatedStoresCount} Store(s)` }] : []),
+          ],
+          ctaLabel: 'Sign In With New Email',
+          ctaUrl: loginLinkUrl,
+        }).catch(() => {});
+
+        return send(200, {
+          success: true,
+          type: 'email',
+          user: updatedProfile,
+          sessionToken: freshSessionToken,
+          updatedStoresCount,
+          loginLink: loginLinkUrl,
+          oldEmailDeleted: true,
+          message: `Email replaced with ${newEmail} and previous email removed! A direct login link has been sent to ${newEmail}.`,
+        });
+      }
+
+      if (changeType === 'store_name') {
+        const storeId = String(body?.storeId || '').trim();
+        const newStoreName = validateSafePlainText(body?.newStoreName, 'New store name', {
+          required: true,
+          minLength: 2,
+          maxLength: 120,
+        }).trim();
+        if (!storeId) {
+          return send(400, { success: false, message: 'Store ID is required.' });
+        }
+
+        let otpTargetEmail = oldEmail;
+        let currentStoreData: Record<string, any> | null = null;
+        if (storeId === 'main_hub') {
+          if (!caller.isSuperAdmin && !caller.hasPermission('manage_site_content')) {
+            return send(403, { success: false, message: 'Not authorized to rename the main platform.' });
+          }
+        } else {
+          const storeSnap = await dbGetDoc('stores', storeId, null, { system: true });
+          if (!storeSnap.exists || !storeSnap.data) {
+            return send(404, { success: false, message: 'Store not found.' });
+          }
+          currentStoreData = storeSnap.data;
+          const isStaffEditor =
+            Array.isArray(currentStoreData.staff) &&
+            currentStoreData.staff.some(
+              (m: any) =>
+                m &&
+                ((m.id && m.id === caller.uid) ||
+                  (caller.email && m.email && String(m.email).toLowerCase() === caller.email))
+            );
+          const canManageStore =
+            caller.isAdmin ||
+            currentStoreData.ownerUid === caller.uid ||
+            (caller.email && String(currentStoreData.ownerEmail || '').toLowerCase() === caller.email) ||
+            isStaffEditor;
+          if (!canManageStore) {
+            return send(403, { success: false, message: 'Not authorized to rename this store.' });
+          }
+          if (!otpTargetEmail || !otpTargetEmail.includes('@')) {
+            otpTargetEmail = String(currentStoreData.ownerEmail || currentStoreData.contactEmail || '').trim().toLowerCase();
+          }
+        }
+
+        if (!otpTargetEmail || !otpTargetEmail.includes('@')) {
+          return send(400, { success: false, message: 'Valid registered email required for OTP verification.' });
+        }
+
+        const verified = verifyEmailOtpCode({
+          email: otpTargetEmail,
+          purpose: 'store_name_change_verify',
+          code,
+          consume: true,
+        });
+        if (!verified.ok) {
+          return send(verified.status, { success: false, code: verified.code, message: verified.message });
+        }
+
+        if (storeId === 'main_hub') {
+          const existingSite = await dbGetDoc('site_settings', 'main', null, { system: true });
+          const oldName = String(existingSite.data?.title || 'Bingwa Data Solutions').trim();
+          await dbSetDoc('site_settings', 'main', { title: newStoreName, updatedAt: nowTs }, true, null, { system: true });
+          await dispatchUserNotificationAndEmail({
+            uid: caller.uid,
+            recipientEmail: otpTargetEmail,
+            title: 'Platform Hub Name Updated',
+            message: `Your main platform hub name has been verified via OTP and updated to "${newStoreName}".`,
+            type: 'success',
+            category: 'store_name_updated',
+            badge: 'STORE NAME UPDATED',
+            cardTheme: 'purple',
+            details: [
+              { label: 'Previous Name', value: oldName },
+              { label: 'New Store Name', value: newStoreName },
+            ],
+            ctaLabel: 'Open Dashboard',
+            ctaUrl: OFFICIAL_EMAIL_BUTTON_URL,
+          }).catch(() => {});
+
+          return send(200, {
+            success: true,
+            type: 'store_name',
+            storeId: 'main_hub',
+            newStoreName,
+            siteTitle: newStoreName,
+            message: `Platform name updated to "${newStoreName}"!`,
+          });
+        }
+
+        const oldName = String(currentStoreData?.name || '').trim();
+        await dbUpdateDoc(
+          'stores',
+          storeId,
+          { name: newStoreName, updatedAt: nowTs },
+          null,
+          { system: true }
+        );
+
+        const offerRows = db
+          .prepare('SELECT id FROM offers WHERE store_id = ?')
+          .all(storeId) as Array<{ id: string }>;
+        for (const orow of offerRows) {
+          await dbUpdateDoc('bundles', orow.id, { storeName: newStoreName, updatedAt: nowTs }, null, { system: true }).catch(() => {});
+        }
+        const walletRows = db
+          .prepare('SELECT uid FROM store_wallets WHERE store_id = ?')
+          .all(storeId) as Array<{ uid: string }>;
+        for (const wrow of walletRows) {
+          await dbUpdateDoc('store_wallets', wrow.uid, { storeName: newStoreName, updatedAt: nowTs }, null, { system: true }).catch(() => {});
+        }
+        const subRows = db
+          .prepare('SELECT id FROM store_subscriptions WHERE store_id = ?')
+          .all(storeId) as Array<{ id: string }>;
+        for (const sr of subRows) {
+          await dbUpdateDoc('store_subscriptions', sr.id, { storeName: newStoreName, updatedAt: nowTs }, null, { system: true }).catch(() => {});
+        }
+
+        const updatedStoreSnap = await dbGetDoc('stores', storeId, null, { system: true });
+        await dispatchUserNotificationAndEmail({
+          uid: currentStoreData?.ownerUid || caller.uid,
+          recipientEmail: otpTargetEmail,
+          title: 'Store Name Updated Successfully',
+          message: `Your store name was verified via 6-digit OTP and updated from "${oldName || 'Store'}" to "${newStoreName}".`,
+          type: 'success',
+          category: 'store_name_updated',
+          badge: 'STORE NAME UPDATED',
+          cardTheme: 'purple',
+          details: [
+            ...(oldName ? [{ label: 'Previous Name', value: oldName }] : []),
+            { label: 'New Store Name', value: newStoreName },
+          ],
+          ctaLabel: 'Open My Storefront',
+          ctaUrl: OFFICIAL_EMAIL_BUTTON_URL,
+        }).catch(() => {});
+
+        return send(200, {
+          success: true,
+          type: 'store_name',
+          storeId,
+          newStoreName,
+          store: updatedStoreSnap.exists ? { id: storeId, ...updatedStoreSnap.data } : { id: storeId, ...currentStoreData, name: newStoreName },
+          message: `Store name verified and updated to "${newStoreName}"!`,
+        });
+      }
+
+      // changeType === 'phone'
+      const rawNewPhone = validateSafePlainText(body?.newPhone, 'New phone number', {
+        required: true,
+        maxLength: 25,
+      });
+      const normNewPhone = normalizeSqlitePhone(rawNewPhone);
+      if (!normNewPhone || normNewPhone.length < 9 || normNewPhone.length > 15) {
+        return send(400, { success: false, message: 'Valid new phone number is required.' });
+      }
+      if (!oldEmail || !oldEmail.includes('@')) {
+        return send(400, { success: false, message: 'Valid account email required for OTP verification.' });
+      }
+
+      const verified = verifyEmailOtpCode({
+        email: oldEmail,
+        purpose: 'phone_change_verify',
+        code,
+        consume: true,
+      });
+      if (!verified.ok) {
+        return send(verified.status, { success: false, code: verified.code, message: verified.message });
+      }
+
+      const phoneConflict = checkGlobalPhoneConflict(db, rawNewPhone, {
+        excludeUid: caller.uid,
+        excludeOwnStoresForUid: caller.uid,
+      });
+      if (phoneConflict.conflict) {
+        return send(409, {
+          success: false,
+          code: 'PHONE_IN_USE',
+          message: phoneConflict.reason || 'This phone number is already registered to another account or store.',
+        });
+      }
+
+      await dbSetDoc(
+        'users',
+        caller.uid,
+        {
+          uid: caller.uid,
+          phone: rawNewPhone,
+          updatedAt: nowTs,
+        },
+        true,
+        null,
+        { system: true }
+      );
+
+      if (oldPhone && normalizeSqlitePhone(oldPhone) !== normNewPhone) {
+        deleteAccountLookupFromSqlite({ type: 'phone', value: oldPhone, uid: caller.uid });
+      }
+      upsertAccountLookupInSqlite({
+        uid: caller.uid,
+        email: oldEmail,
+        authEmail: oldAuthEmail || oldEmail,
+        phone: rawNewPhone,
+      });
+
+      const storeRows = db
+        .prepare('SELECT id, data_json FROM stores WHERE owner_uid = ? OR (LOWER(owner_email) = ? AND ? != \'\')')
+        .all(caller.uid, oldEmail, oldEmail) as Array<{ id: string; data_json: string }>;
+      let updatedStoresCount = 0;
+      const normOldPhone = normalizeSqlitePhone(oldPhone);
+      for (const row of storeRows) {
+        try {
+          const sData = JSON.parse(row.data_json || '{}');
+          const normStorePhone = normalizeSqlitePhone(sData.contactPhone || '');
+          const normWaPhone = normalizeSqlitePhone(sData.whatsappNumber || '');
+          const storePatch: Record<string, any> = { updatedAt: nowTs };
+          if (!normStorePhone || (normOldPhone && normStorePhone === normOldPhone)) {
+            storePatch.contactPhone = rawNewPhone;
+          }
+          if (normOldPhone && normWaPhone === normOldPhone) {
+            storePatch.whatsappNumber = rawNewPhone;
+          }
+          if (Object.keys(storePatch).length > 1) {
+            await dbUpdateDoc('stores', row.id, storePatch, null, { system: true });
+            updatedStoresCount += 1;
+          }
+        } catch {}
+      }
+
+      const updatedSnap = await dbGetDoc('users', caller.uid, null, { system: true });
+      const updatedProfile = updatedSnap.data || { ...uData, uid: caller.uid, phone: rawNewPhone };
+      const freshSessionToken = issueLocalSessionToken({
+        uid: caller.uid,
+        email: oldEmail,
+        emailVerified: true,
+        name: updatedProfile.displayName || caller.name,
+        picture: updatedProfile.photoURL || caller.picture,
+        signInProvider: updatedProfile.authProvider || caller.signInProvider || 'password',
+      });
+
+      await dispatchUserNotificationAndEmail({
+        uid: caller.uid,
+        recipientEmail: oldEmail,
+        title: 'Phone Number Updated Successfully',
+        message: `Your account phone number has been verified via OTP and updated to ${rawNewPhone}.`,
+        type: 'success',
+        category: 'account_phone_updated',
+        badge: 'PHONE UPDATED',
+        cardTheme: 'amber',
+        details: [
+          ...(oldPhone ? [{ label: 'Previous Phone', value: oldPhone }] : []),
+          { label: 'New Active Phone', value: rawNewPhone },
+        ],
+        ctaLabel: 'Open Account',
+        ctaUrl: OFFICIAL_EMAIL_BUTTON_URL,
+      }).catch(() => {});
+
+      return send(200, {
+        success: true,
+        type: 'phone',
+        user: updatedProfile,
+        sessionToken: freshSessionToken,
+        updatedStoresCount,
+        message: `Phone number verified and updated to ${rawNewPhone}!`,
+      });
+    }
+
+    // 1-admin-broadcast. Super Admin Colored-Card Broadcast Email to Store Owners & Customers
+    if (pathname === '/api/v1/admin/broadcast-email' && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      if (!caller.isSuperAdmin) {
+        return send(403, {
+          success: false,
+          message: 'Only the Super Admin can send broadcast communications.',
+        });
+      }
+
+      const body = await parseBody(req);
+      const subject = validateSafePlainText(body?.subject, 'Email Subject', {
+        required: true,
+        maxLength: 160,
+      });
+      const messageText = validateSafePlainText(body?.message, 'Message Content', {
+        required: true,
+        maxLength: 5000,
+      });
+      const rawColor = String(body?.cardColor || 'emerald').trim().toLowerCase();
+      const allowedColors: NotificationCardTheme[] = ['emerald', 'indigo', 'amber', 'crimson', 'sky', 'purple', 'slate'];
+      const cardColor: NotificationCardTheme = (allowedColors.includes(rawColor as NotificationCardTheme)
+        ? rawColor
+        : 'emerald') as NotificationCardTheme;
+
+      const rawAudience = String(body?.audience || 'all').trim().toLowerCase();
+      if (!['all', 'store_owners', 'customers', 'custom'].includes(rawAudience)) {
+        return send(400, { success: false, message: 'Invalid recipient audience selected.' });
+      }
+
+      const db = getSqliteDb();
+      const deletedRows = db.prepare('SELECT id FROM deleted_accounts').all() as Array<{ id: string }>;
+      const deletedUids = new Set(deletedRows.map((d) => d.id));
+
+      const userRows = db.prepare('SELECT uid, email, display_name, role, data_json FROM users').all() as Array<{
+        uid: string;
+        email: string | null;
+        display_name: string | null;
+        role: string | null;
+        data_json: string;
+      }>;
+      const storeRows = db.prepare('SELECT id, name, owner_uid, owner_email, data_json FROM stores').all() as Array<{
+        id: string;
+        name: string;
+        owner_uid: string | null;
+        owner_email: string | null;
+        data_json: string;
+      }>;
+
+      type TargetRecipient = { email: string; name: string; uid: string | null };
+      const recipientMap = new Map<string, TargetRecipient>();
+      const usersByEmail = new Map<string, { uid: string; name: string; role: string; storeId?: string | null }>();
+
+      for (const u of userRows) {
+        if (deletedUids.has(u.uid)) continue;
+        let parsed: Record<string, any> = {};
+        try {
+          parsed = JSON.parse(u.data_json || '{}');
+        } catch {}
+        const email = String(parsed.email || u.email || '').trim().toLowerCase();
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) continue;
+        if (email.endsWith('@user.local')) continue;
+        const name = String(parsed.displayName || u.display_name || email.split('@')[0] || 'Member');
+        const role = String(parsed.role || u.role || 'user').toLowerCase();
+        usersByEmail.set(email, { uid: u.uid, name, role, storeId: parsed.storeId || null });
+      }
+
+      const addRecipient = (emailRaw: string | null | undefined, fallbackName: string, fallbackUid: string | null) => {
+        const clean = String(emailRaw || '').trim().toLowerCase();
+        if (!clean || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean) || clean.endsWith('@user.local')) return;
+        const matchedUser = usersByEmail.get(clean);
+        if (!recipientMap.has(clean)) {
+          recipientMap.set(clean, {
+            email: clean,
+            name: matchedUser?.name || fallbackName || clean.split('@')[0],
+            uid: matchedUser?.uid || fallbackUid || null,
+          });
+        }
+      };
+
+      if (rawAudience === 'custom') {
+        const rawList: string[] = Array.isArray(body?.customEmails)
+          ? body.customEmails.map((v: any) => String(v))
+          : String(body?.customEmails || '').split(/[\s,;]+/);
+        for (const item of rawList) {
+          addRecipient(item, 'Valued Member', null);
+        }
+      } else {
+        const storeOwnerEmails = new Set<string>();
+        for (const s of storeRows) {
+          let sData: Record<string, any> = {};
+          try {
+            sData = JSON.parse(s.data_json || '{}');
+          } catch {}
+          const ownerEmail = String(sData.ownerEmail || s.owner_email || '').trim().toLowerCase();
+          const contactEmail = String(sData.contactEmail || '').trim().toLowerCase();
+          if (ownerEmail) storeOwnerEmails.add(ownerEmail);
+          if (rawAudience === 'all' || rawAudience === 'store_owners') {
+            addRecipient(ownerEmail, String(sData.name || s.name || 'Store Owner'), sData.ownerUid || s.owner_uid || null);
+            if (contactEmail && contactEmail !== ownerEmail && rawAudience === 'store_owners') {
+              addRecipient(contactEmail, String(sData.name || s.name || 'Store Owner'), sData.ownerUid || s.owner_uid || null);
+            }
+          }
+        }
+
+        for (const [email, info] of usersByEmail.entries()) {
+          const isOwner = info.role === 'store_owner' || Boolean(info.storeId) || storeOwnerEmails.has(email);
+          const isAdminRole = info.role === 'admin' || info.role === 'super_admin' || info.role === 'manager';
+          if (rawAudience === 'all') {
+            addRecipient(email, info.name, info.uid);
+          } else if (rawAudience === 'store_owners' && isOwner) {
+            addRecipient(email, info.name, info.uid);
+          } else if (rawAudience === 'customers' && !isOwner && !isAdminRole) {
+            addRecipient(email, info.name, info.uid);
+          }
+        }
+      }
+
+      const targets = Array.from(recipientMap.values()).slice(0, 500);
+      if (targets.length === 0) {
+        return send(400, {
+          success: false,
+          message: 'No valid recipient email addresses found for the selected audience.',
+        });
+      }
+
+      let sentCount = 0;
+      const failedEmails: string[] = [];
+      const batchSize = 5;
+
+      for (let i = 0; i < targets.length; i += batchSize) {
+        const slice = targets.slice(i, i + batchSize);
+        await Promise.all(
+          slice.map(async (target) => {
+            const rendered = buildAdminBroadcastEmailHtml({
+              subject,
+              message: messageText,
+              recipientName: target.name,
+              cardColor,
+            });
+            const res = await sendSystemEmail({
+              to: target.email,
+              subject: rendered.subject,
+              html: rendered.html,
+              text: rendered.text,
+              category: 'admin_broadcast',
+            });
+            if (res.ok) {
+              sentCount += 1;
+            } else {
+              failedEmails.push(target.email);
+            }
+
+            if (target.uid) {
+              await dispatchUserNotificationAndEmail({
+                uid: target.uid,
+                recipientEmail: null,
+                sendEmail: false,
+                title: subject,
+                message: messageText,
+                type: 'info',
+                category: 'admin_broadcast',
+                badge: 'OFFICIAL NOTICE',
+                cardTheme: cardColor,
+                ctaLabel: 'Visit Vidziko Data Hub',
+                ctaUrl: OFFICIAL_EMAIL_BUTTON_URL,
+              }).catch(() => {});
+            }
+          })
+        );
+      }
+
+      logAdminActivity({
+        actorUid: caller.uid,
+        actorEmail: caller.email,
+        action: 'ADMIN_BROADCAST_EMAIL',
+        targetType: 'broadcast',
+        targetId: rawAudience,
+        details: {
+          subject,
+          cardColor,
+          audience: rawAudience,
+          totalRecipients: targets.length,
+          sentCount,
+          failedCount: failedEmails.length,
+        },
+      });
+
+      return send(200, {
+        success: sentCount > 0,
+        totalRecipients: targets.length,
+        sentCount,
+        failedCount: failedEmails.length,
+        failedEmails: failedEmails.slice(0, 20),
+        cardColor,
+        audience: rawAudience,
+        message: `Broadcast mail delivered to ${sentCount} of ${targets.length} recipient(s)${
+          failedEmails.length > 0 ? ` (${failedEmails.length} failed)` : ''
+        }.`,
+      });
+    }
+
+    // 1-daily-sales-report. Trigger Daily Sales & Commission Report Email On-Demand
+    if (pathname === '/api/v1/reports/daily-sales/send' && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      const body = await parseBody(req);
+      const siteOrigin = 'https://vidzikodatahub.co.ke';
+      const requestedDate = typeof body?.date === 'string' ? body.date.trim() : getNairobiDateStr();
+
+      if (body?.allStores && caller.isAdmin) {
+        const sweepRes = await runDailySalesReportSweepIfDue(true);
+        return send(200, {
+          success: sweepRes.sentCount > 0,
+          emailSent: sweepRes.sentCount > 0,
+          reportDate: sweepRes.reportDate,
+          sentCount: sweepRes.sentCount,
+          message: `Daily sales & commission reports dispatched to ${sweepRes.sentCount} store owner(s) for ${sweepRes.reportDate}.`,
+        });
+      }
+
+      const targetUid =
+        caller.isAdmin && body?.targetUid ? String(body.targetUid).trim() : String(caller.uid || '').trim();
+      if (!targetUid) {
+        return send(401, { success: false, message: 'Authenticated user ID required.' });
+      }
+
+      const reportOutcome = await sendDailySalesAndCommissionReportForUser({
+        targetUid,
+        dateStr: requestedDate,
+        siteOrigin,
+        force: true,
+        sendInAppNotification: true,
+      });
+
+      return send(200, {
+        success: reportOutcome.emailSent,
+        emailSent: reportOutcome.emailSent,
+        reportDate: reportOutcome.reportDate,
+        message: reportOutcome.message,
+        summary: reportOutcome.summary,
       });
     }
 
@@ -3386,7 +5101,6 @@ export async function handleApiV1Request(
             authProvider: params.authProvider || 'password',
             status: 'approved',
             role: isSuper ? 'super_admin' : isStoreOwner ? 'store_owner' : 'user',
-            referralCode: isSuper ? 'VIDZ-SUPER-01' : null,
             accountIntent: isStoreOwner ? 'store_owner' : 'customer',
             storeId: matchedStore?.id || null,
             storeSlug: matchedStore?.data?.slug || null,
@@ -3670,7 +5384,6 @@ export async function handleApiV1Request(
           authProvider: caller.signInProvider || 'password',
           status: isSuper || isStoreOwner || caller.signInProvider === 'google.com' ? 'approved' : (body?.statusOverride || 'approved'),
           role: isSuper ? 'super_admin' : isStoreOwner ? 'store_owner' : 'user',
-          referralCode: isSuper ? 'VIDZ-SUPER-01' : null,
           accountIntent: isStoreOwner ? 'store_owner' : (body?.accountIntent || 'customer'),
           storeId: body?.storeId || matchedStore?.id || null,
           storeSlug: body?.storeSlug || matchedStore?.data?.slug || null,
@@ -3828,6 +5541,7 @@ export async function handleApiV1Request(
 
     if (pathname === '/api/v1/users/me/orders' && req.method === 'GET') {
       const caller = await requireCaller(firebaseToken);
+      runPendingPaymentExpirySweep();
       const allOrders = await dbQueryCollection('orders', { orderByField: 'createdAt', orderByDir: 'desc' }, null, { system: true });
       const stores = await dbQueryCollection('stores', {}, null, { system: true });
       const ownedStoreIds = new Set(
@@ -3849,6 +5563,7 @@ export async function handleApiV1Request(
 
     if (pathname === '/api/v1/users/me/payments' && req.method === 'GET') {
       const caller = await requireCaller(firebaseToken);
+      runPendingPaymentExpirySweep();
       const paymentDocs = await dbQueryCollection(
         'payments',
         { filters: [{ field: 'userId', op: '==', value: caller.uid }], orderByField: 'createdAt', orderByDir: 'desc' },
@@ -4842,6 +6557,7 @@ export async function handleApiV1Request(
       if (!caller.isAdmin && !caller.hasPermission('manage_orders') && !caller.hasPermission('view_analytics')) {
         return send(403, { success: false, message: 'Administrator privileges required.' });
       }
+      runPendingPaymentExpirySweep();
       let payments = await dbQueryCollection('payments', { orderByField: 'createdAt', orderByDir: 'desc' }, firebaseToken);
       const callbacks = await dbQueryCollection('payment_callbacks', { orderByField: 'updatedAt', orderByDir: 'desc' }, firebaseToken);
       const statusFilter = searchParams.get('status');
@@ -4868,6 +6584,7 @@ export async function handleApiV1Request(
       if (!caller.isAdmin && !caller.hasPermission('manage_orders')) {
         return send(403, { success: false, message: 'Administrator privileges required to reconcile payments.' });
       }
+      runPendingPaymentExpirySweep();
       const paymentId = decodeURIComponent(
         pathname.replace('/api/v1/admin/payments/', '').replace(/\/reconcile$/, '').trim()
       );
@@ -4881,6 +6598,39 @@ export async function handleApiV1Request(
         return send(404, { success: false, message: 'Payment record not found.' });
       }
       const pay = paySnap.data;
+      const expiryCheck = checkPaymentWindowExpiredAfter2Hours({
+        paymentId,
+        orderId: pay.orderId || null,
+        checkoutRequestId: pay.checkoutRequestId || null,
+      });
+      if (expiryCheck.expired && !expiryCheck.alreadyCompleted) {
+        const expMsg = 'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as FAILED).';
+        upsertPaymentRecord({
+          id: paymentId,
+          orderId: pay.orderId || null,
+          paymentMethod: pay.paymentMethod || 'till',
+          amount: Number(pay.amount || 0),
+          checkoutRequestId: pay.checkoutRequestId || null,
+          status: 'FAILED',
+          failureReason: expMsg,
+          expiredAfter2Hours: true,
+        });
+        if (pay.orderId) {
+          await safeUpdateOrderInDb(String(pay.orderId), {
+            status: 'failed',
+            paymentStatus: 'FAILED',
+            fulfilmentStatus: 'FAILED',
+            failureMessage: expMsg,
+            expiredAfter2Hours: true,
+            updatedAt: { __serverTimestamp: true },
+          }).catch(() => {});
+        }
+        return send(400, {
+          success: false,
+          status: 'FAILED',
+          message: expMsg,
+        });
+      }
       const promotedId = await promoteOrderToMpesaReceipt(
         pay.orderId,
         pay.checkoutRequestId,
@@ -4962,6 +6712,9 @@ export async function handleApiV1Request(
             message: 'Collection name is required.',
           });
         }
+        if (['orders', 'payments', 'payment_callbacks'].includes(collectionName.toLowerCase())) {
+          runPendingPaymentExpirySweep();
+        }
         const docs = await dbQueryCollection(
           collectionName,
           {
@@ -4991,6 +6744,9 @@ export async function handleApiV1Request(
       const docId = parts[1] ? decodeURIComponent(parts[1]) : '';
 
       if (req.method === 'GET' && docId) {
+        if (['orders', 'payments', 'payment_callbacks'].includes(collectionName.toLowerCase())) {
+          runPendingPaymentExpirySweep();
+        }
         const result = await dbGetDoc(collectionName, docId, firebaseToken);
         return send(200, { success: true, ...result });
       }
@@ -5507,9 +7263,19 @@ export async function handleApiV1Request(
       const uid =
         String(body?.uid || '').trim().replace(/[^a-zA-Z0-9_-]/g, '') ||
         `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      const emailConflict = checkGlobalEmailConflict(getSqliteDb(), email, {
+        excludeUid: uid,
+        excludeOwnStoresForUid: uid,
+      });
+      if (emailConflict.conflict) {
+        return send(409, {
+          success: false,
+          code: 'EMAIL_IN_USE',
+          message: emailConflict.reason || 'This email address is already registered to another active account or store.',
+        });
+      }
       const role = String(body?.role || 'user').trim();
       const status = String(body?.status || 'approved').trim();
-      const referralCode = body?.referralCode ? String(body.referralCode).trim().toUpperCase() : null;
 
       const userPayload: Record<string, any> = {
         uid,
@@ -5520,7 +7286,6 @@ export async function handleApiV1Request(
         phone: body?.phone ? String(body.phone).trim().slice(0, 30) : null,
         status,
         role,
-        referralCode,
         accountIntent: role === 'store_owner' ? 'store_owner' : role === 'agent' ? 'agent' : 'customer',
         approvedAt: status === 'approved' ? { __serverTimestamp: true } : null,
         createdAt: { __serverTimestamp: true },
@@ -5531,36 +7296,17 @@ export async function handleApiV1Request(
       }
 
       await dbSetDoc('users', uid, userPayload, true, firebaseToken);
+      upsertAccountLookupInSqlite({
+        uid,
+        email,
+        authEmail: email,
+        phone: userPayload.phone,
+      });
       if (role === 'admin' || role === 'super_admin' || body?.customPermissions?.approve_users) {
         await dbSetDoc(
           'admins',
           uid,
           { uid, email, role, updatedAt: { __serverTimestamp: true } },
-          true,
-          null,
-          { system: true }
-        ).catch(() => {});
-      }
-      if (referralCode) {
-        await dbSetDoc(
-          'referral_codes',
-          referralCode,
-          {
-            code: referralCode,
-            assignedUserId: uid,
-            assignedUserName: userPayload.displayName,
-            discountType: 'fixed',
-            discountAmount: 15,
-            applicableScope: 'all',
-            eligibleBundleIds: [],
-            bundleDiscounts: {},
-            discountPercent: 5,
-            commissionPercent: 3,
-            usageCount: 0,
-            totalEarnings: 0,
-            active: true,
-            createdAt: { __serverTimestamp: true },
-          },
           true,
           null,
           { system: true }
@@ -5594,9 +7340,11 @@ export async function handleApiV1Request(
 
       if (req.method === 'DELETE') {
         await dbDeleteDoc('users', uid, firebaseToken);
+        deleteAllAccountLookupsForUid(uid);
         removeUserCredentialFromSqlite(uid);
         await dbDeleteDoc('admins', uid, null, { system: true }).catch(() => {});
         await dbSetDoc('deleted_accounts', uid, { uid, deletedAt: { __serverTimestamp: true } }, false, null, { system: true }).catch(() => {});
+        await deleteFirebaseUserIfConfigured(uid).catch(() => {});
         const reqDocs = await dbQueryCollection(
           'account_change_requests',
           { filters: [{ field: 'uid', op: '==', value: uid }] },
@@ -5610,28 +7358,79 @@ export async function handleApiV1Request(
           targetType: 'users',
           targetId: uid,
         });
-        return send(200, { success: true, uid, message: 'User removed from SQLite database.' });
+        return send(200, { success: true, uid, message: 'User removed from database and email released.' });
       }
 
       const body = await parseBody(req);
       const { uid: _ignoredUid, createdAt: _ignoredCreated, _reconciledFromStore: _ignoredSynth, ...updates } = body || {};
+      const db = getSqliteDb();
+      const prevUserSnap = await dbGetDoc('users', uid, null, { system: true }).catch(() => null);
+      const prevEmail = String(prevUserSnap?.data?.email || '').trim().toLowerCase();
+      const prevAuthEmail = String(prevUserSnap?.data?.authEmail || '').trim().toLowerCase();
+      const nextEmail = updates.email !== undefined ? String(updates.email || '').trim().toLowerCase() : '';
+
+      if (nextEmail && nextEmail.includes('@')) {
+        const emailConflict = checkGlobalEmailConflict(db, nextEmail, {
+          excludeUid: uid,
+          excludeOwnStoresForUid: uid,
+        });
+        if (emailConflict.conflict) {
+          return send(409, {
+            success: false,
+            code: 'EMAIL_IN_USE',
+            message: emailConflict.reason || 'This email address is already registered to another active account or store.',
+          });
+        }
+      }
+
       const patchData: Record<string, any> = {
         ...updates,
+        ...(nextEmail ? { email: nextEmail, authEmail: updates.authEmail ? String(updates.authEmail).trim().toLowerCase() : nextEmail } : {}),
         updatedAt: { __serverTimestamp: true },
       };
       await dbSetDoc('users', uid, { uid, ...patchData }, true, firebaseToken);
       if (updates.email !== undefined || updates.authEmail !== undefined) {
+        if (prevEmail && nextEmail && prevEmail !== nextEmail) {
+          deleteAccountLookupFromSqlite({ type: 'email', value: prevEmail, uid });
+          db.prepare('DELETE FROM email_otps WHERE LOWER(email) = ?').run(prevEmail);
+        }
+        if (prevAuthEmail && nextEmail && prevAuthEmail !== prevEmail && prevAuthEmail !== nextEmail) {
+          deleteAccountLookupFromSqlite({ type: 'email', value: prevAuthEmail, uid });
+        }
         updateUserCredentialEmailInSqlite({
           uid,
-          email: updates.email,
-          authEmail: updates.authEmail,
+          email: nextEmail || updates.email,
+          authEmail: updates.authEmail || nextEmail || updates.email,
         });
         upsertAccountLookupInSqlite({
           uid,
-          email: updates.email,
-          authEmail: updates.authEmail || updates.email,
+          email: nextEmail || updates.email,
+          authEmail: updates.authEmail || nextEmail || updates.email,
           phone: updates.phone,
         });
+        if (nextEmail && prevEmail !== nextEmail) {
+          const storeRows = db
+            .prepare('SELECT id, data_json FROM stores WHERE owner_uid = ? OR (LOWER(owner_email) = ? AND ? != \'\')')
+            .all(uid, prevEmail, prevEmail) as Array<{ id: string; data_json: string }>;
+          for (const row of storeRows) {
+            try {
+              const sData = JSON.parse(row.data_json || '{}');
+              const prevContact = String(sData.contactEmail || '').trim().toLowerCase();
+              await dbUpdateDoc(
+                'stores',
+                row.id,
+                {
+                  ownerEmail: nextEmail,
+                  ...(!prevContact || prevContact === prevEmail ? { contactEmail: nextEmail } : {}),
+                  updatedAt: { __serverTimestamp: true },
+                },
+                null,
+                { system: true }
+              );
+            } catch {}
+          }
+          await updateFirebaseEmailIfConfigured({ uid, newEmail: nextEmail }).catch(() => {});
+        }
       }
       if (updates.role !== undefined || updates.customPermissions !== undefined) {
         const shouldHaveAdminDoc =
@@ -5697,7 +7496,6 @@ export async function handleApiV1Request(
         category,
         amount,
         quantity,
-        referralCode,
         storeId,
         storeName,
       } = body;
@@ -5749,7 +7547,6 @@ export async function handleApiV1Request(
       const pricing = await computeAuthoritativeOrderPricing({
         bundleId,
         category: safeCategory,
-        referralCode,
         submittedAmount: Number(amount),
         quantity,
       });
@@ -5815,8 +7612,7 @@ export async function handleApiV1Request(
         quantity: pricing.quantity,
         unitPrice: pricing.unitPrice,
         amount: pricing.finalAmount,
-        referralCode: pricing.appliedReferralCode,
-        discountAmount: pricing.discountAmount,
+        discountAmount: 0,
         storeId: effectiveStoreId,
         storeName: resolvedStoreName,
         status: 'pending',
@@ -5862,6 +7658,7 @@ export async function handleApiV1Request(
 
     // GET /api/v1/orders/:orderId
     if (pathname.startsWith('/api/v1/orders/') && req.method === 'GET' && !pathname.endsWith('/status')) {
+      runPendingPaymentExpirySweep();
       const orderId = decodeURIComponent(pathname.replace('/api/v1/orders/', '').trim());
       if (!orderId || orderId.includes('/')) {
         return send(400, { success: false, message: 'Invalid order ID.' });
@@ -5966,6 +7763,35 @@ export async function handleApiV1Request(
           existingOrder?.data?.checkoutRequestId ||
           PAYMENT_SESSIONS.get(orderId)?.checkoutRequestId ||
           PAYMENT_SESSIONS.get(rawOrderId)?.checkoutRequestId;
+        const expiryCheck = checkPaymentWindowExpiredAfter2Hours({
+          orderId,
+          checkoutRequestId: checkoutId ? String(checkoutId) : null,
+        });
+        if (expiryCheck.expired && !expiryCheck.alreadyCompleted) {
+          const expMsg = 'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as failed).';
+          await safeUpdateOrderInDb(orderId, {
+            status: 'failed',
+            paymentStatus: 'FAILED',
+            fulfilmentStatus: 'FAILED',
+            failureMessage: expMsg,
+            expiredAfter2Hours: true,
+            updatedAt: { __serverTimestamp: true },
+          }).catch(() => {});
+          upsertPaymentRecord({
+            orderId,
+            checkoutRequestId: checkoutId ? String(checkoutId) : null,
+            paymentMethod: existingOrder?.data?.paymentMethodType || 'till',
+            amount: Number(existingOrder?.data?.amount || 0),
+            status: 'FAILED',
+            failureReason: expMsg,
+            expiredAfter2Hours: true,
+          });
+          return send(400, {
+            success: false,
+            status: 'failed',
+            message: expMsg,
+          });
+        }
         const cbSnap = checkoutId
           ? await dbGetDoc('payment_callbacks', String(checkoutId), null, { system: true }).catch(() => null)
           : null;
@@ -6007,6 +7833,16 @@ export async function handleApiV1Request(
       if (failureMessage !== undefined) updateData.failureMessage = failureMessage;
 
       await safeUpdateOrderInDb(orderId, updateData);
+      if (status === 'failed' || status === 'insufficient_funds') {
+        upsertPaymentRecord({
+          orderId,
+          checkoutRequestId: existingOrder?.data?.checkoutRequestId || null,
+          paymentMethod: existingOrder?.data?.paymentMethodType || 'till',
+          amount: Number(existingOrder?.data?.amount || 0),
+          status: status === 'insufficient_funds' ? 'INSUFFICIENT_FUNDS' : 'FAILED',
+          failureReason: failureMessage || null,
+        });
+      }
       recordOrderStatusHistory({
         orderId,
         previousStatus: prevStatus,
@@ -6033,43 +7869,6 @@ export async function handleApiV1Request(
       }
 
       return send(200, { success: true, orderId, status });
-    }
-
-    // GET /api/v1/referrals/:code
-    if (pathname.startsWith('/api/v1/referrals/')) {
-      const code = decodeURIComponent(pathname.replace('/api/v1/referrals/', '').trim()).toUpperCase();
-      if (!code) {
-        return send(400, { success: false, valid: false, message: 'Referral code is required.' });
-      }
-      const matched = await dbQueryCollection(
-        'referral_codes',
-        { filters: [{ field: 'code', op: '==', value: code }], limitCount: 1 },
-        firebaseToken
-      );
-      if (matched.length > 0) {
-        const refData = matched[0].data || {};
-        const isExpired = refData.expiresAt ? new Date(refData.expiresAt).getTime() < Date.now() : false;
-        const isValid = refData.active !== false && !isExpired;
-        return send(200, {
-          success: true,
-          code,
-          valid: isValid,
-          discountAmount: refData.discountAmount ?? 0,
-          discountPercent: refData.discountPercent ?? 0,
-          commissionPercent: refData.commissionPercent ?? 0,
-          applicableScope: refData.applicableScope || 'all',
-          status: isValid ? 'active' : isExpired ? 'expired' : 'inactive',
-        });
-      }
-      return send(200, {
-        success: true,
-        code,
-        valid: false,
-        discountAmount: 0,
-        discountPercent: 0,
-        commissionPercent: 0,
-        status: 'not_found',
-      });
     }
 
     // GET /api/v1/mpesa/config
@@ -6132,6 +7931,7 @@ export async function handleApiV1Request(
 
     // GET /api/v1/mpesa/test-status/:checkoutRequestId
     if (pathname.startsWith('/api/v1/mpesa/test-status/') && req.method === 'GET') {
+      runPendingPaymentExpirySweep();
       const checkoutRequestId = decodeURIComponent(pathname.replace('/api/v1/mpesa/test-status/', '').trim());
       if (!checkoutRequestId) {
         return send(400, { success: false, message: 'checkoutRequestId is required.' });
@@ -6301,6 +8101,7 @@ export async function handleApiV1Request(
     // POST /api/v1/payments/manual - Initiate/record a pending manual Paybill or Till payment reference
     // CRITICAL: Never marks payment as confirmed merely because a customer enters an M-Pesa code.
     if (pathname === '/api/v1/payments/manual' && req.method === 'POST') {
+      runPendingPaymentExpirySweep();
       const body = await parseBody(req);
       const orderId = String(body?.orderId || '').trim();
       const paymentMethod = body?.paymentMethod === 'till' ? 'manual_till' : 'manual_paybill';
@@ -6321,6 +8122,39 @@ export async function handleApiV1Request(
         paymentMethod === 'manual_till'
           ? null
           : ord.accountReference || `VZ-${orderId.slice(-8).toUpperCase()}`;
+
+      const manualExpiryCheck = checkPaymentWindowExpiredAfter2Hours({ orderId });
+      if (manualExpiryCheck.expired && !manualExpiryCheck.alreadyCompleted) {
+        const expiredErr =
+          'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as failed).';
+        upsertPaymentRecord({
+          orderId,
+          userId: ord.userId || null,
+          paymentMethod,
+          amount: Number(ord.amount),
+          mpesaCode: submittedCode,
+          payerPhone: payerPhone || ord.payerPhone,
+          paybillOrTill: creds.partyB,
+          accountReference: uniqueReference,
+          status: 'FAILED',
+          failureMessage: expiredErr,
+          expiredAfter2Hours: true,
+        });
+        await safeUpdateOrderInDb(orderId, {
+          status: 'failed',
+          paymentStatus: 'FAILED',
+          fulfilmentStatus: 'FAILED',
+          failureMessage: expiredErr,
+          expiredAfter2Hours: true,
+          updatedAt: { __serverTimestamp: true },
+        }).catch(() => {});
+        return send(400, {
+          success: false,
+          status: 'FAILED',
+          expired: true,
+          message: expiredErr,
+        });
+      }
 
       const paymentId = upsertPaymentRecord({
         orderId,
@@ -6376,6 +8210,7 @@ export async function handleApiV1Request(
 
     // POST /api/v1/payments/stk-push - Authoritative Customer Checkout STK Push
     if (pathname === '/api/v1/payments/stk-push' && req.method === 'POST') {
+      runPendingPaymentExpirySweep();
       const body = await parseBody(req);
       const {
         orderId,
@@ -6404,6 +8239,35 @@ export async function handleApiV1Request(
         const ordSnap = await dbGetDoc('orders', String(orderId), null, { system: true }).catch(() => null);
         if (ordSnap?.exists && ordSnap.data) {
           authoritativeOrder = ordSnap.data;
+        }
+        const stkExpiryCheck = checkPaymentWindowExpiredAfter2Hours({ orderId: String(orderId) });
+        if (stkExpiryCheck.expired && !stkExpiryCheck.alreadyCompleted) {
+          const expiredErr =
+            'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as failed).';
+          await safeUpdateOrderInDb(String(orderId), {
+            status: 'failed',
+            paymentStatus: 'FAILED',
+            fulfilmentStatus: 'FAILED',
+            failureMessage: expiredErr,
+            expiredAfter2Hours: true,
+            updatedAt: { __serverTimestamp: true },
+          }).catch(() => {});
+          upsertPaymentRecord({
+            orderId: String(orderId),
+            userId: authoritativeOrder?.userId || null,
+            paymentMethod: paymentMethodType === 'paybill' ? 'mpesa_paybill_stk' : 'mpesa_till_stk',
+            amount: Number(authoritativeOrder?.amount || amount || 0),
+            payerPhone: String(payerPhone),
+            status: 'FAILED',
+            failureMessage: expiredErr,
+            expiredAfter2Hours: true,
+          });
+          return send(400, {
+            success: false,
+            expired: true,
+            status: 'FAILED',
+            message: expiredErr,
+          });
         }
       }
       const effectiveAmount = authoritativeOrder ? Number(authoritativeOrder.amount) : Number(amount);
@@ -6763,6 +8627,7 @@ export async function handleApiV1Request(
 
     // GET /api/v1/payments/query-stk/:checkoutRequestId
     if (pathname.startsWith('/api/v1/payments/query-stk/')) {
+      runPendingPaymentExpirySweep();
       const checkoutRequestId = decodeURIComponent(pathname.replace('/api/v1/payments/query-stk/', '').trim());
       const queryModeParam = searchParams.get('mode');
       const queryOrderId = searchParams.get('orderId') || '';
@@ -6818,6 +8683,69 @@ export async function handleApiV1Request(
           : matchedSession?.paymentMethodType === 'till'
           ? 'till'
           : 'paybill';
+
+      const queryExpiry = checkPaymentWindowExpiredAfter2Hours({
+        orderId: resolvedOrderId || queryOrderId,
+        checkoutRequestId,
+      });
+      if (queryExpiry.expired && !queryExpiry.alreadyCompleted) {
+        const expiredMsg =
+          'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as failed).';
+        if (checkoutRequestId) {
+          await dbSetDoc(
+            'payment_callbacks',
+            checkoutRequestId,
+            {
+              checkoutRequestId,
+              ...(resolvedOrderId ? { orderId: resolvedOrderId } : {}),
+              status: 'failed',
+              callbackConfirmed: false,
+              failureMessage: expiredMsg,
+              expiredAfter2Hours: true,
+              updatedAt: { __serverTimestamp: true },
+            },
+            true,
+            null,
+            { system: true }
+          ).catch(() => {});
+        }
+        upsertPaymentRecord({
+          orderId: resolvedOrderId || null,
+          paymentMethod: mode,
+          amount: Number(matchedSession?.amount || 0),
+          checkoutRequestId: checkoutRequestId || null,
+          status: 'FAILED',
+          failureMessage: expiredMsg,
+          expiredAfter2Hours: true,
+        });
+        if (resolvedOrderId) {
+          await safeUpdateOrderInDb(resolvedOrderId, {
+            status: 'failed',
+            paymentStatus: 'FAILED',
+            fulfilmentStatus: 'FAILED',
+            failureMessage: expiredMsg,
+            expiredAfter2Hours: true,
+            updatedAt: { __serverTimestamp: true },
+          }).catch(() => {});
+        }
+        if (matchedSession) {
+          matchedSession.status = 'failed';
+          matchedSession.failureMessage = expiredMsg;
+          matchedSession.expiredAfter2Hours = true;
+          matchedSession.updatedAt = new Date().toISOString();
+          PAYMENT_SESSIONS.set(matchedSession.orderId, matchedSession);
+        }
+        return send(200, {
+          success: true,
+          liveQuery: true,
+          callbackConfirmed: false,
+          expired: true,
+          orderId: resolvedOrderId || undefined,
+          normalizedStatus: 'failed',
+          failureMessage: expiredMsg,
+          mode,
+        });
+      }
 
       const creds = resolveMpesaCredentials(mode, hostHeader);
 
@@ -6885,7 +8813,20 @@ export async function handleApiV1Request(
             normalizedStatus = 'insufficient_funds';
             failureMessage = rawDesc || 'Insufficient funds in M-Pesa account.';
           } else {
-            normalizedStatus = 'pending';
+            normalizedStatus = 'failed';
+            failureMessage = rawDesc || `Payment failed (Safaricom code ${rawCode}).`;
+          }
+
+          if (normalizedStatus === 'pending') {
+            const postQueryExpiry = checkPaymentWindowExpiredAfter2Hours({
+              orderId: resolvedOrderId || queryOrderId,
+              checkoutRequestId,
+            });
+            if (postQueryExpiry.expired && !postQueryExpiry.alreadyCompleted) {
+              normalizedStatus = 'failed';
+              failureMessage =
+                'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as failed).';
+            }
           }
 
           if (matchedSession && normalizedStatus !== 'pending') {
@@ -6897,7 +8838,11 @@ export async function handleApiV1Request(
             PAYMENT_SESSIONS.set(matchedSession.orderId, matchedSession);
           }
 
-          if (normalizedStatus === 'cancelled' || normalizedStatus === 'insufficient_funds') {
+          if (
+            normalizedStatus === 'cancelled' ||
+            normalizedStatus === 'insufficient_funds' ||
+            normalizedStatus === 'failed'
+          ) {
             await dbSetDoc(
               'payment_callbacks',
               checkoutRequestId,
@@ -6921,7 +8866,13 @@ export async function handleApiV1Request(
               paymentMethod: mode,
               amount: Number(matchedSession?.amount || 0),
               checkoutRequestId,
-              status: normalizedStatus === 'cancelled' ? 'CANCELLED' : 'INSUFFICIENT_FUNDS',
+              status:
+                normalizedStatus === 'cancelled'
+                  ? 'CANCELLED'
+                  : normalizedStatus === 'insufficient_funds'
+                  ? 'INSUFFICIENT_FUNDS'
+                  : 'FAILED',
+              failureMessage,
               callbackResponse: qData,
             });
 
@@ -6978,6 +8929,7 @@ export async function handleApiV1Request(
 
     // GET /api/v1/payments/status/:orderId
     if (pathname.startsWith('/api/v1/payments/status/')) {
+      runPendingPaymentExpirySweep();
       const targetOrderId = decodeURIComponent(pathname.replace('/api/v1/payments/status/', '').trim());
       const queryCheckoutId = (searchParams.get('checkoutRequestId') || '').trim();
       const session = PAYMENT_SESSIONS.get(targetOrderId);
@@ -7030,27 +8982,57 @@ export async function handleApiV1Request(
               }
             }
 
-            const parseTsMs = (tsVal: any): number =>
-              typeof tsVal?.seconds === 'number'
-                ? tsVal.seconds * 1000
-                : typeof tsVal === 'string'
-                ? Date.parse(tsVal)
-                : NaN;
-            const updatedMs = parseTsMs(dbOrder.data.updatedAt);
-            const createdMs = parseTsMs(dbOrder.data.createdAt);
-            const referenceMs = Number.isFinite(updatedMs) ? updatedMs : createdMs;
-            const elapsedMs = Number.isFinite(referenceMs) ? Date.now() - referenceMs : 0;
+            const statusExpiry = checkPaymentWindowExpiredAfter2Hours({
+              orderId: lookupOrderId,
+              checkoutRequestId: checkoutId,
+            });
+            const createdMs = parsePaymentTimestampMs(dbOrder.data.createdAt || dbOrder.data.updatedAt);
+            const elapsedMs = Number.isFinite(createdMs) ? Date.now() - createdMs : 0;
 
-            if (dbStatus === 'pending' && Number.isFinite(referenceMs) && elapsedMs >= 210000) {
-              dbStatus = 'cancelled';
-              resolvedFailureMsg = 'Payment has been cancelled (timed out after 3 minutes without M-Pesa callback).';
+            if (
+              dbStatus === 'pending' &&
+              ((statusExpiry.expired && !statusExpiry.alreadyCompleted) ||
+                (Number.isFinite(createdMs) && elapsedMs >= PAYMENT_EXPIRY_WINDOW_MS))
+            ) {
+              dbStatus = 'failed';
+              resolvedFailureMsg =
+                'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as failed).';
               await safeUpdateOrderInDb(lookupOrderId, {
-                status: 'cancelled',
-                paymentStatus: 'CANCELLED',
+                status: 'failed',
+                paymentStatus: 'FAILED',
                 fulfilmentStatus: 'FAILED',
                 failureMessage: resolvedFailureMsg.slice(0, 256),
+                expiredAfter2Hours: true,
                 updatedAt: { __serverTimestamp: true },
               }).catch(() => {});
+              upsertPaymentRecord({
+                orderId: lookupOrderId,
+                userId: dbOrder.data.userId || null,
+                paymentMethod: dbOrder.data.paymentMethodType || 'till',
+                amount: Number(dbOrder.data.amount || 0),
+                checkoutRequestId: checkoutId || null,
+                status: 'FAILED',
+                failureMessage: resolvedFailureMsg,
+                expiredAfter2Hours: true,
+              });
+              if (checkoutId) {
+                await dbSetDoc(
+                  'payment_callbacks',
+                  checkoutId,
+                  {
+                    checkoutRequestId: checkoutId,
+                    orderId: lookupOrderId,
+                    status: 'failed',
+                    callbackConfirmed: false,
+                    failureMessage: resolvedFailureMsg.slice(0, 256),
+                    expiredAfter2Hours: true,
+                    updatedAt: { __serverTimestamp: true },
+                  },
+                  true,
+                  null,
+                  { system: true }
+                ).catch(() => {});
+              }
             }
 
             if (!session) {
@@ -7105,20 +9087,33 @@ export async function handleApiV1Request(
         });
       }
 
-      if (session.status === 'pending' && (session.updatedAt || session.createdAt)) {
-        const ageMs = Date.now() - new Date(session.updatedAt || session.createdAt).getTime();
-        if (ageMs >= 210000) {
-          session.status = 'cancelled';
-          session.failureMessage = 'Payment has been cancelled (timed out after 3 minutes without M-Pesa callback).';
+      if (session.status === 'pending' && (session.createdAt || session.updatedAt)) {
+        const sessCreatedMs = parsePaymentTimestampMs(session.createdAt || session.updatedAt);
+        const ageMs = Number.isFinite(sessCreatedMs) ? Date.now() - sessCreatedMs : 0;
+        if (Number.isFinite(sessCreatedMs) && ageMs >= PAYMENT_EXPIRY_WINDOW_MS) {
+          session.status = 'failed';
+          session.failureMessage =
+            'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as failed).';
+          session.expiredAfter2Hours = true;
           session.updatedAt = new Date().toISOString();
           PAYMENT_SESSIONS.set(targetOrderId, session);
           await safeUpdateOrderInDb(targetOrderId, {
-            status: 'cancelled',
-            paymentStatus: 'CANCELLED',
+            status: 'failed',
+            paymentStatus: 'FAILED',
             fulfilmentStatus: 'FAILED',
             failureMessage: session.failureMessage.slice(0, 256),
+            expiredAfter2Hours: true,
             updatedAt: { __serverTimestamp: true },
           }).catch(() => {});
+          upsertPaymentRecord({
+            orderId: targetOrderId,
+            paymentMethod: session.paymentMethodType || 'till',
+            amount: Number(session.amount || 0),
+            checkoutRequestId: session.checkoutRequestId || null,
+            status: 'FAILED',
+            failureMessage: session.failureMessage,
+            expiredAfter2Hours: true,
+          });
         }
       }
 
@@ -7130,6 +9125,7 @@ export async function handleApiV1Request(
 
     // POST /api/v1/payments/callback - Idempotent Safaricom M-Pesa STK Callback Webhook
     if (pathname === '/api/v1/payments/callback' && req.method === 'POST') {
+      runPendingPaymentExpirySweep();
       const callbackData = await parseBody(req);
       console.log('[M-Pesa Webhook Callback received]:', JSON.stringify(callbackData));
 
@@ -7193,11 +9189,22 @@ export async function handleApiV1Request(
         const expectedAmount = Number(existingOrderSnap?.data?.amount ?? existingCbData?.amount ?? 0);
         const paidAmountNum = paidAmountRaw !== undefined && paidAmountRaw !== null ? Number(paidAmountRaw) : null;
 
+        const cbExpiryCheck = checkPaymentWindowExpiredAfter2Hours({
+          orderId: resolvedOrderId,
+          checkoutRequestId: checkoutId,
+        });
+        const expiredPast2Hours = cbExpiryCheck.expired && !cbExpiryCheck.alreadyCompleted;
+
         let resolvedStatus: 'completed' | 'insufficient_funds' | 'cancelled' | 'failed' = 'failed';
         let mpesaRef: string | null = null;
         let failureMessage: string | null = null;
 
-        if (resultCode === 0) {
+        if (expiredPast2Hours) {
+          resolvedStatus = 'failed';
+          mpesaRef = receiptRaw ? String(receiptRaw).trim().slice(0, 64) : null;
+          failureMessage =
+            'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as failed).';
+        } else if (resultCode === 0) {
           if (receiptRaw) {
             if (expectedAmount > 0 && paidAmountNum !== null && paidAmountNum + 0.01 < expectedAmount) {
               resolvedStatus = 'failed';
@@ -7231,7 +9238,7 @@ export async function handleApiV1Request(
         }
 
         const canonicalMpesaOrderId =
-          resolvedStatus === 'completed' && mpesaRef ? sanitizeMpesaOrderId(mpesaRef) : '';
+          !expiredPast2Hours && resolvedStatus === 'completed' && mpesaRef ? sanitizeMpesaOrderId(mpesaRef) : '';
 
         if (checkoutId) {
           await dbSetDoc(
@@ -7247,11 +9254,12 @@ export async function handleApiV1Request(
                 ? { originalOrderId: existingCbData.originalOrderId }
                 : {}),
               status: resolvedStatus,
-              callbackConfirmed: true,
+              callbackConfirmed: !expiredPast2Hours,
               resultCode: Number.isFinite(resultCode) ? resultCode : null,
               resultDesc: resultDesc ? resultDesc.slice(0, 256) : null,
               mpesaRef,
               failureMessage: failureMessage ? failureMessage.slice(0, 256) : null,
+              ...(expiredPast2Hours ? { expiredAfter2Hours: true } : {}),
               paidAmount: paidAmountNum,
               callbackPhone: callbackPhoneRaw !== undefined && callbackPhoneRaw !== null ? String(callbackPhoneRaw).slice(0, 32) : null,
               transactionDate: txDateRaw !== undefined && txDateRaw !== null ? String(txDateRaw).slice(0, 64) : null,
@@ -7263,7 +9271,7 @@ export async function handleApiV1Request(
           ).catch(() => {});
         }
 
-        if (resolvedStatus === 'completed' && canonicalMpesaOrderId) {
+        if (!expiredPast2Hours && resolvedStatus === 'completed' && canonicalMpesaOrderId) {
           await promoteOrderToMpesaReceipt(
             resolvedOrderId,
             checkoutId,
@@ -7294,6 +9302,8 @@ export async function handleApiV1Request(
                 : resolvedStatus === 'insufficient_funds'
                 ? 'INSUFFICIENT_FUNDS'
                 : 'FAILED',
+            failureMessage: failureMessage || undefined,
+            expiredAfter2Hours: expiredPast2Hours || undefined,
             callbackResponse: callbackData,
             transactionDate: txDateRaw ? String(txDateRaw) : new Date().toISOString(),
           });
@@ -7306,9 +9316,10 @@ export async function handleApiV1Request(
               createdAt: new Date().toISOString(),
             };
             existingSession.status = resolvedStatus;
-            existingSession.callbackConfirmed = true;
+            existingSession.callbackConfirmed = !expiredPast2Hours;
             existingSession.resultCode = Number.isFinite(resultCode) ? resultCode : null;
             existingSession.resultDesc = resultDesc;
+            if (expiredPast2Hours) existingSession.expiredAfter2Hours = true;
             if (mpesaRef) existingSession.mpesaRef = mpesaRef;
             if (failureMessage) existingSession.failureMessage = failureMessage;
             existingSession.updatedAt = new Date().toISOString();
@@ -7318,7 +9329,8 @@ export async function handleApiV1Request(
               status: resolvedStatus,
               paymentStatus: resolvedStatus === 'cancelled' ? 'CANCELLED' : 'FAILED',
               fulfilmentStatus: 'FAILED',
-              callbackConfirmed: true,
+              callbackConfirmed: !expiredPast2Hours,
+              ...(expiredPast2Hours ? { expiredAfter2Hours: true } : {}),
               ...(Number.isFinite(resultCode) ? { resultCode } : {}),
               ...(resultDesc ? { resultDesc: resultDesc.slice(0, 256) } : {}),
               ...(mpesaRef ? { mpesaRef } : {}),
@@ -7346,6 +9358,7 @@ export async function handleApiV1Request(
 
     // GET /api/v1/payments/:id (Single payment record lookup for owner/admin)
     if (pathname.startsWith('/api/v1/payments/') && req.method === 'GET') {
+      runPendingPaymentExpirySweep();
       const id = decodeURIComponent(pathname.replace('/api/v1/payments/', '').trim());
       if (!id || id.includes('/')) {
         return send(400, { success: false, message: 'Invalid payment ID.' });

@@ -467,10 +467,20 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
               setStage('insufficient_funds');
               return true;
             }
-            if (qData.normalizedStatus === 'cancelled') {
-              const msg = maskPhoneNumbersInText(qData.failureMessage || 'Payment has been cancelled.');
+            if (qData.normalizedStatus === 'cancelled' || qData.normalizedStatus === 'failed') {
+              const msg = maskPhoneNumbersInText(
+                qData.failureMessage ||
+                  (qData.normalizedStatus === 'failed'
+                    ? 'Payment failed or expired.'
+                    : 'Payment has been cancelled.')
+              );
               setFailureDetail(msg);
-              updateOrderStatus(orderId, 'cancelled', undefined, msg).catch(() => {});
+              updateOrderStatus(
+                orderId,
+                qData.normalizedStatus === 'failed' ? 'failed' : 'cancelled',
+                undefined,
+                msg
+              ).catch(() => {});
               onShowToast(msg);
               setStage('cancelled');
               return true;
@@ -583,7 +593,6 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
         network: selectedCarrier.name,
         category: 'airtime',
         amount: numericAmount,
-        referralCode: null,
         discountAmount: 0,
         storeId: currentStore?.id || null,
         storeName: currentStore?.name || null,

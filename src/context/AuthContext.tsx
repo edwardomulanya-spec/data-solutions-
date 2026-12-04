@@ -30,6 +30,8 @@ import {
   apiInitiateLoginOtp,
   apiVerifyLoginOtp,
   apiResetPasswordWithOtp,
+  apiCheckIdentityAvailability,
+  apiRegisterSqliteUser,
   clearBackendSessionToken,
   getBackendSessionToken,
   setBackendSessionToken,
@@ -38,7 +40,7 @@ import {
 import { validateHarshPassword } from '../lib/passwordPolicy';
 import { UserProfile, PermissionMap, RoleDefinition, UserApprovalStatus } from '../types';
 import { DEFAULT_ROLES } from '../lib/initialData';
-import { getAccountLookup, normalizeEmail, resolveLoginEmailLookup, revokeAccountLookup, upsertAccountLookup } from '../lib/identityUtils';
+import { getAccountLookup, normalizeEmail, removeAccountLookup, resolveLoginEmailLookup, upsertAccountLookup } from '../lib/identityUtils';
 
 const SUPER_ADMIN_EMAILS = ['omulanyaedward@gmail.com', 'edwardomulanya@gmail.com'];
 const SUPER_ADMIN_UIDS = ['fgCRw7s42WVIbOQ7p2GnJTbrVHe2'];
@@ -105,7 +107,8 @@ interface AuthContextType {
     name: string,
     accountIntent?: 'store_owner' | 'agent' | 'customer',
     storeId?: string | null,
-    phone?: string | null
+    phone?: string | null,
+    verificationToken?: string | null
   ) => Promise<User | undefined>;
   resetPassword: (email: string) => Promise<void>;
   resendConfirmationEmail: (email: string, pass?: string) => Promise<void>;
@@ -126,7 +129,6 @@ const DEFAULT_PERMISSIONS: PermissionMap = {
   manage_bundles: false,
   manage_orders: false,
   approve_users: false,
-  manage_referrals: false,
   manage_site_content: false,
   manage_roles_permissions: false,
   view_analytics: false,
@@ -252,7 +254,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       photoURL: fbUser.photoURL || null,
       status: initialStatus,
       role: isSuper ? 'super_admin' : isStoreOwner ? 'store_owner' : 'user',
-      referralCode: isSuper ? 'VIDZ-SUPER-01' : null,
       accountIntent: isStoreOwner ? 'store_owner' : (opts.accountIntent || 'customer'),
       storeId: resolvedStoreId,
       storeSlug: opts.storeSlug || matchedStore?.slug || null,
@@ -431,7 +432,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                   photoURL: currentUser.photoURL || null,
                   status: 'approved',
                   role: 'super_admin',
-                  referralCode: 'VIDZ-SUPER-01',
                   approvedAt: SERVER_TIMESTAMP_SENTINEL,
                   createdAt: SERVER_TIMESTAMP_SENTINEL,
                 },
@@ -555,6 +555,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       const snap = await apiGetDoc<UserProfile>('users', activeUser.uid);
       if (snap.exists && snap.data) {
         setUserProfile(snap.data);
+        if (snap.data.email && (!user || user.email !== snap.data.email)) {
+          setUser((prev) =>
+            prev ? ({ ...prev, email: snap.data!.email, displayName: snap.data!.displayName || prev.displayName } as User) : prev
+          );
+        }
       }
     } catch (e) {
       handleFirestoreError(e, OperationType.GET, `users/${activeUser.uid}`);
@@ -583,7 +588,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             const uData = userSnap.data;
             const dbActiveEmail = normalizeEmail(uData.email);
             if (dbActiveEmail && cleanGoogleEmail && dbActiveEmail !== cleanGoogleEmail) {
-              await revokeAccountLookup('email', cleanGoogleEmail, result.user.uid);
+              await removeAccountLookup('email', cleanGoogleEmail);
               await signOut(auth);
               throw new Error('EMAIL_OVERWRITTEN: This email address has been replaced on your account and is no longer accepted. Please log in using your updated email address.');
             }
@@ -765,7 +770,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           const dbActiveEmail = normalizeEmail(uData.email);
           if (dbActiveEmail && dbActiveEmail !== cleanInput) {
-            await revokeAccountLookup('email', cleanInput, cred.user.uid);
+            await removeAccountLookup('email', cleanInput);
             await signOut(auth);
             throw new Error('EMAIL_OVERWRITTEN: This email address has been replaced on your account and is no longer accepted. Please log in using your updated email address.');
           }
@@ -786,7 +791,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 true
               );
               if (previousFbEmail && previousFbEmail !== cleanInput) {
-                await revokeAccountLookup('email', previousFbEmail, cred.user.uid);
+                await removeAccountLookup('email', previousFbEmail);
               }
             } catch (authUpgradeErr) {
               console.warn('Auth credential email sync notice:', authUpgradeErr);
@@ -899,7 +904,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     name: string,
     accountIntent?: 'store_owner' | 'agent' | 'customer',
     storeId?: string | null,
-    phone?: string | null
+    phone?: string | null,
+    verificationToken?: string | null
   ) => {
     const cleanEmail = normalizeEmail(email);
     const cleanPhone = phone?.trim() || null;
@@ -946,7 +952,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
           const activeEmailMatches = !existingData || normalizeEmail(existingData.email) === cleanEmail;
           if (!activeEmailMatches) {
-            await revokeAccountLookup('email', cleanEmail, signInCred.user.uid);
+            await removeAccountLookup('email', cleanEmail);
             await signOut(auth);
             throw new Error('EMAIL_OVERWRITTEN: This login email was previously updated on your account. Please sign in using your updated email address.');
           }
@@ -1028,6 +1034,28 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const cMsg = String(createErr?.message || createErr);
           if (cCode !== 'auth/email-already-in-use' && !cMsg.includes('email-already-in-use')) {
             throw createErr;
+          }
+
+          // If this email was deleted or replaced in SQLite (available in backend), register cleanly via OTP-verified SQLite signup
+          if (verificationToken) {
+            const availRes = await apiCheckIdentityAvailability({ email: cleanEmail }).catch(() => null);
+            if (availRes?.emailAvailable) {
+              const regRes = await apiRegisterSqliteUser({
+                email: cleanEmail,
+                password: pass,
+                displayName: name || cleanEmail.split('@')[0],
+                phone: cleanPhone,
+                accountIntent: accountIntent || 'customer',
+                verificationToken,
+              });
+              const localUser = buildLocalSessionUser(regRes.user, regRes.sessionToken);
+              activeUidRef.current = regRes.user.uid;
+              setUser(localUser);
+              setUserProfile(regRes.user);
+              setLoading(false);
+              notifyAuthChanged();
+              return localUser;
+            }
           }
 
           const resolved = await resolveLoginEmailLookup(cleanEmail);
@@ -1546,7 +1574,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         manage_bundles: true,
         manage_orders: true,
         approve_users: true,
-        manage_referrals: true,
         manage_site_content: true,
         manage_roles_permissions: true,
         view_analytics: true,

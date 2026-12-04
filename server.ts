@@ -2,7 +2,7 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { handleApiV1Request, runDailySalesReportSweepIfDue } from './src/server/mpesaCore.js';
+import { handleApiV1Request, runDailySalesReportSweepIfDue, runPendingPaymentExpirySweep } from './src/server/mpesaCore.js';
 import { buildSecurityHeaders } from './src/server/inputSanitizer.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -59,9 +59,24 @@ async function startServer() {
   app.listen(port, host, () => {
     console.log(`Server listening on http://${host}:${port}`);
 
+    // Immediately expire any pending payment requests older than 2 hours and sweep every 60 seconds
+    try {
+      runPendingPaymentExpirySweep();
+    } catch (err: unknown) {
+      console.warn('[Initial Payment Expiry Sweep]:', err);
+    }
+    const paymentExpiryTimer = setInterval(() => {
+      try {
+        runPendingPaymentExpirySweep();
+      } catch (err: unknown) {
+        console.warn('[Payment Expiry Sweep]:', err);
+      }
+    }, 60 * 1000);
+    if (typeof paymentExpiryTimer.unref === 'function') paymentExpiryTimer.unref();
+
     // Periodic check every 15 minutes for automated end-of-day (20:00+ EAT) daily sales & commission report emails
     const sweepTimer = setInterval(() => {
-      runDailySalesReportSweepIfDue(false).catch((err) => {
+      runDailySalesReportSweepIfDue(false).catch((err: unknown) => {
         console.warn('[Daily Sales Report Sweep]:', err);
       });
     }, 15 * 60 * 1000);

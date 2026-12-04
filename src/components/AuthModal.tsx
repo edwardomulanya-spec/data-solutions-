@@ -692,10 +692,19 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                 setError(`‼️ Insufficient funds on ${maskPhoneNumber(subPhone)} please top up to continue`);
                 setSubPaymentStatus('idle');
                 setSubOrderId(null);
-              } else if (qData.normalizedStatus === 'cancelled') {
+              } else if (qData.normalizedStatus === 'cancelled' || qData.normalizedStatus === 'failed') {
                 settled = true;
-                const failMsg = qData.failureMessage || `❌ Payment has been cancelled on ${maskPhoneNumber(subPhone)}.`;
-                await updateOrderStatus(subOrderId, 'cancelled', undefined, failMsg).catch(() => {});
+                const failMsg =
+                  qData.failureMessage ||
+                  (qData.normalizedStatus === 'failed'
+                    ? `Payment failed on ${maskPhoneNumber(subPhone)}.`
+                    : `❌ Payment has been cancelled on ${maskPhoneNumber(subPhone)}.`);
+                await updateOrderStatus(
+                  subOrderId,
+                  qData.normalizedStatus === 'failed' ? 'failed' : 'cancelled',
+                  undefined,
+                  failMsg
+                ).catch(() => {});
                 setError(failMsg);
                 onShowToast(failMsg);
                 setSubPaymentStatus('idle');
@@ -1688,7 +1697,6 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         network: 'M-Pesa',
         category: 'subscription',
         amount: planFee,
-        referralCode: null,
         discountAmount: 0,
         storeId: null,
         storeName: storeName.trim(),
@@ -3178,7 +3186,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
 
                       <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
                         <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600 }}>Contact Phone & Email</span>
-                        <strong style={{ color: '#0f172a' }}>{maskPhoneNumber(storePhone.trim())} • {storeContactEmail.trim() || email.trim()}</strong>
+                        <strong style={{ color: '#0f172a' }}>{storePhone.trim()} • {storeContactEmail.trim() || email.trim()}</strong>
                       </div>
 
                       <div style={{ background: '#f8fafc', padding: '8px 10px', borderRadius: '8px', border: '1px solid #e2e8f0' }}>
