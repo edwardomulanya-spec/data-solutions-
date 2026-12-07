@@ -78,9 +78,9 @@ export function loadFirebasePublicConfig(): FirebasePublicConfig {
         const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<FirebasePublicConfig>;
         if (parsed.projectId && parsed.projectId !== 'remixed-project-id') {
           cachedConfig = {
-            apiKey: parsed.apiKey || envApiKey || '',
+            apiKey: envApiKey || parsed.apiKey || '',
             authDomain: parsed.authDomain,
-            projectId: parsed.projectId,
+            projectId: envProjectId || parsed.projectId,
             storageBucket: parsed.storageBucket,
             messagingSenderId: parsed.messagingSenderId,
             appId: parsed.appId,
@@ -105,14 +105,23 @@ export function loadFirebasePublicConfig(): FirebasePublicConfig {
 }
 
 function parseServiceAccountFromEnv(): Record<string, any> | null {
-  const raw = readEnvAnyCase(['firebase_service_account_json', 'google_application_credentials_json']);
+  let raw = readEnvAnyCase(['firebase_service_account_json', 'google_application_credentials_json']);
   if (!raw) return null;
+  if (
+    (raw.startsWith('"') && raw.endsWith('"')) ||
+    (raw.startsWith("'") && raw.endsWith("'"))
+  ) {
+    raw = raw.slice(1, -1).trim();
+  }
   try {
     const candidate = raw.trim().startsWith('{')
       ? raw.trim()
       : Buffer.from(raw.trim(), 'base64').toString('utf8');
     const parsed = JSON.parse(candidate);
     if (parsed && typeof parsed === 'object' && parsed.client_email && parsed.private_key) {
+      if (typeof parsed.private_key === 'string') {
+        parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+      }
       return parsed;
     }
   } catch {

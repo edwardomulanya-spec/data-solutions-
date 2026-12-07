@@ -191,8 +191,8 @@ export function buildSecurityHeaders(options: {
 
   const isDevRuntime = process.env.NODE_ENV !== 'production';
   const scriptSrc = isDevRuntime
-    ? "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com"
-    : "script-src 'self' https://apis.google.com https://www.gstatic.com";
+    ? "script-src 'self' 'unsafe-inline' https://apis.google.com https://www.gstatic.com https://accounts.google.com"
+    : "script-src 'self' https://apis.google.com https://www.gstatic.com https://accounts.google.com";
 
   const csp = isApi
     ? `default-src 'none'; ${frameAncestors}; base-uri 'none'; form-action 'none'`
@@ -202,8 +202,8 @@ export function buildSecurityHeaders(options: {
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' data: https://fonts.gstatic.com",
         "img-src 'self' data: blob: https:",
-        "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://api.safaricom.co.ke https://sandbox.safaricom.co.ke https://api.instalipa.co.ke",
-        "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com",
+        "connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://firebase.googleapis.com https://firebaseinstallations.googleapis.com https://apis.google.com https://accounts.google.com https://oauth2.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://api.safaricom.co.ke https://sandbox.safaricom.co.ke https://api.instalipa.co.ke",
+        "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://apis.google.com",
         "object-src 'none'",
         "base-uri 'self'",
         "form-action 'self'",

@@ -1,4 +1,4 @@
-import { Bundle, RoleDefinition, SiteSettings, Review, CheckoutGuideConfig, MpesaConfig } from '../types';
+import { Bundle, RoleDefinition, SiteSettings, Review, CheckoutGuideConfig, MpesaConfig } from '../types/index.js';
 
 export const DEFAULT_CHECKOUT_GUIDE: CheckoutGuideConfig = {
   headline: 'Simple 4-Step Checkout',

@@ -1,8 +1,11 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": "vite",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "{firebase-applet-config.json,src/server/**,src/lib/**,node_modules/better-sqlite3/**,node_modules/sql.js/dist/sql-wasm-inline.js}"
+      "includeFiles": "{firebase-applet-config.json,src/server/**,src/lib/**,node_modules/better-sqlite3/package.json,node_modules/better-sqlite3/lib/**,node_modules/better-sqlite3/prebuilds/linux-x64.node,node_modules/better-sqlite3/prebuilds/linux-arm64.node,node_modules/better-sqlite3/build/Release/*.node,node_modules/sql.js/dist/sql-wasm-inline.js}"
     }
   },
   "rewrites": [
@@ -15,7 +18,7 @@
       "destination": "/api/index?__vpath=/api/v1/health"
     },
     {
-      "source": "/api/(?!index(?:$|\\?))(.*)",
+      "source": "/api/(?!index(?:/|$))(.*)",
       "destination": "/api/index?__vpath=/api/v1/$1"
     },
     {
@@ -33,7 +36,7 @@
       "headers": [
         {
           "key": "Content-Security-Policy",
-          "value": "default-src 'self'; script-src 'self' https://apis.google.com https://www.gstatic.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://api.safaricom.co.ke https://sandbox.safaricom.co.ke https://api.instalipa.co.ke; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
+          "value": "default-src 'self'; script-src 'self' https://apis.google.com https://www.gstatic.com https://accounts.google.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: blob: https:; connect-src 'self' https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://www.googleapis.com https://firebase.googleapis.com https://firebaseinstallations.googleapis.com https://apis.google.com https://accounts.google.com https://oauth2.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://api.safaricom.co.ke https://sandbox.safaricom.co.ke https://api.instalipa.co.ke; frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://apis.google.com; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
         },
         {
           "key": "X-Frame-Options",

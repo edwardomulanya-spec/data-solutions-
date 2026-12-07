@@ -1314,6 +1314,46 @@ export function getVercelEnvKeyDescriptors(): VercelEnvKeyDescriptor[] {
       description: 'Firebase Authentication project ID (auth-only verification).',
     },
     {
+      key: 'firebase_api_key',
+      aliases: ['firebase_api_key', 'vite_firebase_api_key'],
+      group: 'shared',
+      required: false,
+      isSecret: true,
+      description: 'Firebase Web API Key (optional override for IdentityToolkit server fallback).',
+    },
+    {
+      key: 'firebase_service_account_json',
+      aliases: ['firebase_service_account_json', 'google_application_credentials_json'],
+      group: 'shared',
+      required: false,
+      isSecret: true,
+      description: 'Optional Firebase Admin SDK service account JSON/base64 for user sync & auth updates.',
+    },
+    {
+      key: 'session_secret',
+      aliases: ['session_secret', 'smtp_encryption_secret'],
+      group: 'shared',
+      required: false,
+      isSecret: true,
+      description: 'HMAC signing & AES-256-GCM encryption secret for SQLite sessions, OTPs, and stored credentials.',
+    },
+    {
+      key: 'smtp_pass',
+      aliases: ['smtp_pass', 'smtp_password', 'gmail_app_password', 'app_password', 'mail_pass'],
+      group: 'shared',
+      required: false,
+      isSecret: true,
+      description: 'Gmail App Password for transactional emails, OTP codes, and PDF receipt delivery.',
+    },
+    {
+      key: 'app_url',
+      aliases: ['app_url', 'public_site_url'],
+      group: 'shared',
+      required: false,
+      isSecret: false,
+      description: 'Public Vercel/custom domain origin (e.g. https://vidzikodatahub.co.ke).',
+    },
+    {
       key: 'vite_api_base_url',
       aliases: ['vite_api_base_url'],
       group: 'shared',
@@ -3384,6 +3424,20 @@ export async function runDailySalesReportSweepIfDue(force = false): Promise<{
   return { triggered: true, reportDate, sentCount, skippedCount };
 }
 
+let lastServerlessSweepAt = 0;
+
+function runThrottledServerlessMaintenance(): void {
+  const now = Date.now();
+  if (now - lastServerlessSweepAt < 60_000) return;
+  lastServerlessSweepAt = now;
+  try {
+    runPendingPaymentExpirySweep();
+    enforceExpiredStoreSubscriptions();
+  } catch {
+    // Non-blocking background maintenance
+  }
+}
+
 export async function handleApiV1Request(
   req: IncomingMessage,
   res: ServerResponse,
@@ -3423,6 +3477,9 @@ export async function handleApiV1Request(
 
   try {
     const sqliteReady = await ensureSqliteReady();
+    if (sqliteReady) {
+      runThrottledServerlessMaintenance();
+    }
     const firebaseToken = await resolveWorkingAuthToken(req);
 
     // 1. Health check & System Status (verifies SQLite + Firebase Auth Only setup)

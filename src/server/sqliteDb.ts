@@ -549,7 +549,13 @@ export function getSqliteDbPath(): string {
   const preferred = resolveConfiguredPath(configured);
   const preferredDir = path.dirname(preferred);
 
-  if (isDirWritable(preferredDir)) {
+  const isVercelServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+  if (!isVercelServerless && isDirWritable(preferredDir)) {
+    return preferred;
+  }
+
+  // On Vercel/Lambda, only use configured path directly if user explicitly provided an absolute writable path (e.g. /tmp/...)
+  if (path.isAbsolute(configured) && isDirWritable(preferredDir)) {
     return preferred;
   }
 
