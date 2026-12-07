@@ -4665,25 +4665,35 @@ export async function handleApiV1Request(
       });
     }
 
-    // 1-admin-broadcast. Super Admin Colored-Card Broadcast Email to Store Owners & Customers
+    // 1-admin-broadcast. Admin Colored-Card Broadcast Email to Store Owners & Customers
     if (pathname === '/api/v1/admin/broadcast-email' && req.method === 'POST') {
       const caller = await requireCaller(firebaseToken);
-      if (!caller.isSuperAdmin) {
+      if (!caller.isAdmin && !caller.isSuperAdmin) {
         return send(403, {
           success: false,
-          message: 'Only the Super Admin can send broadcast communications.',
+          message: 'Only an Administrator can send broadcast communications.',
         });
       }
 
       const body = await parseBody(req);
-      const subject = validateSafePlainText(body?.subject, 'Email Subject', {
-        required: true,
-        maxLength: 160,
-      });
-      const messageText = validateSafePlainText(body?.message, 'Message Content', {
-        required: true,
-        maxLength: 5000,
-      });
+      const subject = String(body?.subject ?? '')
+        .replace(/\u0000/g, '')
+        .replace(/[\u0001-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+        .trim()
+        .slice(0, 160);
+      const messageText = String(body?.message ?? '')
+        .replace(/\u0000/g, '')
+        .replace(/[\u0001-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
+        .trim()
+        .slice(0, 5000);
+
+      if (!subject || !messageText) {
+        return send(400, {
+          success: false,
+          message: 'Please provide both an email subject and a message.',
+        });
+      }
+
       const rawColor = String(body?.cardColor || 'emerald').trim().toLowerCase();
       const allowedColors: NotificationCardTheme[] = ['emerald', 'indigo', 'amber', 'crimson', 'sky', 'purple', 'slate'];
       const cardColor: NotificationCardTheme = (allowedColors.includes(rawColor as NotificationCardTheme)
@@ -4696,8 +4706,8 @@ export async function handleApiV1Request(
       }
 
       const db = getSqliteDb();
-      const deletedRows = db.prepare('SELECT id FROM deleted_accounts').all() as Array<{ id: string }>;
-      const deletedUids = new Set(deletedRows.map((d) => d.id));
+      const deletedRows = db.prepare('SELECT uid FROM deleted_accounts').all() as Array<{ uid: string }>;
+      const deletedUids = new Set(deletedRows.map((d) => String(d.uid)));
 
       const userRows = db.prepare('SELECT uid, email, display_name, role, data_json FROM users').all() as Array<{
         uid: string;
@@ -4713,6 +4723,13 @@ export async function handleApiV1Request(
         owner_email: string | null;
         data_json: string;
       }>;
+      const orderRows = db
+        .prepare("SELECT user_id, user_email, data_json FROM orders WHERE user_email IS NOT NULL AND TRIM(user_email) != '' LIMIT 1000")
+        .all() as Array<{
+          user_id: string | null;
+          user_email: string | null;
+          data_json: string;
+        }>;
 
       type TargetRecipient = { email: string; name: string; uid: string | null };
       const recipientMap = new Map<string, TargetRecipient>();
@@ -4746,10 +4763,11 @@ export async function handleApiV1Request(
       };
 
       if (rawAudience === 'custom') {
-        const rawList: string[] = Array.isArray(body?.customEmails)
-          ? body.customEmails.map((v: any) => String(v))
-          : String(body?.customEmails || '').split(/[\s,;]+/);
-        for (const item of rawList) {
+        const combinedRaw = Array.isArray(body?.customEmails)
+          ? body.customEmails.map((v: any) => String(v)).join(' ')
+          : String(body?.customEmails || '');
+        const extracted = combinedRaw.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
+        for (const item of extracted) {
           addRecipient(item, 'Valued Member', null);
         }
       } else {
@@ -4762,6 +4780,7 @@ export async function handleApiV1Request(
           const ownerEmail = String(sData.ownerEmail || s.owner_email || '').trim().toLowerCase();
           const contactEmail = String(sData.contactEmail || '').trim().toLowerCase();
           if (ownerEmail) storeOwnerEmails.add(ownerEmail);
+          if (contactEmail) storeOwnerEmails.add(contactEmail);
           if (rawAudience === 'all' || rawAudience === 'store_owners') {
             addRecipient(ownerEmail, String(sData.name || s.name || 'Store Owner'), sData.ownerUid || s.owner_uid || null);
             if (contactEmail && contactEmail !== ownerEmail && rawAudience === 'store_owners') {
@@ -4781,6 +4800,22 @@ export async function handleApiV1Request(
             addRecipient(email, info.name, info.uid);
           }
         }
+
+        if (rawAudience === 'all' || rawAudience === 'customers') {
+          for (const ord of orderRows) {
+            let oData: Record<string, any> = {};
+            try {
+              oData = JSON.parse(ord.data_json || '{}');
+            } catch {}
+            const custEmail = String(ord.user_email || oData.userEmail || '').trim().toLowerCase();
+            if (!custEmail || storeOwnerEmails.has(custEmail)) continue;
+            const knownUser = usersByEmail.get(custEmail);
+            if (knownUser && (knownUser.role === 'admin' || knownUser.role === 'super_admin' || knownUser.role === 'manager')) {
+              continue;
+            }
+            addRecipient(custEmail, 'Valued Customer', ord.user_id || oData.userId || null);
+          }
+        }
       }
 
       const targets = Array.from(recipientMap.values()).slice(0, 500);
@@ -4793,6 +4828,7 @@ export async function handleApiV1Request(
 
       let sentCount = 0;
       const failedEmails: string[] = [];
+      let lastSmtpError: string | null = null;
       const batchSize = 5;
 
       for (let i = 0; i < targets.length; i += batchSize) {
@@ -4816,6 +4852,9 @@ export async function handleApiV1Request(
               sentCount += 1;
             } else {
               failedEmails.push(target.email);
+              if (res.error && !lastSmtpError) {
+                lastSmtpError = res.error;
+              }
             }
 
             if (target.uid) {
@@ -4861,9 +4900,12 @@ export async function handleApiV1Request(
         failedEmails: failedEmails.slice(0, 20),
         cardColor,
         audience: rawAudience,
-        message: `Broadcast mail delivered to ${sentCount} of ${targets.length} recipient(s)${
-          failedEmails.length > 0 ? ` (${failedEmails.length} failed)` : ''
-        }.`,
+        message:
+          sentCount > 0
+            ? `Email delivered to ${sentCount} of ${targets.length} recipient(s)${
+                failedEmails.length > 0 ? ` (${failedEmails.length} failed)` : ''
+              }.`
+            : lastSmtpError || `Unable to deliver email to the ${targets.length} recipient(s).`,
       });
     }
 

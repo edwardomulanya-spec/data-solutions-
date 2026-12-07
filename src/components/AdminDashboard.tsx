@@ -2315,7 +2315,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
             <span>Sales Reports & Clearing</span>
           </button>
 
-          {isSuperAdminAccount && (
+          {(isSuperAdminAccount || isAdmin) && (
             <button
               onClick={() => setActiveTab('broadcast')}
               className={`py-3 px-3.5 text-xs font-bold whitespace-nowrap flex items-center gap-2 transition-all cursor-pointer ${
@@ -3712,7 +3712,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
           )}
 
           {/* TAB 4: SUPER ADMIN BROADCAST MAIL COMPOSER */}
-          {activeTab === 'broadcast' && isSuperAdminAccount && (() => {
+          {activeTab === 'broadcast' && (isSuperAdminAccount || isAdmin) && (() => {
             const selectedPalette =
               BROADCAST_COLOR_PRESETS.find((p) => p.id === broadcastCardColor) || BROADCAST_COLOR_PRESETS[0];
 

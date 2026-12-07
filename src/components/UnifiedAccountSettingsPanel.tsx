@@ -36,7 +36,7 @@ interface UnifiedAccountSettingsPanelProps {
 export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelProps> = ({
   onShowToast,
 }) => {
-  const { user, userProfile, isAdmin, changeUserPassword } = useAuth();
+  const { user, userProfile, isAdmin, changeUserPassword, syncAuthCredentialEmail } = useAuth();
   const {
     stores,
     siteSettings,
@@ -67,12 +67,21 @@ export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelPr
   const [savingProfileName, setSavingProfileName] = useState(false);
 
   // 2. Store Logo & Support Branding State (for Store Owners OR Super Admin / Admin Hub)
-  const [brandName, setBrandName] = useState('');
   const [brandSupportEmail, setBrandSupportEmail] = useState('');
   const [brandSupportPhone, setBrandSupportPhone] = useState('');
   const [brandLogoUrl, setBrandLogoUrl] = useState<string | null>(null);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [savingBranding, setSavingBranding] = useState(false);
+
+  // 2B. Two-Step OTP Store Name Change State
+  const [storeNameStep, setStoreNameStep] = useState<'input' | 'otp'>('input');
+  const [newStoreNameInput, setNewStoreNameInput] = useState('');
+  const [pendingNewStoreName, setPendingNewStoreName] = useState('');
+  const [storeNameOtpInput, setStoreNameOtpInput] = useState('');
+  const [storeNameOtpEmail, setStoreNameOtpEmail] = useState('');
+  const [sendingStoreNameOtp, setSendingStoreNameOtp] = useState(false);
+  const [verifyingStoreNameOtp, setVerifyingStoreNameOtp] = useState(false);
+  const [storeNameError, setStoreNameError] = useState<string | null>(null);
 
   // 3. Two-Step OTP Login Email Change State
   const [emailStep, setEmailStep] = useState<'input' | 'otp'>('input');
@@ -83,6 +92,7 @@ export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelPr
   const [sendingEmailOtp, setSendingEmailOtp] = useState(false);
   const [verifyingEmailOtp, setVerifyingEmailOtp] = useState(false);
   const [emailChangeError, setEmailChangeError] = useState<string | null>(null);
+  const [emailChangedLoginLink, setEmailChangedLoginLink] = useState<string | null>(null);
 
   // 4. Two-Step OTP Phone Change State
   const [phoneStep, setPhoneStep] = useState<'input' | 'otp'>('input');
@@ -107,12 +117,12 @@ export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelPr
 
   useEffect(() => {
     if (myOwnedStore) {
-      setBrandName(myOwnedStore.name || '');
+      setNewStoreNameInput(myOwnedStore.name || '');
       setBrandSupportEmail(myOwnedStore.contactEmail || myOwnedStore.ownerEmail || activeEmail);
       setBrandSupportPhone(myOwnedStore.contactPhone || activePhone || '');
       setBrandLogoUrl(myOwnedStore.storeLogoUrl || null);
     } else if (isSuperOrAdmin) {
-      setBrandName(siteSettings.title || 'Bingwa Data Solutions');
+      setNewStoreNameInput(siteSettings.title || 'Bingwa Data Solutions');
       setBrandSupportEmail(siteSettings.supportEmail || activeEmail || 'bingwadatasolutions@gmail.com');
       setBrandSupportPhone(siteSettings.supportPhone || '0114429864');
       setBrandLogoUrl(siteSettings.storeLogoUrl || null);
@@ -131,6 +141,11 @@ export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelPr
   ]);
 
   if (!user) return null;
+
+  const currentStoreName = myOwnedStore
+    ? myOwnedStore.name || ''
+    : siteSettings.title || 'Bingwa Data Solutions';
+  const targetStoreIdForRename = myOwnedStore ? myOwnedStore.id : 'main_hub';
 
   const handleLogoFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -160,10 +175,6 @@ export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelPr
 
   const handleSaveBranding = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!brandName.trim()) {
-      onShowToast('Store name cannot be empty.');
-      return;
-    }
     if (brandSupportEmail.trim() && !isValidEmailFormat(brandSupportEmail.trim())) {
       onShowToast('Please enter a valid support email address.');
       return;
@@ -177,7 +188,6 @@ export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelPr
     try {
       if (myOwnedStore) {
         await updateStore(myOwnedStore.id, {
-          name: brandName.trim(),
           contactEmail: brandSupportEmail.trim() || undefined,
           contactPhone: brandSupportPhone.trim() || undefined,
           storeLogoUrl: brandLogoUrl || null,
@@ -188,7 +198,6 @@ export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelPr
       } else if (isSuperOrAdmin) {
         await updateSiteSettings({
           ...siteSettings,
-          title: brandName.trim(),
           supportEmail: brandSupportEmail.trim() || siteSettings.supportEmail,
           supportPhone: brandSupportPhone.trim() || siteSettings.supportPhone,
           storeLogoUrl: brandLogoUrl || null,
@@ -206,9 +215,83 @@ export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelPr
     }
   };
 
+  const handleRequestStoreNameOtp = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setStoreNameError(null);
+
+    const targetName =
+      storeNameStep === 'otp' && pendingNewStoreName
+        ? pendingNewStoreName
+        : newStoreNameInput.trim();
+    if (!targetName || targetName.length < 2) {
+      setStoreNameError('Store name must be at least 2 characters long.');
+      return;
+    }
+    if (targetName.toLowerCase() === currentStoreName.trim().toLowerCase()) {
+      setStoreNameError('Entered store name matches your current store name.');
+      return;
+    }
+
+    setSendingStoreNameOtp(true);
+    try {
+      const res = await requestContactChangeOtp({
+        type: 'store_name',
+        storeId: targetStoreIdForRename,
+        newStoreName: targetName,
+      });
+      setPendingNewStoreName(targetName);
+      setStoreNameOtpEmail(res.targetEmail || activeEmail);
+      setStoreNameStep('otp');
+      setStoreNameOtpInput('');
+      onShowToast(res.message);
+      emitTopNotification(res.message, 'info');
+    } catch (err: any) {
+      const msg = err?.message || 'Unable to send OTP verification code for store rename.';
+      setStoreNameError(msg);
+      onShowToast(msg);
+      emitTopNotification(msg, 'error');
+    } finally {
+      setSendingStoreNameOtp(false);
+    }
+  };
+
+  const handleVerifyStoreNameOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setStoreNameError(null);
+    const cleanCode = storeNameOtpInput.replace(/\D/g, '').trim();
+    if (cleanCode.length !== 6) {
+      setStoreNameError('Enter the 6-digit OTP code sent to your email.');
+      return;
+    }
+
+    setVerifyingStoreNameOtp(true);
+    try {
+      const res = await verifyContactChangeOtp({
+        type: 'store_name',
+        storeId: targetStoreIdForRename,
+        newStoreName: pendingNewStoreName,
+        code: cleanCode,
+      });
+      setStoreNameStep('input');
+      setPendingNewStoreName('');
+      setStoreNameOtpInput('');
+      setNewStoreNameInput(res.newStoreName || pendingNewStoreName);
+      onShowToast(res.message);
+      emitTopNotification(res.message, 'success');
+    } catch (err: any) {
+      const msg = err?.message || 'Invalid or expired OTP code.';
+      setStoreNameError(msg);
+      onShowToast(msg);
+      emitTopNotification(msg, 'error');
+    } finally {
+      setVerifyingStoreNameOtp(false);
+    }
+  };
+
   const handleRequestEmailOtp = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setEmailChangeError(null);
+    setEmailChangedLoginLink(null);
 
     const targetEmail = emailStep === 'otp' && pendingNewEmail ? pendingNewEmail : normalizeEmail(newEmailInput);
     const confirmEmail = emailStep === 'otp' && pendingNewEmail ? pendingNewEmail : normalizeEmail(confirmEmailInput);
@@ -264,11 +347,15 @@ export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelPr
         newEmail: pendingNewEmail,
         code: cleanCode,
       });
+      await syncAuthCredentialEmail(pendingNewEmail).catch(() => {});
       setEmailStep('input');
       setNewEmailInput('');
       setConfirmEmailInput('');
       setPendingNewEmail('');
       setEmailOtpInput('');
+      if (res.loginLink) {
+        setEmailChangedLoginLink(res.loginLink);
+      }
       onShowToast(res.message);
       emitTopNotification(res.message, 'success');
     } catch (err: any) {
@@ -446,109 +533,212 @@ export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelPr
 
       {/* Store Logo & Support Contact Details Card (Store Owners AND Admin / Super Admin Hub) */}
       {(myOwnedStore || isSuperOrAdmin) && (
-        <form onSubmit={handleSaveBranding} className="bg-white border border-gray-200 rounded-2xl p-5 space-y-4 text-xs">
-          <div>
-            <h4 className="text-sm font-black text-gray-900 flex items-center gap-2">
-              <StoreIcon className="w-4 h-4 text-[#0a9f35]" />
-              <span>
-                {myOwnedStore ? 'Store Logo & Public Support Details' : 'Main Hub Store Logo & Support Details'}
-              </span>
-            </h4>
-            <p className="text-xs text-gray-500 mt-1">
-              Upload your official logo and update visible support phone &amp; email shown to customers.
-            </p>
-          </div>
-
-          <div className="p-3.5 rounded-xl border border-gray-200 bg-gray-50/70 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="font-bold text-gray-800">Store Logo</span>
-              <span className="text-[10px] text-gray-500">PNG, JPG, WEBP, GIF • Max 2MB</span>
+        <div className="space-y-5">
+          <form onSubmit={handleSaveBranding} className="bg-white border border-gray-200 rounded-2xl p-5 space-y-4 text-xs">
+            <div>
+              <h4 className="text-sm font-black text-gray-900 flex items-center gap-2">
+                <StoreIcon className="w-4 h-4 text-[#0a9f35]" />
+                <span>
+                  {myOwnedStore ? 'Store Logo & Public Support Details' : 'Main Hub Store Logo & Support Details'}
+                </span>
+              </h4>
+              <p className="text-xs text-gray-500 mt-1">
+                Upload your official logo and update visible support phone &amp; email shown to customers.
+              </p>
             </div>
-            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-              {sanitizeSafeCatalogOrImageUrl(brandLogoUrl) ? (
-                <img
-                  src={sanitizeSafeCatalogOrImageUrl(brandLogoUrl)}
-                  alt={brandName || 'Store Logo'}
-                  className="w-16 h-16 rounded-2xl object-cover border border-gray-200 bg-white shadow-xs shrink-0"
-                />
-              ) : (
-                <div className="w-16 h-16 rounded-2xl bg-emerald-50 border border-emerald-200 text-[#0a9f35] flex items-center justify-center shrink-0">
-                  <StoreIcon className="w-7 h-7" />
-                </div>
-              )}
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-gray-300 text-gray-800 font-bold cursor-pointer transition-colors">
-                  <Upload className="w-3.5 h-3.5 text-[#0a9f35]" />
-                  <span>{uploadingLogo ? 'Uploading...' : brandLogoUrl ? 'Change Logo' : 'Add Store Logo'}</span>
-                  <input
-                    type="file"
-                    accept="image/png,image/jpeg,image/webp,image/gif"
-                    onChange={handleLogoFileChange}
-                    className="hidden"
+
+            <div className="p-3.5 rounded-xl border border-gray-200 bg-gray-50/70 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-gray-800">Store Logo</span>
+                <span className="text-[10px] text-gray-500">PNG, JPG, WEBP, GIF • Max 2MB</span>
+              </div>
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+                {sanitizeSafeCatalogOrImageUrl(brandLogoUrl) ? (
+                  <img
+                    src={sanitizeSafeCatalogOrImageUrl(brandLogoUrl)}
+                    alt={currentStoreName || 'Store Logo'}
+                    className="w-16 h-16 rounded-2xl object-cover border border-gray-200 bg-white shadow-xs shrink-0"
                   />
-                </label>
-                {brandLogoUrl && (
-                  <button
-                    type="button"
-                    onClick={() => setBrandLogoUrl(null)}
-                    className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-bold cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Remove Logo</span>
-                  </button>
+                ) : (
+                  <div className="w-16 h-16 rounded-2xl bg-emerald-50 border border-emerald-200 text-[#0a9f35] flex items-center justify-center shrink-0">
+                    <StoreIcon className="w-7 h-7" />
+                  </div>
                 )}
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white hover:bg-emerald-50 border border-gray-300 text-gray-800 font-bold cursor-pointer transition-colors">
+                    <Upload className="w-3.5 h-3.5 text-[#0a9f35]" />
+                    <span>{uploadingLogo ? 'Uploading...' : brandLogoUrl ? 'Change Logo' : 'Add Store Logo'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp,image/gif"
+                      onChange={handleLogoFileChange}
+                      className="hidden"
+                    />
+                  </label>
+                  {brandLogoUrl && (
+                    <button
+                      type="button"
+                      onClick={() => setBrandLogoUrl(null)}
+                      className="inline-flex items-center gap-1 px-3 py-2 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 font-bold cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>Remove Logo</span>
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
-          </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div>
-              <label className="block font-bold text-gray-700 mb-1">
-                {myOwnedStore ? 'Store Name *' : 'Hub Store Title *'}
-              </label>
-              <input
-                type="text"
-                required
-                value={brandName}
-                onChange={(e) => setBrandName(e.target.value)}
-                className="w-full px-3 py-2.5 rounded-xl border border-gray-300 font-bold focus:outline-none focus:border-[#0a9f35]"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Store Support Email</label>
+                <input
+                  type="email"
+                  value={brandSupportEmail}
+                  onChange={(e) => setBrandSupportEmail(e.target.value)}
+                  placeholder="support@store.co.ke"
+                  className="w-full px-3 py-2.5 rounded-xl border border-gray-300 font-mono focus:outline-none focus:border-[#0a9f35]"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-gray-700 mb-1">Support Phone Number</label>
+                <input
+                  type="tel"
+                  value={brandSupportPhone}
+                  onChange={(e) => setBrandSupportPhone(e.target.value)}
+                  placeholder="e.g. 0712345678"
+                  className="w-full px-3 py-2.5 rounded-xl border border-gray-300 font-mono focus:outline-none focus:border-[#0a9f35]"
+                />
+              </div>
             </div>
 
+            <div className="flex justify-end">
+              <button
+                type="submit"
+                disabled={savingBranding}
+                className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-extrabold shadow-xs cursor-pointer disabled:opacity-50"
+              >
+                <CheckCircle2 className="w-4 h-4" />
+                <span>{savingBranding ? 'Saving Details...' : 'Save Logo & Support Details'}</span>
+              </button>
+            </div>
+          </form>
+
+          {/* Self-Service 2-Step OTP Store Name Change */}
+          <div className="bg-white border border-gray-200 rounded-2xl p-5 space-y-4 text-xs">
             <div>
-              <label className="block font-bold text-gray-700 mb-1">Store Support Email</label>
-              <input
-                type="email"
-                value={brandSupportEmail}
-                onChange={(e) => setBrandSupportEmail(e.target.value)}
-                placeholder="support@store.co.ke"
-                className="w-full px-3 py-2.5 rounded-xl border border-gray-300 font-mono focus:outline-none focus:border-[#0a9f35]"
-              />
+              <h4 className="text-sm font-black text-gray-900 flex items-center gap-2">
+                <StoreIcon className="w-4 h-4 text-purple-600" />
+                <span>{myOwnedStore ? 'Change Store Name (OTP Verified)' : 'Change Hub Store Name (OTP Verified)'}</span>
+              </h4>
+              <p className="text-xs text-gray-500 mt-1">
+                Current Name: <strong className="text-gray-900">{currentStoreName}</strong>. Enter a new store name and confirm via a 6-digit OTP sent to your registered email.
+              </p>
             </div>
 
-            <div>
-              <label className="block font-bold text-gray-700 mb-1">Support Phone Number</label>
-              <input
-                type="tel"
-                value={brandSupportPhone}
-                onChange={(e) => setBrandSupportPhone(e.target.value)}
-                placeholder="e.g. 0712345678"
-                className="w-full px-3 py-2.5 rounded-xl border border-gray-300 font-mono focus:outline-none focus:border-[#0a9f35]"
-              />
-            </div>
-          </div>
+            {storeNameError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-semibold flex items-start gap-2">
+                <XCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                <span>{storeNameError}</span>
+              </div>
+            )}
 
-          <div className="flex justify-end">
-            <button
-              type="submit"
-              disabled={savingBranding}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-extrabold shadow-xs cursor-pointer disabled:opacity-50"
-            >
-              <CheckCircle2 className="w-4 h-4" />
-              <span>{savingBranding ? 'Saving Details...' : 'Save Store Details'}</span>
-            </button>
+            {storeNameStep === 'input' ? (
+              <form onSubmit={handleRequestStoreNameOtp} className="flex flex-col sm:flex-row sm:items-end gap-3">
+                <div className="flex-1">
+                  <label className="block font-bold text-gray-700 mb-1">
+                    {myOwnedStore ? 'New Store Name *' : 'New Hub Store Title *'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={2}
+                    maxLength={120}
+                    value={newStoreNameInput}
+                    onChange={(e) => {
+                      setNewStoreNameInput(e.target.value);
+                      if (storeNameError) setStoreNameError(null);
+                    }}
+                    placeholder="Enter new store name"
+                    className="w-full px-3 py-2.5 rounded-xl border border-gray-300 font-bold focus:outline-none focus:border-purple-600"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={sendingStoreNameOtp || newStoreNameInput.trim().toLowerCase() === currentStoreName.trim().toLowerCase()}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-extrabold shadow-xs cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <ShieldCheck className="w-3.5 h-3.5" />
+                  <span>{sendingStoreNameOtp ? 'Sending OTP...' : 'Verify & Change Store Name'}</span>
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleVerifyStoreNameOtp} className="space-y-4 bg-purple-50/70 border border-purple-200 rounded-xl p-4">
+                <div className="space-y-1">
+                  <div className="font-black text-purple-950 text-sm">
+                    Confirm Store Name Update to "{pendingNewStoreName}"
+                  </div>
+                  <p className="text-xs text-purple-900">
+                    Enter the 6-digit OTP code emailed to <strong className="font-mono">{storeNameOtpEmail || activeEmail}</strong> to apply the new store name across your storefront.
+                  </p>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-gray-700 mb-1">6-Digit OTP Code *</label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    maxLength={6}
+                    required
+                    value={storeNameOtpInput}
+                    onChange={(e) => {
+                      setStoreNameOtpInput(e.target.value.replace(/\D/g, '').slice(0, 6));
+                      if (storeNameError) setStoreNameError(null);
+                    }}
+                    placeholder="123456"
+                    className="w-full sm:w-56 px-4 py-3 rounded-xl border-2 border-purple-400 bg-white font-mono font-black text-lg tracking-[0.35em] text-center focus:outline-none focus:border-purple-600"
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="submit"
+                    disabled={verifyingStoreNameOtp || storeNameOtpInput.length !== 6}
+                    className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-purple-700 hover:bg-purple-800 text-white font-extrabold shadow-xs cursor-pointer disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{verifyingStoreNameOtp ? 'Verifying...' : 'Verify OTP & Save Store Name'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={sendingStoreNameOtp || verifyingStoreNameOtp}
+                    onClick={() => handleRequestStoreNameOtp()}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-purple-300 bg-white hover:bg-purple-50 text-purple-900 font-bold cursor-pointer disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${sendingStoreNameOtp ? 'animate-spin' : ''}`} />
+                    <span>Resend OTP</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    disabled={verifyingStoreNameOtp}
+                    onClick={() => {
+                      setStoreNameStep('input');
+                      setStoreNameOtpInput('');
+                      setStoreNameError(null);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-gray-300 bg-white hover:bg-gray-50 text-gray-700 font-bold cursor-pointer"
+                  >
+                    <ArrowLeft className="w-3.5 h-3.5" />
+                    <span>Back</span>
+                  </button>
+                </div>
+              </form>
+            )}
           </div>
-        </form>
+        </div>
       )}
 
       {/* Self-Service 2-Step OTP Login Email Change */}
@@ -560,10 +750,22 @@ export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelPr
               <span>Change Login Email (OTP Verification)</span>
             </h4>
             <p className="text-xs text-gray-500 mt-1">
-              Enter and confirm your new login email. An OTP code is sent directly to the new email—once verified, it replaces your previous email across your account, store, and admin directory immediately with no admin approval required.
+              Enter and confirm your new login email. An OTP code is sent to the new email—once verified, your previous email is permanently deleted from this account, replaced system-wide, and a direct login link is emailed to the new address.
             </p>
           </div>
         </div>
+
+        {emailChangedLoginLink && (
+          <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950 space-y-1">
+            <div className="font-black flex items-center gap-1.5">
+              <CheckCircle2 className="w-4 h-4 text-[#0a9f35]" />
+              <span>Login email replaced! Previous email deleted and direct login link sent to {activeEmail}.</span>
+            </div>
+            <div className="text-[11px] font-mono break-all text-emerald-800">
+              Login Link: {emailChangedLoginLink}
+            </div>
+          </div>
+        )}
 
         {emailChangeError && (
           <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-800 font-semibold flex items-start gap-2">
@@ -609,7 +811,7 @@ export const UnifiedAccountSettingsPanel: React.FC<UnifiedAccountSettingsPanelPr
             <div className="flex items-center justify-between gap-2 pt-1">
               <div className="text-[11px] text-emerald-800 flex items-center gap-1.5">
                 <ShieldCheck className="w-4 h-4 text-[#0a9f35] shrink-0" />
-                <span>Previous email is automatically revoked once verified.</span>
+                <span>Previous email is deleted and a login link is dispatched to the new email.</span>
               </div>
               <button
                 type="submit"

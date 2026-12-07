@@ -146,6 +146,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     createOrder,
     updateOrderStatus,
     promoteOrderId,
+    requestContactChangeOtp,
+    verifyContactChangeOtp,
   } = useData();
   const { user, userProfile, isAdmin } = useAuth();
 
@@ -184,6 +186,13 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
   const [uploadingStoreLogo, setUploadingStoreLogo] = useState(false);
   const [uploadingCatalog, setUploadingCatalog] = useState(false);
   const [savingSettings, setSavingSettings] = useState(false);
+  const [storeNameOtpStep, setStoreNameOtpStep] = useState<'input' | 'otp'>('input');
+  const [pendingRenameValue, setPendingRenameValue] = useState('');
+  const [storeNameOtpCode, setStoreNameOtpCode] = useState('');
+  const [storeNameOtpEmail, setStoreNameOtpEmail] = useState('');
+  const [sendingStoreNameOtp, setSendingStoreNameOtp] = useState(false);
+  const [verifyingStoreNameOtp, setVerifyingStoreNameOtp] = useState(false);
+  const [storeNameOtpError, setStoreNameOtpError] = useState<string | null>(null);
 
   const [saving, setSaving] = useState(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -1284,6 +1293,11 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     setEditWhatsappGroupLink(currentStore.whatsappGroupLink || '');
     setEditTheme(currentStore.theme || 'emerald');
     setEditStoreLogoUrl(currentStore.storeLogoUrl || null);
+    setStoreNameOtpStep('input');
+    setPendingRenameValue('');
+    setStoreNameOtpCode('');
+    setStoreNameOtpEmail('');
+    setStoreNameOtpError(null);
     setStoreSettingsOpen(true);
   };
 
@@ -1357,16 +1371,80 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
     onShowToast('Catalog removed. Click "Save Store Details" to apply.');
   };
 
+  const handleRequestStoreNameOtp = async (overrideName?: string) => {
+    const desiredName = (overrideName ?? editStoreName).trim();
+    if (!desiredName) {
+      setStoreNameOtpError('Please enter a valid Store Name.');
+      return;
+    }
+    if (desiredName === (currentStore.name || '').trim()) {
+      setStoreNameOtpError('New Store Name matches the current name.');
+      return;
+    }
+    setStoreNameOtpError(null);
+    setSendingStoreNameOtp(true);
+    try {
+      const res = await requestContactChangeOtp({
+        type: 'store_name',
+        storeId: currentStore.id,
+        newStoreName: desiredName,
+      });
+      setPendingRenameValue(desiredName);
+      setStoreNameOtpEmail(res.maskedEmail || res.targetEmail || currentStore.ownerEmail || '');
+      setStoreNameOtpCode('');
+      setStoreNameOtpStep('otp');
+      onShowToast(res.message || 'Verification code sent to your account email to confirm the store rename.');
+    } catch (err: any) {
+      const msg = err?.message || 'Failed to send store name verification OTP.';
+      setStoreNameOtpError(msg);
+      onShowToast(msg);
+    } finally {
+      setSendingStoreNameOtp(false);
+    }
+  };
+
+  const handleVerifyStoreNameOtp = async () => {
+    const cleanOtp = storeNameOtpCode.replace(/\D/g, '');
+    if (cleanOtp.length !== 6) {
+      setStoreNameOtpError('Please enter the 6-digit verification code sent to your email.');
+      return;
+    }
+    const desiredName = (pendingRenameValue || editStoreName).trim();
+    setStoreNameOtpError(null);
+    setVerifyingStoreNameOtp(true);
+    try {
+      const res = await verifyContactChangeOtp({
+        type: 'store_name',
+        storeId: currentStore.id,
+        newStoreName: desiredName,
+        code: cleanOtp,
+      });
+      const updatedName = res.newStoreName || desiredName;
+      setEditStoreName(updatedName);
+      setStoreNameOtpStep('input');
+      setPendingRenameValue('');
+      setStoreNameOtpCode('');
+      onShowToast(res.message || `Store name updated to "${updatedName}".`);
+    } catch (err: any) {
+      const msg = err?.message || 'Invalid or expired OTP code.';
+      setStoreNameOtpError(msg);
+      onShowToast(msg);
+    } finally {
+      setVerifyingStoreNameOtp(false);
+    }
+  };
+
   const handleSaveStoreSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editStoreName.trim() || !editContactPhone.trim()) {
       onShowToast('Please provide your Store Name and Contact Phone Number.');
       return;
     }
+    const desiredName = editStoreName.trim();
+    const isNameChanged = desiredName !== (currentStore.name || '').trim();
     setSavingSettings(true);
     try {
       await updateStore(currentStore.id, {
-        name: editStoreName.trim(),
         contactPhone: editContactPhone.trim(),
         contactEmail: editContactEmail.trim() || undefined,
         paymentConfig: {
@@ -1383,6 +1461,13 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
         theme: editTheme,
         storeLogoUrl: editStoreLogoUrl || null,
       });
+
+      if (isNameChanged) {
+        onShowToast('Store details saved! Sending OTP to verify your new Store Name...');
+        await handleRequestStoreNameOtp(desiredName);
+        return;
+      }
+
       onShowToast(`Store details & ${getStoreTheme(editTheme).name} theme saved! Theme is now visible to customers.`);
       setStoreSettingsOpen(false);
     } catch (err: any) {
@@ -2767,15 +2852,91 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                 </div>
               </div>
 
-              <div>
-                <label className="block font-bold text-gray-700 mb-1">Store Visible Name *</label>
-                <input
-                  type="text"
-                  required
-                  value={editStoreName}
-                  onChange={(e) => setEditStoreName(e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-xl font-bold focus:outline-none focus:border-[#0a9f35]"
-                />
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block font-bold text-gray-700">Store Visible Name *</label>
+                  <span className="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 px-2 py-0.5 rounded-full">
+                    OTP Required to Rename
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    required
+                    value={editStoreName}
+                    onChange={(e) => {
+                      setEditStoreName(e.target.value);
+                      if (storeNameOtpStep === 'otp') {
+                        setStoreNameOtpStep('input');
+                        setStoreNameOtpCode('');
+                      }
+                      setStoreNameOtpError(null);
+                    }}
+                    className="flex-1 px-3 py-2 border border-gray-300 rounded-xl font-bold focus:outline-none focus:border-[#0a9f35]"
+                  />
+                  {editStoreName.trim() !== (currentStore.name || '').trim() && storeNameOtpStep === 'input' && (
+                    <button
+                      type="button"
+                      disabled={sendingStoreNameOtp || !editStoreName.trim()}
+                      onClick={() => handleRequestStoreNameOtp(editStoreName)}
+                      className="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 disabled:bg-gray-300 text-white font-black text-[11px] whitespace-nowrap cursor-pointer"
+                    >
+                      {sendingStoreNameOtp ? 'Sending OTP...' : 'Send Rename OTP'}
+                    </button>
+                  )}
+                </div>
+
+                {storeNameOtpError && (
+                  <div className="text-[11px] font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-2.5 py-1.5">
+                    {storeNameOtpError}
+                  </div>
+                )}
+
+                {storeNameOtpStep === 'otp' && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
+                    <div className="text-[11px] text-amber-900 font-bold">
+                      Enter the 6-digit OTP sent to {storeNameOtpEmail || 'your email'} to confirm renaming store to &quot;{pendingRenameValue}&quot;:
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={6}
+                        value={storeNameOtpCode}
+                        onChange={(e) => setStoreNameOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
+                        placeholder="6-digit OTP"
+                        className="w-36 px-3 py-1.5 border border-amber-300 bg-white rounded-lg font-mono font-black text-sm tracking-widest text-center focus:outline-none focus:border-amber-600"
+                      />
+                      <button
+                        type="button"
+                        disabled={verifyingStoreNameOtp || storeNameOtpCode.replace(/\D/g, '').length !== 6}
+                        onClick={handleVerifyStoreNameOtp}
+                        className="px-3 py-1.5 rounded-lg bg-[#0a9f35] hover:bg-[#088a2d] disabled:bg-gray-300 text-white font-black text-[11px] cursor-pointer"
+                      >
+                        {verifyingStoreNameOtp ? 'Verifying...' : 'Verify OTP & Update Name'}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={sendingStoreNameOtp}
+                        onClick={() => handleRequestStoreNameOtp(pendingRenameValue)}
+                        className="px-2.5 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 font-bold text-[11px] cursor-pointer"
+                      >
+                        {sendingStoreNameOtp ? 'Sending...' : 'Resend'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStoreNameOtpStep('input');
+                          setStoreNameOtpCode('');
+                          setEditStoreName(currentStore.name || '');
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-gray-600 hover:text-gray-900 font-bold text-[11px] cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

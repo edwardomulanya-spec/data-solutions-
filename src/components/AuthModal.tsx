@@ -49,6 +49,7 @@ import {
 interface AuthModalProps {
   isOpen: boolean;
   initialMode?: 'signin' | 'signup';
+  prefillEmail?: string | null;
   onClose: () => void;
   onShowToast: (msg: string) => void;
 }
@@ -133,7 +134,7 @@ const formatAuthError = (err: any): string => {
   return sanitizeDisplayError(raw);
 };
 
-export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'signin', onClose, onShowToast }) => {
+export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'signin', prefillEmail = null, onClose, onShowToast }) => {
   const {
     user,
     userProfile,
@@ -210,6 +211,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     senderEmail: string;
   } | null>(null);
   const [signupOtpVerifiedEmail, setSignupOtpVerifiedEmail] = useState<string>('');
+  const [signupVerificationToken, setSignupVerificationToken] = useState<string | null>(null);
   const [signupOtpResending, setSignupOtpResending] = useState(false);
   const [createdStoreDocId, setCreatedStoreDocId] = useState<string>('');
   const [sendingStoreDocsEmail, setSendingStoreDocsEmail] = useState(false);
@@ -291,6 +293,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     setSignupOtpCode('');
     setSignupOtpMeta(null);
     setSignupOtpVerifiedEmail('');
+    setSignupVerificationToken(null);
     setSubPhone('');
     setSubPaymentStatus('idle');
     setSubOrderId(null);
@@ -329,7 +332,13 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       setMode(initialMode);
       setStoreDocsEmailedTo('');
       setCreatedStoreDocId('');
-      if (user && initialMode === 'signup') {
+      if (initialMode === 'signin' && prefillEmail) {
+        const cleanPrefill = prefillEmail.trim().toLowerCase();
+        if (cleanPrefill) {
+          setEmail(cleanPrefill);
+          setLoginNotice(`Ready to sign in with your updated email (${cleanPrefill}). Enter your password below.`);
+        }
+      } else if (user && initialMode === 'signup') {
         const signedInEmail = userProfile?.email || user.email || '';
         const signedInName = userProfile?.displayName || user.displayName || '';
         if (signedInEmail) setEmail(signedInEmail);
@@ -338,7 +347,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     } else {
       clearAllSensitiveFormFields();
     }
-  }, [isOpen, initialMode]);
+  }, [isOpen, initialMode, prefillEmail]);
 
   useEffect(() => {
     return () => {
@@ -1323,7 +1332,9 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
 
     const existingStore = await findRegisteredStore(undefined, cleanEmail);
     if (existingStore) {
-      await handleExistingStoreAccess(existingStore, cleanEmail);
+      const msg = `This email (${cleanEmail}) is already linked to active store "${existingStore.name}". Each active store requires a unique email unless deleted or updated.`;
+      setError(msg);
+      onShowToast(msg);
       return;
     }
 
@@ -1347,18 +1358,29 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       return;
     }
 
-    const identityCheck = await checkIdentityAvailability(cleanEmail, storePhone.trim(), user?.uid);
+    const identityCheck = await checkIdentityAvailability(cleanEmail, storePhone.trim(), isUsingSignedInAccount ? user?.uid : undefined);
     if (identityCheck.phoneTaken) {
       const msg = identityCheck.message || 'This phone number is already registered to another account.';
       setError(msg);
       onShowToast(msg);
       return;
     }
-    if (identityCheck.emailTaken && isUsingSignedInAccount) {
-      const msg = identityCheck.message || 'This email address is already registered to another account.';
+    if (identityCheck.emailTaken) {
+      const msg = identityCheck.message || 'This email address is already registered to another account or active store.';
       setError(msg);
       onShowToast(msg);
       return;
+    }
+
+    const cleanContactEmail = storeContactEmail.trim().toLowerCase();
+    if (cleanContactEmail && cleanContactEmail !== cleanEmail) {
+      const contactCheck = await checkIdentityAvailability(cleanContactEmail, undefined, isUsingSignedInAccount ? user?.uid : undefined);
+      if (contactCheck.emailTaken) {
+        const msg = contactCheck.message || 'Store contact email is already in use by another active account or store.';
+        setError(msg);
+        onShowToast(msg);
+        return;
+      }
     }
 
     if (paymentType === 'paybill') {
@@ -1419,6 +1441,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     try {
       const res = await verifySignupOtp(cleanEmail, cleanCode);
       setSignupOtpVerifiedEmail(cleanEmail);
+      setSignupVerificationToken(res.verificationToken || null);
       onShowToast(res.message || 'Email verified! Select your store plan below.');
       setSignupStep('subscription');
     } catch (err: any) {
@@ -1473,10 +1496,20 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
       return;
     }
 
-    // If this email already has an active store, log the user straight into that store instead of returning an error
+    // Strictly disallow creating another active store with an email already belonging to an active store
     const existingStore = await findRegisteredStore(undefined, cleanEmail);
     if (existingStore) {
-      await handleExistingStoreAccess(existingStore, cleanEmail);
+      const msg = `This email (${cleanEmail}) is already linked to active store "${existingStore.name}". Each active store requires a unique email unless deleted or updated.`;
+      setError(msg);
+      onShowToast(msg);
+      return;
+    }
+
+    const finalIdentityCheck = await checkIdentityAvailability(cleanEmail, storePhone.trim(), isUsingSignedInAccount ? user?.uid : undefined);
+    if (finalIdentityCheck.emailTaken || finalIdentityCheck.phoneTaken) {
+      const msg = finalIdentityCheck.message || 'This email or phone number is already in use by an active account or store.';
+      setError(msg);
+      onShowToast(msg);
       return;
     }
 
@@ -1503,7 +1536,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           name || storeName,
           'store_owner',
           null,
-          storePhone.trim()
+          storePhone.trim(),
+          signupVerificationToken
         );
       }
 
@@ -2530,7 +2564,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                       required
                       placeholder="owner@domain.co.ke"
                       value={email}
-                      onChange={(e) => setEmail(e.target.value)}
+                      onChange={(e) => {
+                        setEmail(e.target.value);
+                        setSignupOtpVerifiedEmail('');
+                        setSignupVerificationToken(null);
+                      }}
                       style={{ width: '100%', padding: '8px', border: '1px solid #ccc', borderRadius: '4px', boxSizing: 'border-box' }}
                     />
                   </div>
@@ -2539,8 +2577,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                 {matchedExistingStoreInForm && (
                   <div
                     style={{
-                      backgroundColor: '#eff6ff',
-                      border: '1px solid #93c5fd',
+                      backgroundColor: '#fef2f2',
+                      border: '1px solid #fca5a5',
                       borderRadius: '8px',
                       padding: '10px 12px',
                       marginBottom: '10px',
@@ -2549,24 +2587,18 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                       justifyContent: 'space-between',
                       gap: '10px',
                       fontSize: '12px',
-                      color: '#1e3a8a',
+                      color: '#991b1b',
                     }}
                   >
                     <div style={{ lineHeight: 1.4 }}>
-                      <strong>Store found:</strong> {matchedExistingStoreInForm.name} is linked to{' '}
-                      <strong>{cleanTypedSignupEmail}</strong>. You can log directly into this store now.
+                      <strong>Email already in use:</strong> <strong>{cleanTypedSignupEmail}</strong> is already linked to active store &quot;{matchedExistingStoreInForm.name}&quot;. Each active store requires a unique email unless deleted or updated.
                     </div>
                     <button
                       type="button"
                       disabled={loading}
-                      onClick={() =>
-                        handleExistingStoreAccess(
-                          matchedExistingStoreInForm,
-                          cleanTypedSignupEmail
-                        )
-                      }
+                      onClick={() => switchFormMode('signin')}
                       style={{
-                        backgroundColor: '#2563eb',
+                        backgroundColor: '#dc2626',
                         color: '#ffffff',
                         border: 'none',
                         borderRadius: '6px',
@@ -2578,7 +2610,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                         flexShrink: 0,
                       }}
                     >
-                      {loading ? 'Opening...' : 'Log In to Store →'}
+                      Go to Login →
                     </button>
                   </div>
                 )}

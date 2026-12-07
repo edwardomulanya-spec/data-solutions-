@@ -30,6 +30,7 @@ const MainApp: React.FC = () => {
   // Modals state
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalInitialMode, setAuthModalInitialMode] = useState<'signin' | 'signup'>('signin');
+  const [authModalPrefillEmail, setAuthModalPrefillEmail] = useState<string | null>(null);
   const [adminPageOpen, setAdminPageOpen] = useState<boolean>(() => {
     if (typeof window === 'undefined') return false;
     const params = new URLSearchParams(window.location.search);
@@ -103,6 +104,24 @@ const MainApp: React.FC = () => {
   const showToast = (msg: string) => {
     showNotification(msg);
   };
+
+  // Direct Login Link Handler (?action=login&email=...) dispatched on email change
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    const action = url.searchParams.get('action');
+    const prefill = url.searchParams.get('email');
+    if (action === 'login') {
+      const cleanEmail = prefill ? prefill.trim().toLowerCase() : null;
+      setAuthModalPrefillEmail(cleanEmail);
+      setAuthModalInitialMode('signin');
+      setAuthModalOpen(true);
+      url.searchParams.delete('action');
+      url.searchParams.delete('email');
+      const qs = url.searchParams.toString();
+      window.history.replaceState({}, '', url.pathname + (qs ? `?${qs}` : '') + url.hash);
+    }
+  }, []);
 
   // Store Email Confirmation Verification Link Handler (?verify_store=slug)
   useEffect(() => {
@@ -509,7 +528,11 @@ const MainApp: React.FC = () => {
         <AuthModal
           isOpen={authModalOpen}
           initialMode={authModalInitialMode}
-          onClose={() => setAuthModalOpen(false)}
+          prefillEmail={authModalPrefillEmail}
+          onClose={() => {
+            setAuthModalOpen(false);
+            setAuthModalPrefillEmail(null);
+          }}
           onShowToast={showToast}
         />
 
