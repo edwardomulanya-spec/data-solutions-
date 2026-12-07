@@ -5,7 +5,7 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "{firebase-applet-config.json,src/server/**,src/lib/**,node_modules/better-sqlite3/package.json,node_modules/better-sqlite3/lib/**,node_modules/better-sqlite3/prebuilds/linux-*.node,node_modules/sql.js/dist/sql-wasm-inline.js}"
+      "includeFiles": "{firebase-applet-config.json,src/server/**,src/lib/**,node_modules/sql.js/dist/sql-wasm-inline.js}"
     }
   },
   "rewrites": [
