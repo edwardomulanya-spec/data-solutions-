@@ -324,8 +324,8 @@ const MainApp: React.FC = () => {
 
         {/* Super Admin Store Inspection Banner (Active when super admin is inspecting any store outside Admin Hub) */}
         {canAccessAdmin && searchedStore && !showingAdminPage && (
-          <div className="bg-gradient-to-r from-gray-950 via-indigo-950 to-gray-950 text-white px-4 py-2.5 shadow-md border-b border-indigo-500/30">
-            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div className="bg-gradient-to-r from-gray-950 via-indigo-950 to-gray-950 text-white px-4 sm:px-6 lg:px-8 py-2.5 shadow-md border-b border-indigo-500/30">
+            <div className="w-full flex flex-wrap items-center justify-between gap-3 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="px-2.5 py-0.5 rounded-full bg-indigo-500 text-white font-black text-[10px] uppercase tracking-wider flex items-center gap-1 shadow-xs">
                   <Eye className="w-3 h-3" /> Admin Store Inspection
@@ -422,11 +422,11 @@ const MainApp: React.FC = () => {
           </main>
         ) : (
         <>
-        <main className="flex-1 max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 w-full">
+        <main className="flex-1 px-4 sm:px-6 lg:px-8 w-full">
           {/* CASE 1: Store Deleted or Does Not Exist */}
           {isStoreNotFound ? (
-            <div className="py-16 sm:py-24 max-w-lg mx-auto text-center px-4">
-              <div className="bg-white rounded-3xl p-8 sm:p-10 border border-red-200 shadow-xl space-y-4">
+            <div className="py-12 sm:py-16 w-full text-center">
+              <div className="bg-white rounded-2xl p-8 sm:p-12 border border-red-200 shadow-xs space-y-4 w-full">
                 <div className="w-16 h-16 mx-auto rounded-2xl bg-red-50 text-red-600 flex items-center justify-center border border-red-200">
                   <AlertTriangle className="w-8 h-8" />
                 </div>
@@ -460,8 +460,8 @@ const MainApp: React.FC = () => {
             </div>
           ) : isStoreSuspendedOrEnded && !isStoreOwnerOrAdmin ? (
             /* CASE 2: Store Suspended or Subscription Ended (Customer view: Unavailable for now) */
-            <div className="py-16 sm:py-24 max-w-lg mx-auto text-center px-4">
-              <div className="bg-white rounded-3xl p-8 sm:p-10 border border-amber-200 shadow-xl space-y-4">
+            <div className="py-12 sm:py-16 w-full text-center">
+              <div className="bg-white rounded-2xl p-8 sm:p-12 border border-amber-200 shadow-xs space-y-4 w-full">
                 <div className="w-16 h-16 mx-auto rounded-2xl bg-amber-50 text-amber-600 flex items-center justify-center border border-amber-200">
                   <AlertTriangle className="w-8 h-8" />
                 </div>

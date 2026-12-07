@@ -2173,8 +2173,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
   };
 
   return (
-    <div className="w-full min-h-[calc(100vh-4rem)] bg-[#f8fafc] flex flex-col">
-      <div className="w-full max-w-[1440px] mx-auto flex-1 bg-white border-x border-gray-200/80 flex flex-col">
+    <div className="w-full min-h-[calc(100vh-4rem)] bg-white flex flex-col">
+      <div className="w-full flex-1 bg-white flex flex-col">
         {/* Admin Header */}
         <div className="bg-[#151a20] text-white px-4 sm:px-6 py-4 flex flex-wrap items-center justify-between gap-3 border-b border-gray-800">
           <div className="flex items-center gap-3">
@@ -5544,7 +5544,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
           {/* TAB 6: SITE CONTENT & DYNAMIC TEXTS */}
           {activeTab === 'content' && (
-            <div className="max-w-4xl space-y-6">
+            <div className="w-full space-y-6">
               <div>
                 <h3 className="text-xl font-extrabold text-gray-900">
                   Dynamic Content, Checkout Guide & Terms
@@ -5929,7 +5929,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
           {/* TAB: ADMIN ACCOUNT & HUB SETTINGS */}
           {activeTab === 'settings' && (
-            <div className="max-w-3xl space-y-5">
+            <div className="w-full space-y-5">
               <div>
                 <h3 className="text-xl font-extrabold text-gray-900 flex items-center gap-2">
                   <Settings className="w-5 h-5 text-[#0a9f35]" />
@@ -7233,8 +7233,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: USER APPROVAL & ROLE ASSIGNMENT */}
         {approvingUser && (
-          <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-gray-100 space-y-5">
+          <div className="fixed inset-0 z-60 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
               <div className="flex items-start justify-between">
                 <div>
                   <h4 className="text-xl font-black text-gray-900">
@@ -7375,8 +7375,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: ADMIN DIRECT UPDATE USER EMAIL & PHONE */}
         {editingUserContact && (
-          <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-gray-100 space-y-4">
+          <div className="fixed inset-0 z-60 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
               <div className="flex items-start justify-between">
                 <div>
                   <h4 className="text-lg font-black text-gray-900 flex items-center gap-2">
@@ -7463,8 +7463,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: USER REJECTION WITH REASON */}
         {rejectingUser && (
-          <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-gray-100 space-y-4">
+          <div className="fixed inset-0 z-60 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
               <div className="flex items-start justify-between">
                 <div>
                   <h4 className="text-lg font-black text-gray-900">
@@ -7524,8 +7524,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: USER SUSPENSION WITH REASON */}
         {suspendingUser && (
-          <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-gray-100 space-y-4">
+          <div className="fixed inset-0 z-60 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
               <div className="flex items-start justify-between">
                 <div>
                   <h4 className="text-lg font-black text-gray-900">
@@ -7585,8 +7585,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: ADD NEW USER DIRECTLY (ADMIN) */}
         {addUserModalOpen && (
-          <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-gray-100 space-y-4">
+          <div className="fixed inset-0 z-60 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
               <div className="flex items-start justify-between">
                 <div>
                   <h4 className="text-lg font-black text-gray-900 flex items-center gap-2">
@@ -7716,8 +7716,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: BUNDLE EDIT / CREATE */}
         {bundleModalOpen && editingBundle && (
-          <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-gray-100 space-y-4 max-h-[90vh] flex flex-col">
+          <div className="fixed inset-0 z-60 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 flex flex-col overflow-hidden">
               <div className="flex items-center justify-between flex-shrink-0 pb-2 border-b border-gray-100">
                 <h4 className="text-lg font-black text-gray-900">
                   {editingBundle.id ? 'Edit Offer' : 'Add New Offer'}
@@ -8188,8 +8188,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: ROLE & GRANULAR PERMISSIONS */}
         {roleModalOpen && editingRole && (
-          <div className="fixed inset-0 z-60 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-gray-100 space-y-4">
+          <div className="fixed inset-0 z-60 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
               <div className="flex items-center justify-between">
                 <h4 className="text-lg font-black text-gray-900">Configure Role & Permissions</h4>
                 <button
@@ -8300,8 +8300,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: RESEND STORE ACTIVATION NOTIFICATION EMAIL & PDF DOCUMENTS */}
         {resendingStoreNotification && (
-          <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-xl w-full p-6 sm:p-7 shadow-2xl border border-gray-100 space-y-4 max-h-[92vh] overflow-y-auto">
+          <div className="fixed inset-0 z-70 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
               <div className="flex items-center justify-between pb-3 border-b border-gray-100">
                 <div className="flex items-center gap-2.5">
                   <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 flex items-center justify-center text-indigo-600">
@@ -8632,8 +8632,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: SUPER ADMIN STORE QR CODE & CERTIFICATE INSPECTION */}
         {viewingStoreQr && (
-          <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl border border-gray-100 space-y-4 max-h-[92vh] overflow-y-auto">
+          <div className="fixed inset-0 z-70 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
               <div className="flex items-center justify-between pb-3 border-b border-gray-100">
                 <div className="flex items-center gap-2.5">
                   <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-center text-sky-600">
@@ -8863,8 +8863,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: EDIT STORE SUBSCRIPTION PLAN & STATUS */}
         {editingStoreSub && (
-          <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl border border-gray-100 space-y-4">
+          <div className="fixed inset-0 z-70 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
               <div className="flex items-center justify-between pb-3 border-b border-gray-100">
                 <div>
                   <h4 className="text-xl font-black text-gray-900 tracking-tight">Manage Store Subscription</h4>
@@ -9047,8 +9047,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: SUBSCRIPTION PLAN EDIT / CREATE */}
         {planModalOpen && editingPlan && (
-          <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl border border-gray-100 space-y-4 max-h-[90vh] overflow-y-auto">
+          <div className="fixed inset-0 z-70 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
               <div className="flex items-center justify-between pb-3 border-b border-gray-100">
                 <div>
                   <h4 className="text-xl font-black text-gray-900 tracking-tight">
@@ -9200,8 +9200,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: MAIN STORE QR CODE & STORE INFORMATION DOCUMENT */}
         {mainStoreQrModalOpen && (
-          <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-lg w-full p-6 sm:p-7 shadow-2xl border border-gray-100 space-y-5">
+          <div className="fixed inset-0 z-70 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
               <div className="flex items-center justify-between pb-3 border-b border-gray-100">
                 <div>
                   <h4 className="text-xl font-black text-gray-900 tracking-tight flex items-center gap-2">
@@ -9338,8 +9338,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: CONFIRM CLEAR SALES */}
         {clearSalesConfirm && (
-          <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/65 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-red-200 space-y-4">
+          <div className="fixed inset-0 z-70 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2.5">
                   <div className="p-2.5 rounded-xl bg-red-100 text-red-600">
@@ -9409,8 +9409,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
         {/* MODAL: SUPER ADMIN PER-PRODUCT COMMISSION ASSIGNMENT FOR A STORE */}
         {commissionModalStore && (
-          <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/65 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-gray-100 space-y-4 max-h-[90vh] flex flex-col">
+          <div className="fixed inset-0 z-70 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 flex flex-col overflow-hidden">
               <div className="flex items-start justify-between gap-3 pb-3 border-b border-gray-100">
                 <div>
                   <h4 className="text-lg font-black text-gray-900">

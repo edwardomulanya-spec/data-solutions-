@@ -183,8 +183,8 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
   // If visiting an expired store, display store unavailable screen
   if (currentStore && isStoreSubscriptionExpired && !canAdmin) {
     return (
-      <section className="my-12 px-4">
-        <div className="bg-white rounded-3xl p-10 sm:p-14 border border-red-200 text-center max-w-lg mx-auto shadow-sm space-y-4">
+      <section className="my-8 w-full">
+        <div className="bg-white rounded-2xl p-8 sm:p-12 border border-red-200 text-center w-full shadow-xs space-y-4">
           <div className="w-16 h-16 rounded-2xl bg-red-50 text-red-600 border border-red-200 flex items-center justify-center mx-auto">
             <AlertTriangle className="w-8 h-8" />
           </div>
@@ -398,7 +398,7 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
 
       {/* System Blank State when No Offers */}
       {baseStoreBundles.length === 0 ? (
-        <div className="bg-white rounded-3xl p-10 sm:p-14 border border-gray-200 text-center max-w-lg mx-auto my-8 shadow-xs space-y-4">
+        <div className="bg-white rounded-2xl p-10 sm:p-14 border border-gray-200 text-center w-full my-6 shadow-xs space-y-4">
           <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-[#0a9f35] border border-emerald-100 flex items-center justify-center mx-auto">
             <Package className="w-8 h-8" />
           </div>
@@ -423,7 +423,7 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
           )}
         </div>
       ) : filtered.length === 0 ? (
-        <div className="bg-white rounded-2xl p-8 text-center border border-gray-200 max-w-md mx-auto">
+        <div className="bg-white rounded-2xl p-8 text-center border border-gray-200 w-full">
           <p className="text-gray-700 font-bold text-sm">No packages match the selected offer category or search query.</p>
           <button
             onClick={() => {

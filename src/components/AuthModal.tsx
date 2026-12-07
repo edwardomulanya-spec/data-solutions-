@@ -1826,35 +1826,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
         inset: 0,
         zIndex: 9999,
         display: 'flex',
-        justifyContent: 'center',
-        alignItems: 'center',
+        flexDirection: 'column',
         backgroundColor: '#ffffff',
-        backgroundImage: 'radial-gradient(circle at center, rgba(255, 255, 255, 0.85) 0%, rgba(240, 246, 255, 0.94) 100%), url("/assets/aistudio/file_00000000b48481faaf45b379097d9030_b59b22ac.png")',
-        backgroundRepeat: 'no-repeat',
-        backgroundPosition: 'center center',
-        backgroundSize: 'min(580px, 90vw)',
-        backdropFilter: 'blur(4px)',
-        WebkitBackdropFilter: 'blur(4px)',
         margin: 0,
-        padding: '16px',
+        padding: 0,
         overflowY: 'auto',
         fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       }}
     >
       <div
         style={{
-          background: 'rgba(255, 255, 255, 0.97)',
-          backdropFilter: 'blur(16px)',
-          WebkitBackdropFilter: 'blur(16px)',
+          background: '#ffffff',
           padding: '28px 24px',
-          borderRadius: '24px',
-          boxShadow: '0 25px 50px -12px rgba(0, 60, 200, 0.16), 0 0 1px 1px rgba(0, 0, 0, 0.06)',
-          border: '1px solid rgba(220, 230, 248, 0.95)',
           width: '100%',
-          maxWidth: mode === 'signup' ? '540px' : '420px',
+          minHeight: '100dvh',
           position: 'relative',
-          maxHeight: '92vh',
-          overflowY: 'auto',
+          boxSizing: 'border-box',
         }}
       >
         {/* Close Button */}

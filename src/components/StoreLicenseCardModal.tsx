@@ -185,12 +185,12 @@ export const StoreLicenseCardModal: React.FC<StoreLicenseCardModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs overflow-y-auto"
+      className="fixed inset-0 z-70 w-full h-[100dvh] bg-white flex flex-col overflow-hidden"
       role="dialog"
       aria-modal="true"
       aria-labelledby="store-license-card-title"
     >
-      <div className="bg-white rounded-2xl max-w-3xl w-full shadow-2xl border border-slate-200 overflow-hidden my-auto max-h-[94vh] flex flex-col">
+      <div className="bg-white w-full h-full overflow-hidden flex flex-col">
         {/* Top Authority Bar */}
         <div className="bg-slate-900 text-white px-6 py-5 flex items-start justify-between gap-4 border-b border-slate-800 shrink-0">
           <div className="space-y-1">

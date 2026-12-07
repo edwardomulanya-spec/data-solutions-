@@ -136,7 +136,7 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLicenseCard }) => {
 
   return (
     <footer className="border-t border-gray-200 bg-white py-8 mt-12">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
+      <div className="w-full px-4 sm:px-6 lg:px-8">
         {/* Store-Specific Footer Actions: Catalog & WhatsApp Community (Only rendered if on a store and store owner added them) */}
         {hasStoreCustomButtons && currentStore && (
           <div className={`mb-6 pb-6 border-b border-gray-200 flex flex-col md:flex-row md:items-center justify-between gap-4 ${storeTheme.footerBoxBg} p-4 sm:p-5 rounded-2xl border ${storeTheme.footerBoxBorder} shadow-xs`}>
@@ -350,8 +350,8 @@ export const Footer: React.FC<FooterProps> = ({ onOpenLicenseCard }) => {
 
       {/* Customer Store QR Code & Official Store License Modal */}
       {qrModalOpen && (
-        <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-gray-100 space-y-4">
+        <div className="fixed inset-0 z-70 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+          <div className="bg-white w-full h-full p-5 sm:p-8 space-y-5 overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-gray-100">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-center text-[#0a9f35]">

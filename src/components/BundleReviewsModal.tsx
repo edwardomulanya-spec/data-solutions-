@@ -151,8 +151,8 @@ export const BundleReviewsModal: React.FC<BundleReviewsModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 animate-in fade-in duration-200">
-      <div className="bg-white rounded-3xl max-w-2xl w-full max-h-[90vh] flex flex-col shadow-2xl border border-gray-100 overflow-hidden">
+    <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-white overflow-hidden flex flex-col animate-in fade-in duration-200">
+      <div className="bg-white w-full h-full flex flex-col overflow-hidden">
         {/* Modal Header */}
         <div className="p-4 sm:p-5 border-b border-gray-100 flex items-center justify-between bg-gradient-to-r from-gray-50 via-white to-gray-50">
           <div className="flex items-center gap-3">

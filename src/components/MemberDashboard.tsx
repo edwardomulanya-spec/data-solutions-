@@ -218,8 +218,8 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in">
-      <div className="relative w-full max-w-2xl bg-white rounded-3xl shadow-2xl border border-gray-100 overflow-hidden flex flex-col max-h-[90vh]">
+    <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+      <div className="relative w-full h-full bg-white overflow-hidden flex flex-col">
         {/* Header */}
         <div className="bg-[#151a20] text-white p-5 sm:p-6 flex items-center justify-between border-b border-white/10">
           <div className="flex items-center gap-3.5">

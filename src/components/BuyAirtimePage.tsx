@@ -733,7 +733,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   // ============================================================================
   if (stage === 'carriers' || !selectedCarrier) {
     return (
-      <section className="py-6 sm:py-8 max-w-5xl mx-auto">
+      <section className="py-6 sm:py-8 w-full">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
           <div className="space-y-1">
             <button
@@ -837,7 +837,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   // ============================================================================
   if (stage === 'form') {
     return (
-      <section className="py-6 sm:py-8 max-w-3xl mx-auto">
+      <section className="py-6 sm:py-8 w-full">
         <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
           <button
             type="button"
@@ -1115,8 +1115,8 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   // ============================================================================
   if (stage === 'stk_waiting') {
     return (
-      <section className="py-8 sm:py-12 max-w-xl mx-auto">
-        <div className="bg-white rounded-3xl border border-gray-200 shadow-lg p-6 sm:p-9 text-center space-y-6">
+      <section className="py-6 sm:py-8 w-full">
+        <div className="bg-white rounded-2xl border border-gray-200 shadow-xs p-6 sm:p-10 text-center space-y-6 w-full">
           {/* True Circular Spinner */}
           <div className="flex flex-col items-center justify-center gap-3 pt-2">
             <div className="relative w-24 h-24 flex items-center justify-center">
@@ -1229,8 +1229,8 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   // ============================================================================
   if (stage === 'completed') {
     return (
-      <section className="py-8 sm:py-10 max-w-xl mx-auto">
-        <div className="bg-white rounded-3xl border border-emerald-200 shadow-sm p-6 sm:p-8 space-y-5">
+      <section className="py-6 sm:py-8 w-full">
+        <div className="bg-white rounded-2xl border border-emerald-200 shadow-xs p-6 sm:p-10 space-y-5 w-full">
           <div className="flex items-center gap-3">
             <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-[#0a9f35] flex items-center justify-center shrink-0">
               <CheckCircle2 className="w-7 h-7" />
@@ -1334,8 +1334,8 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   // PAGE 4B: CANCELLED / INSUFFICIENT FUNDS / TIMEOUT PAGE
   // ============================================================================
   return (
-    <section className="py-8 sm:py-10 max-w-xl mx-auto">
-      <div className="bg-white rounded-3xl border border-amber-200 shadow-sm p-6 sm:p-8 text-center space-y-4">
+    <section className="py-6 sm:py-8 w-full">
+      <div className="bg-white rounded-2xl border border-amber-200 shadow-xs p-6 sm:p-10 text-center space-y-4 w-full">
         <div className="mx-auto w-12 h-12 rounded-2xl bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center">
           <AlertTriangle className="w-6 h-6" />
         </div>

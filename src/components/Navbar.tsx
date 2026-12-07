@@ -83,7 +83,7 @@ export const Navbar: React.FC<NavbarProps> = ({
   return (
     <>
       <header className="sticky top-0 z-40 bg-white border-b border-gray-200 shadow-2xs">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
+        <div className="w-full px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
           {/* Brand Logo */}
           <div
             onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
@@ -368,8 +368,8 @@ export const Navbar: React.FC<NavbarProps> = ({
 
       {/* Rich Notification Cards Modal */}
       {notifDrawerOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/65 backdrop-blur-2xs animate-in fade-in">
-          <div className="bg-slate-950 text-white rounded-3xl max-w-2xl w-full shadow-2xl border border-slate-800 overflow-hidden flex flex-col max-h-[90vh]">
+        <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-slate-950 text-white flex flex-col overflow-hidden animate-in fade-in">
+          <div className="bg-slate-950 text-white w-full h-full overflow-hidden flex flex-col">
             <div className="p-5 border-b border-slate-800 bg-gradient-to-r from-slate-900 via-[#0d281f] to-slate-900 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-3">
                 <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-400/35 flex items-center justify-center text-emerald-300">

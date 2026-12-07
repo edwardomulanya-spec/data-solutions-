@@ -1504,7 +1504,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
         </div>
       )}
 
-      <div className="max-w-7xl mx-auto px-4 py-4 sm:py-5">
+      <div className="w-full px-4 sm:px-6 lg:px-8 py-4 sm:py-5">
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
           {/* Store Info & Branding */}
           <div className="flex items-start sm:items-center gap-3">
@@ -1926,8 +1926,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
 
       {/* ================= MODAL 1: ADD / EDIT PRODUCT (IDENTICAL TO MAIN STORE) ================= */}
       {addProductOpen && editingProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-2xs text-gray-900 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl border border-gray-100 space-y-4 max-h-[92vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-white flex flex-col overflow-hidden text-gray-900 animate-in fade-in">
+          <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
               <div>
                 <h4 className="text-lg font-black text-gray-900">
@@ -2416,8 +2416,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
 
       {/* ================= MODAL 2: STORE ORDERS & CUSTOMER PHONE LOGS ================= */}
       {ordersModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs text-gray-900">
-          <div className="bg-white rounded-2xl max-w-3xl w-full p-6 shadow-2xl border border-gray-200 max-h-[85vh] flex flex-col">
+        <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-white flex flex-col overflow-hidden text-gray-900">
+          <div className="w-full h-full bg-white p-5 sm:p-8 flex flex-col overflow-hidden">
             <div className="flex items-center justify-between border-b border-gray-200 pb-3">
               <div>
                 <h4 className="text-lg font-black text-gray-900">Store Orders — {currentStore.name}</h4>
@@ -2501,8 +2501,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
 
       {/* ================= MODAL 3: STORE INVENTORY & DELETE PRODUCTS ================= */}
       {manageStoreOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs text-gray-900">
-          <div className="bg-white rounded-2xl max-w-2xl w-full p-6 shadow-2xl border border-gray-200 max-h-[85vh] flex flex-col">
+        <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-white flex flex-col overflow-hidden text-gray-900">
+          <div className="w-full h-full bg-white p-5 sm:p-8 flex flex-col overflow-hidden">
             <div className="flex items-center justify-between border-b border-gray-200 pb-3">
               <div>
                 <h4 className="text-lg font-black text-gray-900">Store Inventory — {currentStore.name}</h4>
@@ -2614,8 +2614,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
 
       {/* ================= MODAL 4: STORE SETTINGS, DOCUMENTS & THEME ================= */}
       {storeSettingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs text-gray-900 animate-in fade-in">
-          <div className="bg-white rounded-2xl max-w-2xl w-full p-5 sm:p-6 shadow-2xl border border-gray-200 space-y-4 max-h-[90vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-white flex flex-col overflow-hidden text-gray-900 animate-in fade-in">
+          <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
             {/* Modal Header */}
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
               <div>
@@ -3213,8 +3213,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
 
       {/* ================= MODAL 5: STORE TEAM & DELEGATED PERMISSIONS ================= */}
       {teamModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-2xs text-gray-900 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-3xl w-full p-5 sm:p-6 shadow-2xl border border-gray-100 space-y-4 max-h-[90vh] flex flex-col">
+        <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-white flex flex-col overflow-hidden text-gray-900 animate-in fade-in">
+          <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 flex flex-col overflow-hidden">
             <div className="flex items-start justify-between border-b border-gray-100 pb-3">
               <div>
                 <h4 className="text-xl font-black text-gray-900 flex items-center gap-2">
@@ -3387,8 +3387,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
 
       {/* ================= MODAL 6: ADD / EDIT STORE STAFF MEMBER ================= */}
       {addStaffModalOpen && (
-        <div className="fixed inset-0 z-60 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-2xs text-gray-900 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-lg w-full p-5 sm:p-6 shadow-2xl border border-gray-100 space-y-4 max-h-[92vh] overflow-y-auto">
+        <div className="fixed inset-0 z-60 w-full h-[100dvh] bg-white flex flex-col overflow-hidden text-gray-900 animate-in fade-in">
+          <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
               <div>
                 <h4 className="text-lg font-black text-gray-900">
@@ -3552,8 +3552,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
 
       {/* MODAL: STORE QR CODE & OFFICIAL STORE LICENSE MODAL */}
       {qrModalOpen && (
-        <div className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-md w-full p-6 sm:p-7 shadow-2xl border border-gray-100 space-y-4 max-h-[92vh] overflow-y-auto text-gray-900">
+        <div className="fixed inset-0 z-70 w-full h-[100dvh] bg-white flex flex-col overflow-hidden text-gray-900 animate-in fade-in">
+          <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
             <div className="flex items-center justify-between pb-3 border-b border-gray-100">
               <div className="flex items-center gap-2.5">
                 <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 flex items-center justify-center text-sky-600">
@@ -3773,8 +3773,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
 
       {/* ================= MODAL: RENEW SUBSCRIPTION VIA M-PESA STK PUSH ================= */}
       {renewModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-2xs text-gray-900 animate-in fade-in">
-          <div className="bg-white rounded-3xl max-w-md w-full p-5 sm:p-6 shadow-2xl border border-gray-100 space-y-4">
+        <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-white flex flex-col overflow-hidden text-gray-900 animate-in fade-in">
+          <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
               <div>
                 <h4 className="text-base font-black text-gray-900">Renew or Upgrade Store Plan</h4>
@@ -3979,8 +3979,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
         });
 
         return (
-          <div className="fixed inset-0 z-75 flex items-center justify-center p-3 sm:p-4 bg-black/65 backdrop-blur-2xs animate-in fade-in">
-            <div className="bg-white rounded-2xl max-w-2xl w-full max-h-[92vh] overflow-y-auto p-4 sm:p-6 shadow-2xl border border-slate-200 space-y-5 text-slate-900">
+          <div className="fixed inset-0 z-75 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto text-slate-900">
               {/* Header */}
               <div className="flex items-start justify-between gap-3 pb-3.5 border-b border-slate-200">
                 <div className="flex items-center gap-3 min-w-0">
