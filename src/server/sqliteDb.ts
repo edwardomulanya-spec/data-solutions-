@@ -114,7 +114,10 @@ function openNodeSqliteCompat(dbPath: string, options?: { readonly?: boolean }):
           const res = stmt.run(...bound);
           return {
             changes: Number(res?.changes ?? 0),
-            lastInsertRowid: res?.lastInsertRowid ?? 0,
+            lastInsertRowid:
+              typeof res?.lastInsertRowid === 'bigint'
+                ? Number(res.lastInsertRowid)
+                : (res?.lastInsertRowid ?? 0),
           };
         },
         get(...args: any[]) {
@@ -186,7 +189,11 @@ function openNodeSqliteCompat(dbPath: string, options?: { readonly?: boolean }):
     },
     close() {
       compat.open = false;
-      rawDb.close();
+      try {
+        rawDb.close();
+      } catch {
+        // Ignore if already closed on Node 24/26 DatabaseSync
+      }
       return compat;
     },
   };

@@ -3509,6 +3509,7 @@ export async function handleApiV1Request(
         system: 'Vidziko Bundles Solutions API',
         version: '2.0.0',
         architecture: 'express-sqlite-firebase-auth',
+        nodeVersion: process.version,
         hostingRuntime,
         vercelRegion: process.env.VERCEL_REGION || null,
         databaseEngine: 'sqlite',
