@@ -1,8 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import { Bundle, OrderStatus } from '../types';
+import { Bundle, OrderStatus, StoreMpesaCapabilities } from '../types';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { apiCreateManualPayment, apiGetOrder, getBackendAuthHeaders, resolveApiUrl } from '../lib/backendApi';
+import {
+  apiCreateManualPayment,
+  apiGetOrder,
+  apiGetPublicMpesaConfig,
+  getBackendAuthHeaders,
+  resolveApiUrl,
+} from '../lib/backendApi';
 import {
   X,
   Smartphone,
@@ -95,6 +101,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const [activeAccountReference, setActiveAccountReference] = useState<string>('');
   const [tillDisplayNumber, setTillDisplayNumber] = useState<string>('4979027');
   const [paybillDisplayNumber, setPaybillDisplayNumber] = useState<string>('1446558');
+  const [storeCapabilities, setStoreCapabilities] = useState<StoreMpesaCapabilities | null>(null);
   const [manualPaymentInfo, setManualPaymentInfo] = useState<{
     paymentId: string;
     paymentMethod: string;
@@ -110,26 +117,39 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const [stkCountdown, setStkCountdown] = useState<number>(TOTAL_WAIT_SECONDS);
   const [activePayerPhone, setActivePayerPhone] = useState<string>('');
 
-  // Fetch Till (4979027) & Paybill (1446558) numbers configured via server environment variables
+  const effectiveStoreId = bundle?.storeId || currentStore?.id || null;
+
+  // Fetch Till & Paybill numbers + store payment capabilities
   useEffect(() => {
     let active = true;
-    fetch(resolveApiUrl('/api/v1/mpesa/config'))
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (!active || !data?.config) return;
-        if (data.config.tillNumber) setTillDisplayNumber(String(data.config.tillNumber));
-        if (data.config.paybillNumber) setPaybillDisplayNumber(String(data.config.paybillNumber));
+    apiGetPublicMpesaConfig(effectiveStoreId)
+      .then((cfg) => {
+        if (!active || !cfg) return;
+        if (cfg.tillNumber) setTillDisplayNumber(String(cfg.tillNumber));
+        if (cfg.paybillNumber) setPaybillDisplayNumber(String(cfg.paybillNumber));
+        if (cfg.storeCapabilities) {
+          setStoreCapabilities(cfg.storeCapabilities);
+          if (!cfg.storeCapabilities.allowsOtherPurchase) {
+            setPurchaseType('self');
+          }
+        } else {
+          setStoreCapabilities(null);
+        }
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, []);
+  }, [effectiveStoreId, bundle?.id]);
 
   // Sync mode whenever initialMode or bundle changes, and reload remembered phone state cleanly
   useEffect(() => {
     if (initialMode) {
-      setPurchaseType(initialMode);
+      if (storeCapabilities && !storeCapabilities.allowsOtherPurchase && initialMode === 'other') {
+        setPurchaseType('self');
+      } else {
+        setPurchaseType(initialMode);
+      }
     }
     setOrderStage('input');
     setCreatedOrderId(null);
@@ -144,7 +164,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     const savedPayer = readRememberedPhone(REMEMBER_PAYER_ENABLED_KEY, REMEMBER_PAYER_PHONE_KEY);
     setRememberPayerPhone(savedPayer.enabled);
     setPayerPhone(savedPayer.phone);
-  }, [initialMode, bundle?.id]);
+  }, [initialMode, bundle?.id, storeCapabilities?.allowsOtherPurchase]);
 
   // Format seconds to MM:SS string
   const formatCountdown = (totalSecs: number) => {
@@ -292,7 +312,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         // completion is confirmed exclusively by Daraja Callback.
         if (activeLiveGateway && activeCheckoutRequestId && pollCount >= 12 && pollCount % 6 === 0) {
           const qRes = await fetch(
-            `/api/v1/payments/query-stk/${encodeURIComponent(activeCheckoutRequestId)}?mode=${activePaymentMethodType}&orderId=${encodeURIComponent(createdOrderId)}`,
+            `/api/v1/payments/query-stk/${encodeURIComponent(activeCheckoutRequestId)}?mode=${activePaymentMethodType}&orderId=${encodeURIComponent(createdOrderId)}${effectiveStoreId ? `&storeId=${encodeURIComponent(effectiveStoreId)}` : ''}`,
             { headers: authHdrs }
           );
           if (qRes.ok) {
@@ -399,7 +419,22 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       writeRememberedPhone(REMEMBER_PAYER_ENABLED_KEY, REMEMBER_PAYER_PHONE_KEY, rememberPayerPhone, payerPhone.trim());
     }
 
-    const paymentMethodType: 'till' | 'paybill' = purchaseType === 'other' ? 'paybill' : 'till';
+    if (purchaseType === 'other' && storeCapabilities && !storeCapabilities.allowsOtherPurchase) {
+      onShowToast('This store uses Till-only credentials and only accepts Buy for Self purchases.');
+      setPurchaseType('self');
+      return;
+    }
+
+    const resolveEffectiveMethod = (pType: 'self' | 'other'): 'till' | 'paybill' => {
+      if (storeCapabilities?.customCredentialsEnabled) {
+        if (storeCapabilities.credentialMode === 'paybill') return 'paybill';
+        if (storeCapabilities.credentialMode === 'till') return 'till';
+        return pType === 'other' ? 'paybill' : 'till';
+      }
+      return pType === 'other' ? 'paybill' : 'till';
+    };
+
+    const paymentMethodType: 'till' | 'paybill' = resolveEffectiveMethod(purchaseType);
     const accountRefToSend: string | null = paymentMethodType === 'paybill' ? targetRecipient : null;
 
     setActivePayerPhone(targetPayer);
@@ -410,7 +445,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     setIsSubmitting(true);
 
     try {
-      // 1. Create order in Firestore
+      // 1. Create order in SQLite
       const orderId = await createOrder({
         customerType: user ? 'registered' : 'guest',
         userId: user?.uid || null,
@@ -426,13 +461,13 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         category: bundle.category,
         amount: finalPrice,
         discountAmount: 0,
-        storeId: bundle.storeId || currentStore?.id || null,
-        storeName: bundle.storeId ? (currentStore?.name || null) : null,
+        storeId: effectiveStoreId,
+        storeName: effectiveStoreId ? (currentStore?.name || null) : null,
       });
 
       setCreatedOrderId(orderId);
 
-      // 2. Dispatch real STK push to backend server (Till for Buy Now, Paybill with recipient AccountRef for Gift a Friend)
+      // 2. Dispatch real STK push to backend server
       const stkHeaders = await getBackendAuthHeaders();
       const stkRes = await fetch(resolveApiUrl('/api/v1/payments/stk-push'), {
         method: 'POST',
@@ -447,6 +482,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           purchaseType,
           paymentMethodType,
           accountReference: accountRefToSend,
+          storeId: effectiveStoreId,
         }),
       });
       const stkData = await stkRes.json().catch(() => ({}));
@@ -481,7 +517,14 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     try {
       await updateOrderStatus(createdOrderId, 'pending');
 
-      const retryMode: 'till' | 'paybill' = purchaseType === 'other' ? 'paybill' : 'till';
+      const retryMode: 'till' | 'paybill' =
+        storeCapabilities?.customCredentialsEnabled && storeCapabilities.credentialMode === 'paybill'
+          ? 'paybill'
+          : storeCapabilities?.customCredentialsEnabled && storeCapabilities.credentialMode === 'till'
+          ? 'till'
+          : purchaseType === 'other'
+          ? 'paybill'
+          : 'till';
       const retryRecipient = purchaseType === 'self' ? activePayerPhone : cleanKenyanPhone(recipientPhone);
       const retryAccountRef: string | null = retryMode === 'paybill' ? retryRecipient : null;
 
@@ -499,6 +542,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           purchaseType,
           paymentMethodType: retryMode,
           accountReference: retryAccountRef,
+          storeId: effectiveStoreId,
         }),
       });
       const retryData = await retryRes.json().catch(() => ({}));
@@ -554,7 +598,14 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     setIsSubmitting(true);
     try {
       let ordId = createdOrderId;
-      const mode: 'till' | 'paybill' = purchaseType === 'other' ? 'paybill' : 'till';
+      const mode: 'till' | 'paybill' =
+        storeCapabilities?.customCredentialsEnabled && storeCapabilities.credentialMode === 'paybill'
+          ? 'paybill'
+          : storeCapabilities?.customCredentialsEnabled && storeCapabilities.credentialMode === 'till'
+          ? 'till'
+          : purchaseType === 'other'
+          ? 'paybill'
+          : 'till';
       const accRef = mode === 'paybill' ? targetRecipient : null;
       if (!ordId) {
         ordId = await createOrder({
@@ -651,14 +702,28 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
               <button
                 type="button"
                 id="btn-gift"
-                onClick={() => setPurchaseType('other')}
-                className={`min-h-[36px] px-2 font-bold text-xs rounded-md transition-colors cursor-pointer ${
-                  purchaseType === 'other'
-                    ? 'bg-[#0a9f35] text-white shadow-2xs'
-                    : 'bg-transparent text-gray-700 hover:text-black'
+                disabled={Boolean(storeCapabilities && !storeCapabilities.allowsOtherPurchase)}
+                title={
+                  storeCapabilities && !storeCapabilities.allowsOtherPurchase
+                    ? 'This store uses Till-only credentials (Buy for Self only)'
+                    : 'Gift a Friend'
+                }
+                onClick={() => {
+                  if (storeCapabilities && !storeCapabilities.allowsOtherPurchase) {
+                    onShowToast('This store uses Till-only credentials and only accepts Buy for Self purchases.');
+                    return;
+                  }
+                  setPurchaseType('other');
+                }}
+                className={`min-h-[36px] px-2 font-bold text-xs rounded-md transition-colors ${
+                  storeCapabilities && !storeCapabilities.allowsOtherPurchase
+                    ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
+                    : purchaseType === 'other'
+                    ? 'bg-[#0a9f35] text-white shadow-2xs cursor-pointer'
+                    : 'bg-transparent text-gray-700 hover:text-black cursor-pointer'
                 }`}
               >
-                Gift a Friend
+                {storeCapabilities && !storeCapabilities.allowsOtherPurchase ? 'Gift Disabled (Till Only)' : 'Gift a Friend'}
               </button>
             </div>
 
@@ -724,23 +789,42 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                     <span>{rememberSelfPhone ? 'Remember this number (Saved)' : 'Remember this number'}</span>
                   </button>
 
-                  {/* 5. M-Pesa Till Number Card */}
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-emerald-800">M-Pesa Till Number</span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono font-bold tabular-nums text-sm text-emerald-950 bg-white border border-emerald-200 px-2 py-0.5 rounded">
-                        {tillDisplayNumber}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => copyToClipboard(tillDisplayNumber)}
-                        className="p-1 text-emerald-700 hover:bg-emerald-100 rounded cursor-pointer"
-                        title="Copy Till Number"
-                      >
-                        <Copy className="w-3.5 h-3.5" />
-                      </button>
+                  {/* 5. Active Self Checkout Shortcode Card (Store Paybill if Paybill-only, otherwise Till) */}
+                  {storeCapabilities?.customCredentialsEnabled && storeCapabilities.selfMethod === 'paybill' ? (
+                    <div className="bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-sky-800">M-Pesa Paybill Number</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-bold tabular-nums text-sm text-sky-950 bg-white border border-sky-200 px-2 py-0.5 rounded">
+                          {paybillDisplayNumber}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyToClipboard(paybillDisplayNumber)}
+                          className="p-1 text-sky-700 hover:bg-sky-100 rounded cursor-pointer"
+                          title="Copy Paybill Number"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
-                  </div>
+                  ) : (
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2">
+                      <span className="text-xs font-semibold text-emerald-800">M-Pesa Till Number</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono font-bold tabular-nums text-sm text-emerald-950 bg-white border border-emerald-200 px-2 py-0.5 rounded">
+                          {tillDisplayNumber}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => copyToClipboard(tillDisplayNumber)}
+                          className="p-1 text-emerald-700 hover:bg-emerald-100 rounded cursor-pointer"
+                          title="Copy Till Number"
+                        >
+                          <Copy className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div id="gift-fields" className="space-y-2">

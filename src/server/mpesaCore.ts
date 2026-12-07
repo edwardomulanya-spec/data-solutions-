@@ -645,6 +645,528 @@ export function resolveMpesaCredentials(mode: PaymentMode, hostHeader?: string) 
   };
 }
 
+export type StoreCredentialMode = 'paybill' | 'till' | 'both';
+const STORE_MPESA_CONFIG_DOC_PREFIX = 'store_mpesa_';
+
+interface DecryptedStoreMpesaConfig {
+  storeId: string;
+  enabled: boolean;
+  effectiveEnabled: boolean;
+  credentialMode: StoreCredentialMode;
+  environment: 'production' | 'sandbox';
+  paybill: {
+    consumerKey: string;
+    consumerSecret: string;
+    passkey: string;
+    shortCode: string;
+  };
+  till: {
+    consumerKey: string;
+    consumerSecret: string;
+    passkey: string;
+    storeNumber: string;
+    tillNumber: string;
+  };
+  paybillConfigured: boolean;
+  tillConfigured: boolean;
+  updatedAt: string | null;
+  updatedBy: string | null;
+}
+
+function getStoreMpesaCipherKey(): Buffer {
+  const envSecret = envStrAny(['session_secret', 'smtp_encryption_secret']);
+  if (envSecret && envSecret.length >= 16) {
+    return crypto.createHash('sha256').update(`vidziko-store-mpesa-key:${envSecret}`).digest();
+  }
+  try {
+    const db = getSqliteDb();
+    const row = db
+      .prepare("SELECT data_json FROM api_keys WHERE id = '_sqlite_session_secret' LIMIT 1")
+      .get() as { data_json?: string } | undefined;
+    if (row?.data_json) {
+      const parsed = JSON.parse(row.data_json);
+      if (typeof parsed?.secret === 'string' && parsed.secret.length >= 32) {
+        return crypto.createHash('sha256').update(`vidziko-store-mpesa-key:${parsed.secret}`).digest();
+      }
+    }
+    const generated = crypto.randomBytes(48).toString('hex');
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      INSERT OR REPLACE INTO api_keys (id, updated_by, created_at, updated_at, data_json)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(
+      '_sqlite_session_secret',
+      'system',
+      nowIso,
+      nowIso,
+      JSON.stringify({ keyId: '_sqlite_session_secret', secret: generated, updatedAt: nowIso })
+    );
+    return crypto.createHash('sha256').update(`vidziko-store-mpesa-key:${generated}`).digest();
+  } catch {
+    return crypto.createHash('sha256').update(`vidziko-store-mpesa-key:${getSqliteDataKey()}`).digest();
+  }
+}
+
+function encryptStoreCredentialSecret(plaintext: string): string {
+  const clean = String(plaintext || '').trim();
+  if (!clean) return '';
+  const key = getStoreMpesaCipherKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const encrypted = Buffer.concat([cipher.update(clean, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return `vzkenc:${iv.toString('base64')}:${tag.toString('base64')}:${encrypted.toString('base64')}`;
+}
+
+function decryptStoreCredentialSecret(stored?: string | null): string {
+  const clean = String(stored || '').trim();
+  if (!clean) return '';
+  if (!clean.startsWith('vzkenc:')) {
+    return clean;
+  }
+  const parts = clean.split(':');
+  if (parts.length !== 4) return '';
+  try {
+    const iv = Buffer.from(parts[1], 'base64');
+    const tag = Buffer.from(parts[2], 'base64');
+    const encrypted = Buffer.from(parts[3], 'base64');
+    const key = getStoreMpesaCipherKey();
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(encrypted), decipher.final()]).toString('utf8').trim();
+  } catch {
+    return '';
+  }
+}
+
+function normalizeStoreShortcode(raw: unknown): string {
+  return String(raw || '')
+    .trim()
+    .replace(/\s+/g, '')
+    .replace(/[^0-9]/g, '')
+    .slice(0, 12);
+}
+
+function isValidShortcodeDigits(code: string): boolean {
+  return /^\d{4,12}$/.test(String(code || '').trim());
+}
+
+function getRawStoreMpesaConfig(storeId: string): DecryptedStoreMpesaConfig {
+  const cleanStoreId = String(storeId || '').trim();
+  const empty: DecryptedStoreMpesaConfig = {
+    storeId: cleanStoreId,
+    enabled: false,
+    effectiveEnabled: false,
+    credentialMode: 'paybill',
+    environment: 'production',
+    paybill: { consumerKey: '', consumerSecret: '', passkey: '', shortCode: '' },
+    till: { consumerKey: '', consumerSecret: '', passkey: '', storeNumber: '', tillNumber: '' },
+    paybillConfigured: false,
+    tillConfigured: false,
+    updatedAt: null,
+    updatedBy: null,
+  };
+  if (!cleanStoreId || cleanStoreId === 'main') return empty;
+
+  try {
+    const db = getSqliteDb();
+    const docId = `${STORE_MPESA_CONFIG_DOC_PREFIX}${cleanStoreId}`;
+    const row = db
+      .prepare('SELECT updated_by, updated_at, data_json FROM api_keys WHERE id = ? LIMIT 1')
+      .get(docId) as { updated_by?: string; updated_at?: string; data_json?: string } | undefined;
+    if (!row?.data_json) return empty;
+    const parsed = JSON.parse(row.data_json);
+    const credentialMode: StoreCredentialMode =
+      parsed.credentialMode === 'till'
+        ? 'till'
+        : parsed.credentialMode === 'both'
+        ? 'both'
+        : 'paybill';
+    const environment: 'production' | 'sandbox' = parsed.environment === 'sandbox' ? 'sandbox' : 'production';
+
+    const pb = {
+      consumerKey: decryptStoreCredentialSecret(parsed.paybill?.consumerKey),
+      consumerSecret: decryptStoreCredentialSecret(parsed.paybill?.consumerSecret),
+      passkey: decryptStoreCredentialSecret(parsed.paybill?.passkey),
+      shortCode: normalizeStoreShortcode(parsed.paybill?.shortCode),
+    };
+    const tillStoreNum = normalizeStoreShortcode(parsed.till?.storeNumber);
+    const tillDisplayNum = normalizeStoreShortcode(parsed.till?.tillNumber) || tillStoreNum;
+    const tl = {
+      consumerKey: decryptStoreCredentialSecret(parsed.till?.consumerKey),
+      consumerSecret: decryptStoreCredentialSecret(parsed.till?.consumerSecret),
+      passkey: decryptStoreCredentialSecret(parsed.till?.passkey),
+      storeNumber: tillStoreNum,
+      tillNumber: tillDisplayNum,
+    };
+
+    const paybillConfigured =
+      isValidDarajaCredential(pb.consumerKey, pb.consumerSecret) &&
+      pb.passkey.length >= 10 &&
+      isValidShortcodeDigits(pb.shortCode);
+    const tillConfigured =
+      isValidDarajaCredential(tl.consumerKey, tl.consumerSecret) &&
+      tl.passkey.length >= 10 &&
+      isValidShortcodeDigits(tl.storeNumber);
+
+    const rawEnabled = parsed.enabled === true;
+    const effectiveEnabled =
+      rawEnabled &&
+      ((credentialMode === 'paybill' && paybillConfigured) ||
+        (credentialMode === 'till' && tillConfigured) ||
+        (credentialMode === 'both' && paybillConfigured && tillConfigured));
+
+    return {
+      storeId: cleanStoreId,
+      enabled: effectiveEnabled,
+      effectiveEnabled,
+      credentialMode,
+      environment,
+      paybill: pb,
+      till: tl,
+      paybillConfigured,
+      tillConfigured,
+      updatedAt: parsed.updatedAt || row.updated_at || null,
+      updatedBy: parsed.updatedBy || row.updated_by || null,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function buildSafeStoreCredentialsSummary(storeId: string, storeName?: string) {
+  const cfg = getRawStoreMpesaConfig(storeId);
+  const usingSystemKeys = !cfg.effectiveEnabled;
+  const selfMethod: PaymentMode =
+    cfg.effectiveEnabled && cfg.credentialMode === 'paybill' ? 'paybill' : 'till';
+  const allowsOtherPurchase = !cfg.effectiveEnabled || cfg.credentialMode !== 'till';
+  const otherMethod: PaymentMode | null = allowsOtherPurchase ? 'paybill' : null;
+
+  return {
+    storeId: cfg.storeId,
+    ...(storeName ? { storeName } : {}),
+    enabled: cfg.effectiveEnabled,
+    credentialMode: cfg.credentialMode,
+    environment: cfg.environment,
+    paybill: {
+      shortCode: cfg.paybill.shortCode,
+      hasConsumerKey: Boolean(cfg.paybill.consumerKey),
+      hasConsumerSecret: Boolean(cfg.paybill.consumerSecret),
+      hasPasskey: Boolean(cfg.paybill.passkey),
+      consumerKeyPreview: cfg.paybill.consumerKey ? maskSecret(cfg.paybill.consumerKey) : '',
+      consumerSecretPreview: cfg.paybill.consumerSecret ? maskSecret(cfg.paybill.consumerSecret) : '',
+      passkeyPreview: cfg.paybill.passkey ? maskSecret(cfg.paybill.passkey) : '',
+    },
+    till: {
+      storeNumber: cfg.till.storeNumber,
+      tillNumber: cfg.till.tillNumber && cfg.till.tillNumber !== cfg.till.storeNumber ? cfg.till.tillNumber : '',
+      hasConsumerKey: Boolean(cfg.till.consumerKey),
+      hasConsumerSecret: Boolean(cfg.till.consumerSecret),
+      hasPasskey: Boolean(cfg.till.passkey),
+      consumerKeyPreview: cfg.till.consumerKey ? maskSecret(cfg.till.consumerKey) : '',
+      consumerSecretPreview: cfg.till.consumerSecret ? maskSecret(cfg.till.consumerSecret) : '',
+      passkeyPreview: cfg.till.passkey ? maskSecret(cfg.till.passkey) : '',
+    },
+    paybillConfigured: cfg.paybillConfigured,
+    tillConfigured: cfg.tillConfigured,
+    usingSystemKeys,
+    allowsSelfPurchase: true,
+    allowsOtherPurchase,
+    selfMethod,
+    otherMethod,
+    updatedAt: cfg.updatedAt,
+    updatedBy: cfg.updatedBy,
+  };
+}
+
+function getPublicStoreMpesaCapabilities(storeId?: string | null, hostHeader?: string) {
+  const cleanStoreId = String(storeId || '').trim();
+  const sysTill = resolveMpesaCredentials('till', hostHeader);
+  const sysPaybill = resolveMpesaCredentials('paybill', hostHeader);
+  if (!cleanStoreId || cleanStoreId === 'main') {
+    return {
+      storeId: null,
+      customCredentialsEnabled: false,
+      credentialMode: null as StoreCredentialMode | null,
+      usingSystemKeys: true,
+      allowsSelfPurchase: true,
+      allowsOtherPurchase: true,
+      selfMethod: 'till' as PaymentMode,
+      otherMethod: 'paybill' as PaymentMode | null,
+      tillNumber: sysTill.tillNumber || DEFAULT_TILL_NUMBER,
+      tillStoreNumber: sysTill.tillStoreNumber || DEFAULT_TILL_NUMBER,
+      paybillNumber: sysPaybill.paybillNumber || DEFAULT_PAYBILL_NUMBER,
+    };
+  }
+
+  const cfg = getRawStoreMpesaConfig(cleanStoreId);
+  if (!cfg.effectiveEnabled) {
+    return {
+      storeId: cleanStoreId,
+      customCredentialsEnabled: false,
+      credentialMode: null as StoreCredentialMode | null,
+      usingSystemKeys: true,
+      allowsSelfPurchase: true,
+      allowsOtherPurchase: true,
+      selfMethod: 'till' as PaymentMode,
+      otherMethod: 'paybill' as PaymentMode | null,
+      tillNumber: sysTill.tillNumber || DEFAULT_TILL_NUMBER,
+      tillStoreNumber: sysTill.tillStoreNumber || DEFAULT_TILL_NUMBER,
+      paybillNumber: sysPaybill.paybillNumber || DEFAULT_PAYBILL_NUMBER,
+    };
+  }
+
+  if (cfg.credentialMode === 'paybill') {
+    return {
+      storeId: cleanStoreId,
+      customCredentialsEnabled: true,
+      credentialMode: 'paybill' as StoreCredentialMode,
+      usingSystemKeys: false,
+      allowsSelfPurchase: true,
+      allowsOtherPurchase: true,
+      selfMethod: 'paybill' as PaymentMode,
+      otherMethod: 'paybill' as PaymentMode | null,
+      tillNumber: sysTill.tillNumber || DEFAULT_TILL_NUMBER,
+      tillStoreNumber: sysTill.tillStoreNumber || DEFAULT_TILL_NUMBER,
+      paybillNumber: cfg.paybill.shortCode,
+    };
+  }
+
+  if (cfg.credentialMode === 'till') {
+    return {
+      storeId: cleanStoreId,
+      customCredentialsEnabled: true,
+      credentialMode: 'till' as StoreCredentialMode,
+      usingSystemKeys: false,
+      allowsSelfPurchase: true,
+      allowsOtherPurchase: false,
+      selfMethod: 'till' as PaymentMode,
+      otherMethod: null,
+      tillNumber: cfg.till.tillNumber || cfg.till.storeNumber,
+      tillStoreNumber: cfg.till.storeNumber,
+      paybillNumber: sysPaybill.paybillNumber || DEFAULT_PAYBILL_NUMBER,
+    };
+  }
+
+  return {
+    storeId: cleanStoreId,
+    customCredentialsEnabled: true,
+    credentialMode: 'both' as StoreCredentialMode,
+    usingSystemKeys: false,
+    allowsSelfPurchase: true,
+    allowsOtherPurchase: true,
+    selfMethod: 'till' as PaymentMode,
+    otherMethod: 'paybill' as PaymentMode | null,
+    tillNumber: cfg.till.tillNumber || cfg.till.storeNumber,
+    tillStoreNumber: cfg.till.storeNumber,
+    paybillNumber: cfg.paybill.shortCode,
+  };
+}
+
+function resolveMpesaCredentialsForStore(params: {
+  storeId?: string | null;
+  purchaseType: 'self' | 'other';
+  requestedMode?: PaymentMode;
+  category?: string | null;
+  hostHeader?: string;
+}) {
+  const cleanStoreId = String(params.storeId || '').trim();
+  const isSubscription = String(params.category || '').trim().toLowerCase() === 'subscription';
+  const callbackUrl = resolveCallbackUrl(params.hostHeader);
+  const hasValidCallbackUrl = isPublicHttpsCallbackUrl(callbackUrl);
+
+  if (!isSubscription && cleanStoreId && cleanStoreId !== 'main') {
+    const cfg = getRawStoreMpesaConfig(cleanStoreId);
+    if (cfg.effectiveEnabled) {
+      if (cfg.credentialMode === 'paybill') {
+        const envResolved: 'sandbox' | 'production' = isSandboxShortcode(cfg.paybill.shortCode)
+          ? 'sandbox'
+          : cfg.environment;
+        return {
+          blocked: false as const,
+          credentialSource: 'store' as const,
+          storeId: cleanStoreId,
+          credentialMode: 'paybill' as StoreCredentialMode,
+          mode: 'paybill' as PaymentMode,
+          environment: envResolved,
+          explicitEnv: true,
+          transactionType: 'CustomerPayBillOnline' as const,
+          consumerKey: cfg.paybill.consumerKey,
+          consumerSecret: cfg.paybill.consumerSecret,
+          passkey: cfg.paybill.passkey,
+          businessShortCode: cfg.paybill.shortCode,
+          partyB: cfg.paybill.shortCode,
+          paybillNumber: cfg.paybill.shortCode,
+          callbackUrl,
+          hasValidCallbackUrl,
+          missingEnvKeys: [] as string[],
+          hasLiveCredentials: cfg.paybillConfigured,
+        };
+      }
+
+      if (cfg.credentialMode === 'till') {
+        if (params.purchaseType === 'other') {
+          return {
+            blocked: true as const,
+            code: 'STORE_TILL_SELF_ONLY',
+            message:
+              'This store uses Till-only M-Pesa credentials and only supports Buy for Self purchases for your own Safaricom number.',
+          };
+        }
+        const envResolved: 'sandbox' | 'production' = isSandboxShortcode(cfg.till.storeNumber)
+          ? 'sandbox'
+          : cfg.environment;
+        const partyB = cfg.till.tillNumber || cfg.till.storeNumber;
+        return {
+          blocked: false as const,
+          credentialSource: 'store' as const,
+          storeId: cleanStoreId,
+          credentialMode: 'till' as StoreCredentialMode,
+          mode: 'till' as PaymentMode,
+          environment: envResolved,
+          explicitEnv: true,
+          transactionType: 'CustomerBuyGoodsOnline' as const,
+          consumerKey: cfg.till.consumerKey,
+          consumerSecret: cfg.till.consumerSecret,
+          passkey: cfg.till.passkey,
+          businessShortCode: cfg.till.storeNumber,
+          partyB,
+          tillNumber: partyB,
+          tillStoreNumber: cfg.till.storeNumber,
+          callbackUrl,
+          hasValidCallbackUrl,
+          missingEnvKeys: [] as string[],
+          hasLiveCredentials: cfg.tillConfigured,
+        };
+      }
+
+      if (cfg.credentialMode === 'both') {
+        if (params.purchaseType === 'other') {
+          const envResolved: 'sandbox' | 'production' = isSandboxShortcode(cfg.paybill.shortCode)
+            ? 'sandbox'
+            : cfg.environment;
+          return {
+            blocked: false as const,
+            credentialSource: 'store' as const,
+            storeId: cleanStoreId,
+            credentialMode: 'both' as StoreCredentialMode,
+            mode: 'paybill' as PaymentMode,
+            environment: envResolved,
+            explicitEnv: true,
+            transactionType: 'CustomerPayBillOnline' as const,
+            consumerKey: cfg.paybill.consumerKey,
+            consumerSecret: cfg.paybill.consumerSecret,
+            passkey: cfg.paybill.passkey,
+            businessShortCode: cfg.paybill.shortCode,
+            partyB: cfg.paybill.shortCode,
+            paybillNumber: cfg.paybill.shortCode,
+            callbackUrl,
+            hasValidCallbackUrl,
+            missingEnvKeys: [] as string[],
+            hasLiveCredentials: cfg.paybillConfigured,
+          };
+        }
+        const envResolved: 'sandbox' | 'production' = isSandboxShortcode(cfg.till.storeNumber)
+          ? 'sandbox'
+          : cfg.environment;
+        const partyB = cfg.till.tillNumber || cfg.till.storeNumber;
+        return {
+          blocked: false as const,
+          credentialSource: 'store' as const,
+          storeId: cleanStoreId,
+          credentialMode: 'both' as StoreCredentialMode,
+          mode: 'till' as PaymentMode,
+          environment: envResolved,
+          explicitEnv: true,
+          transactionType: 'CustomerBuyGoodsOnline' as const,
+          consumerKey: cfg.till.consumerKey,
+          consumerSecret: cfg.till.consumerSecret,
+          passkey: cfg.till.passkey,
+          businessShortCode: cfg.till.storeNumber,
+          partyB,
+          tillNumber: partyB,
+          tillStoreNumber: cfg.till.storeNumber,
+          callbackUrl,
+          hasValidCallbackUrl,
+          missingEnvKeys: [] as string[],
+          hasLiveCredentials: cfg.tillConfigured,
+        };
+      }
+    }
+  }
+
+  const fallbackMode: PaymentMode =
+    params.requestedMode || (params.purchaseType === 'other' ? 'paybill' : 'till');
+  const sysCreds = resolveMpesaCredentials(fallbackMode, params.hostHeader);
+  return {
+    ...sysCreds,
+    blocked: false as const,
+    credentialSource: 'system' as const,
+    storeId: cleanStoreId || null,
+    credentialMode: null as StoreCredentialMode | null,
+  };
+}
+
+async function resolveAuthorizedStoreForCredentials(caller: CallerContext, rawStoreId?: string | null) {
+  const cleanStoreId = String(rawStoreId || '').trim();
+  if (cleanStoreId === 'main') {
+    const err = new Error('Custom M-Pesa credentials are only available for store owner storefronts.') as Error & { code: string };
+    err.code = 'permission-denied';
+    throw err;
+  }
+
+  let matchedStore: { id: string; data: Record<string, any> } | null = null;
+  if (cleanStoreId) {
+    const snap = await dbGetDoc('stores', cleanStoreId, null, { system: true });
+    if (!snap.exists || !snap.data) {
+      const err = new Error('Store not found.') as Error & { code: string };
+      err.code = 'not-found';
+      throw err;
+    }
+    matchedStore = { id: snap.id, data: snap.data };
+  } else {
+    const byUid = await dbQueryCollection(
+      'stores',
+      { filters: [{ field: 'ownerUid', op: '==', value: caller.uid }], limitCount: 1 },
+      null,
+      { system: true }
+    );
+    if (byUid.length > 0) {
+      matchedStore = byUid[0];
+    } else if (caller.email) {
+      const byEmail = await dbQueryCollection(
+        'stores',
+        { filters: [{ field: 'ownerEmail', op: '==', value: caller.email.toLowerCase() }], limitCount: 1 },
+        null,
+        { system: true }
+      );
+      if (byEmail.length > 0) {
+        matchedStore = byEmail[0];
+      }
+    }
+  }
+
+  if (!matchedStore) {
+    const err = new Error('Payment API credentials are only available to store owners.') as Error & { code: string };
+    err.code = 'permission-denied';
+    throw err;
+  }
+
+  const ownerUid = String(matchedStore.data.ownerUid || '').trim();
+  const ownerEmail = String(matchedStore.data.ownerEmail || '').trim().toLowerCase();
+  const callerEmail = String(caller.email || '').trim().toLowerCase();
+  const isOwner =
+    (ownerUid && ownerUid === caller.uid) || (ownerEmail && callerEmail && ownerEmail === callerEmail);
+
+  if (!isOwner && !caller.isAdmin) {
+    const err = new Error('Only the store owner can view or edit this store payment credentials.') as Error & { code: string };
+    err.code = 'permission-denied';
+    throw err;
+  }
+
+  return matchedStore;
+}
+
 export function getVercelEnvKeyDescriptors(): VercelEnvKeyDescriptor[] {
   const defs: Array<Omit<VercelEnvKeyDescriptor, 'configured' | 'preview'> & { aliases: string[] }> = [
     {
@@ -835,20 +1357,22 @@ export function getVercelEnvKeyDescriptors(): VercelEnvKeyDescriptor[] {
   });
 }
 
-function getSafePublicConfig(hostHeader?: string) {
+function getSafePublicConfig(hostHeader?: string, storeId?: string | null) {
   const till = resolveMpesaCredentials('till', hostHeader);
   const paybill = resolveMpesaCredentials('paybill', hostHeader);
+  const storeCapabilities = getPublicStoreMpesaCapabilities(storeId, hostHeader);
   return {
     environment: till.environment,
     enabled: true,
     callbackUrl: till.callbackUrl,
     hasValidCallbackUrl: till.hasValidCallbackUrl,
-    tillNumber: till.tillNumber || DEFAULT_TILL_NUMBER,
-    tillStoreNumber: till.tillStoreNumber || DEFAULT_TILL_NUMBER,
-    tillConfigured: till.hasLiveCredentials,
-    paybillNumber: paybill.paybillNumber || DEFAULT_PAYBILL_NUMBER,
-    paybillConfigured: paybill.hasLiveCredentials,
-    shortcode: paybill.paybillNumber || DEFAULT_PAYBILL_NUMBER,
+    tillNumber: storeCapabilities.tillNumber || till.tillNumber || DEFAULT_TILL_NUMBER,
+    tillStoreNumber: storeCapabilities.tillStoreNumber || till.tillStoreNumber || DEFAULT_TILL_NUMBER,
+    tillConfigured: storeCapabilities.customCredentialsEnabled ? storeCapabilities.allowsSelfPurchase && storeCapabilities.selfMethod === 'till' : till.hasLiveCredentials,
+    paybillNumber: storeCapabilities.paybillNumber || paybill.paybillNumber || DEFAULT_PAYBILL_NUMBER,
+    paybillConfigured: storeCapabilities.customCredentialsEnabled ? storeCapabilities.allowsOtherPurchase || storeCapabilities.selfMethod === 'paybill' : paybill.hasLiveCredentials,
+    shortcode: storeCapabilities.paybillNumber || paybill.paybillNumber || DEFAULT_PAYBILL_NUMBER,
+    storeCapabilities,
     lastTestedAt: LAST_MPESA_TEST.lastTestedAt,
     lastTestStatus: LAST_MPESA_TEST.lastTestStatus,
     lastTestMessage: LAST_MPESA_TEST.lastTestMessage,
@@ -7619,16 +8143,28 @@ export async function handleApiV1Request(
         }
       }
       const resolvedPurchaseType: 'self' | 'other' = purchaseType === 'other' ? 'other' : 'self';
-      const resolvedPaymentType: PaymentMode =
+      const requestedPaymentType: PaymentMode | undefined =
         paymentMethodType === 'paybill'
           ? 'paybill'
           : paymentMethodType === 'till'
           ? 'till'
-          : resolvedPurchaseType === 'other'
-          ? 'paybill'
-          : 'till';
+          : undefined;
       const effectivePayer = safePayerPhone || safeRecipientPhone;
-      const credsForOrder = resolveMpesaCredentials(resolvedPaymentType, hostHeader);
+      const credsForOrder = resolveMpesaCredentialsForStore({
+        storeId: effectiveStoreId,
+        purchaseType: resolvedPurchaseType,
+        requestedMode: requestedPaymentType,
+        category: resolvedCategory,
+        hostHeader,
+      });
+      if (credsForOrder.blocked) {
+        return send(403, {
+          success: false,
+          code: credsForOrder.code,
+          message: credsForOrder.message,
+        });
+      }
+      const resolvedPaymentType: PaymentMode = credsForOrder.mode;
 
       const storedAccountReference =
         resolvedPaymentType === 'paybill'
@@ -7646,6 +8182,7 @@ export async function handleApiV1Request(
         payerPhone: effectivePayer.slice(0, 25),
         paymentMethodType: resolvedPaymentType,
         shortcodeUsed: credsForOrder.partyB || null,
+        credentialSource: credsForOrder.credentialSource,
         accountReference: storedAccountReference,
         bundleId: bundleId || null,
         bundleName: String(pricing.bundleName || safeBundleName || 'Custom Telecom Bundle').slice(0, 100),
@@ -7915,10 +8452,261 @@ export async function handleApiV1Request(
 
     // GET /api/v1/mpesa/config
     if (pathname === '/api/v1/mpesa/config' && req.method === 'GET') {
+      const storeIdParam = (searchParams.get('storeId') || '').trim() || null;
       return send(200, {
         success: true,
-        config: getSafePublicConfig(hostHeader),
+        config: getSafePublicConfig(hostHeader, storeIdParam),
       });
+    }
+
+    // Store Owner M-Pesa STK Credentials Page API (exclusive to Store Owners)
+    if (pathname === '/api/v1/store/credentials' && req.method === 'GET') {
+      const caller = await requireCaller(firebaseToken);
+      const requestedStoreId = (searchParams.get('storeId') || '').trim() || null;
+      const store = await resolveAuthorizedStoreForCredentials(caller, requestedStoreId);
+      return send(200, {
+        success: true,
+        credentials: buildSafeStoreCredentialsSummary(store.id, String(store.data?.name || '')),
+      });
+    }
+
+    if (pathname === '/api/v1/store/credentials' && req.method === 'PUT') {
+      const caller = await requireCaller(firebaseToken);
+      const body = await parseBody(req);
+      const store = await resolveAuthorizedStoreForCredentials(caller, body?.storeId);
+      const existing = getRawStoreMpesaConfig(store.id);
+
+      const clearKeys = Boolean(body?.clearKeys);
+      const requestedMode: StoreCredentialMode =
+        body?.credentialMode === 'till'
+          ? 'till'
+          : body?.credentialMode === 'both'
+          ? 'both'
+          : 'paybill';
+      const environment: 'production' | 'sandbox' =
+        body?.environment === 'sandbox' ? 'sandbox' : 'production';
+      const db = getSqliteDb();
+      const docId = `${STORE_MPESA_CONFIG_DOC_PREFIX}${store.id}`;
+      const nowIso = new Date().toISOString();
+
+      if (clearKeys) {
+        db.prepare('DELETE FROM api_keys WHERE id = ?').run(docId);
+        logAdminActivity({
+          actorUid: caller.uid,
+          actorEmail: caller.email,
+          action: 'CLEAR_STORE_MPESA_CREDENTIALS',
+          targetType: 'stores',
+          targetId: store.id,
+          details: { enabled: false },
+        });
+        return send(200, {
+          success: true,
+          credentials: buildSafeStoreCredentialsSummary(store.id, String(store.data?.name || '')),
+          message: 'Store API keys cleared. Custom credentials turned OFF — using main system payment API keys.',
+        });
+      }
+
+      const incomingPb = body?.paybill && typeof body.paybill === 'object' ? body.paybill : {};
+      const incomingTl = body?.till && typeof body.till === 'object' ? body.till : {};
+
+      const pbConsumerKey =
+        typeof incomingPb.consumerKey === 'string' && incomingPb.consumerKey.trim()
+          ? incomingPb.consumerKey.trim()
+          : existing.paybill.consumerKey;
+      const pbConsumerSecret =
+        typeof incomingPb.consumerSecret === 'string' && incomingPb.consumerSecret.trim()
+          ? incomingPb.consumerSecret.trim()
+          : existing.paybill.consumerSecret;
+      const pbPasskey =
+        typeof incomingPb.passkey === 'string' && incomingPb.passkey.trim()
+          ? incomingPb.passkey.trim()
+          : existing.paybill.passkey;
+      const pbShortCode =
+        incomingPb.shortCode !== undefined
+          ? normalizeStoreShortcode(incomingPb.shortCode)
+          : existing.paybill.shortCode;
+
+      const tlConsumerKey =
+        typeof incomingTl.consumerKey === 'string' && incomingTl.consumerKey.trim()
+          ? incomingTl.consumerKey.trim()
+          : existing.till.consumerKey;
+      const tlConsumerSecret =
+        typeof incomingTl.consumerSecret === 'string' && incomingTl.consumerSecret.trim()
+          ? incomingTl.consumerSecret.trim()
+          : existing.till.consumerSecret;
+      const tlPasskey =
+        typeof incomingTl.passkey === 'string' && incomingTl.passkey.trim()
+          ? incomingTl.passkey.trim()
+          : existing.till.passkey;
+      const tlStoreNumber =
+        incomingTl.storeNumber !== undefined
+          ? normalizeStoreShortcode(incomingTl.storeNumber)
+          : existing.till.storeNumber;
+      const tlTillNumber =
+        incomingTl.tillNumber !== undefined
+          ? normalizeStoreShortcode(incomingTl.tillNumber)
+          : existing.till.tillNumber && existing.till.tillNumber !== existing.till.storeNumber
+          ? existing.till.tillNumber
+          : '';
+
+      const paybillReady =
+        isValidDarajaCredential(pbConsumerKey, pbConsumerSecret) &&
+        pbPasskey.length >= 10 &&
+        isValidShortcodeDigits(pbShortCode);
+      const tillReady =
+        isValidDarajaCredential(tlConsumerKey, tlConsumerSecret) &&
+        tlPasskey.length >= 10 &&
+        isValidShortcodeDigits(tlStoreNumber);
+
+      const wantsEnabled = body?.enabled === true;
+      if (wantsEnabled) {
+        if ((requestedMode === 'paybill' || requestedMode === 'both') && !paybillReady) {
+          return send(400, {
+            success: false,
+            message:
+              'Complete Paybill credentials (consumer_key, consumer_secret_key, pass_key min 10 chars, and numeric short_code) are required before turning custom credentials ON.',
+          });
+        }
+        if ((requestedMode === 'till' || requestedMode === 'both') && !tillReady) {
+          return send(400, {
+            success: false,
+            message:
+              'Complete Till credentials (consumer_key, consumer_secret_key, pass_key min 10 chars, and numeric store_number) are required before turning custom credentials ON.',
+          });
+        }
+      }
+
+      const modeKeysComplete =
+        (requestedMode === 'paybill' && paybillReady) ||
+        (requestedMode === 'till' && tillReady) ||
+        (requestedMode === 'both' && paybillReady && tillReady);
+      const finalEnabled = wantsEnabled && modeKeysComplete;
+
+      const recordPayload = {
+        keyId: docId,
+        storeId: store.id,
+        enabled: finalEnabled,
+        credentialMode: requestedMode,
+        environment,
+        paybill: {
+          consumerKey: encryptStoreCredentialSecret(pbConsumerKey),
+          consumerSecret: encryptStoreCredentialSecret(pbConsumerSecret),
+          passkey: encryptStoreCredentialSecret(pbPasskey),
+          shortCode: pbShortCode,
+        },
+        till: {
+          consumerKey: encryptStoreCredentialSecret(tlConsumerKey),
+          consumerSecret: encryptStoreCredentialSecret(tlConsumerSecret),
+          passkey: encryptStoreCredentialSecret(tlPasskey),
+          storeNumber: tlStoreNumber,
+          tillNumber: tlTillNumber,
+        },
+        updatedBy: caller.email || caller.uid,
+        updatedAt: nowIso,
+      };
+
+      const existingRow = db.prepare('SELECT created_at FROM api_keys WHERE id = ? LIMIT 1').get(docId) as
+        | { created_at?: string }
+        | undefined;
+      db.prepare(`
+        INSERT OR REPLACE INTO api_keys (id, updated_by, created_at, updated_at, data_json)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(
+        docId,
+        caller.email || caller.uid,
+        existingRow?.created_at || nowIso,
+        nowIso,
+        JSON.stringify(recordPayload)
+      );
+
+      logAdminActivity({
+        actorUid: caller.uid,
+        actorEmail: caller.email,
+        action: finalEnabled ? 'ENABLE_STORE_MPESA_CREDENTIALS' : 'SAVE_STORE_MPESA_CREDENTIALS_OFF',
+        targetType: 'stores',
+        targetId: store.id,
+        details: { enabled: finalEnabled, credentialMode: requestedMode, environment },
+      });
+
+      return send(200, {
+        success: true,
+        credentials: buildSafeStoreCredentialsSummary(store.id, String(store.data?.name || '')),
+        message: finalEnabled
+          ? `Store payment credentials activated (${requestedMode.toUpperCase()}). STK Push requests for this store now use your keys.`
+          : 'Credentials saved in OFF state. This store continues using the main system payment API keys.',
+      });
+    }
+
+    if (pathname === '/api/v1/store/credentials' && req.method === 'DELETE') {
+      const caller = await requireCaller(firebaseToken);
+      const requestedStoreId = (searchParams.get('storeId') || '').trim() || null;
+      const store = await resolveAuthorizedStoreForCredentials(caller, requestedStoreId);
+      const db = getSqliteDb();
+      db.prepare('DELETE FROM api_keys WHERE id = ?').run(`${STORE_MPESA_CONFIG_DOC_PREFIX}${store.id}`);
+      logAdminActivity({
+        actorUid: caller.uid,
+        actorEmail: caller.email,
+        action: 'DELETE_STORE_MPESA_CREDENTIALS',
+        targetType: 'stores',
+        targetId: store.id,
+      });
+      return send(200, {
+        success: true,
+        credentials: buildSafeStoreCredentialsSummary(store.id, String(store.data?.name || '')),
+        message: 'Custom credentials removed and turned OFF. Using main system payment API keys.',
+      });
+    }
+
+    if (pathname === '/api/v1/store/credentials/test' && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      const body = await parseBody(req);
+      const store = await resolveAuthorizedStoreForCredentials(caller, body?.storeId);
+      const existing = getRawStoreMpesaConfig(store.id);
+      const modeToTest: PaymentMode = body?.mode === 'till' ? 'till' : 'paybill';
+      const environment: 'production' | 'sandbox' =
+        body?.environment === 'sandbox' ? 'sandbox' : existing.environment || 'production';
+
+      const src = modeToTest === 'till' ? body?.till : body?.paybill;
+      const saved = modeToTest === 'till' ? existing.till : existing.paybill;
+      const consumerKey =
+        typeof src?.consumerKey === 'string' && src.consumerKey.trim()
+          ? src.consumerKey.trim()
+          : saved.consumerKey;
+      const consumerSecret =
+        typeof src?.consumerSecret === 'string' && src.consumerSecret.trim()
+          ? src.consumerSecret.trim()
+          : saved.consumerSecret;
+
+      if (!isValidDarajaCredential(consumerKey, consumerSecret)) {
+        return send(400, {
+          success: false,
+          mode: modeToTest,
+          message: `Enter valid ${modeToTest === 'till' ? 'Till' : 'Paybill'} consumer_key and consumer_secret_key to test Daraja authentication.`,
+        });
+      }
+
+      try {
+        const { accessToken, environment: resolvedEnv } = await getDarajaAccessTokenWithAutoEnv({
+          environment,
+          explicitEnv: Boolean(body?.environment),
+          consumerKey,
+          consumerSecret,
+        });
+        return send(200, {
+          success: true,
+          mode: modeToTest,
+          environment: resolvedEnv,
+          message: `Daraja OAuth verified for store ${modeToTest.toUpperCase()} (${resolvedEnv.toUpperCase()}).`,
+          tokenPreview: `${accessToken.slice(0, 6)}...${accessToken.slice(-4)}`,
+        });
+      } catch (err: any) {
+        return send(200, {
+          success: false,
+          mode: modeToTest,
+          environment,
+          message: `Safaricom verification failed: ${err?.message || 'Invalid credentials'}`,
+        });
+      }
     }
 
     // POST /api/v1/mpesa/test-connection
@@ -8159,9 +8947,25 @@ export async function handleApiV1Request(
       }
 
       const ord = orderSnap.data;
-      const creds = resolveMpesaCredentials(paymentMethod === 'manual_till' ? 'till' : 'paybill', hostHeader);
+      const requestedMethod: PaymentMode = paymentMethod === 'manual_till' ? 'till' : 'paybill';
+      const ordPurchaseType: 'self' | 'other' = ord.purchaseType === 'other' ? 'other' : 'self';
+      const creds = resolveMpesaCredentialsForStore({
+        storeId: ord.storeId || null,
+        purchaseType: ordPurchaseType,
+        requestedMode: requestedMethod,
+        category: ord.category || null,
+        hostHeader,
+      });
+      if (creds.blocked) {
+        return send(403, {
+          success: false,
+          code: creds.code,
+          message: creds.message,
+        });
+      }
+      const effectiveManualMethod = creds.mode === 'till' ? 'manual_till' : 'manual_paybill';
       const uniqueReference =
-        paymentMethod === 'manual_till'
+        effectiveManualMethod === 'manual_till'
           ? null
           : ord.accountReference || `VZ-${orderId.slice(-8).toUpperCase()}`;
 
@@ -8201,7 +9005,7 @@ export async function handleApiV1Request(
       const paymentId = upsertPaymentRecord({
         orderId,
         userId: ord.userId || null,
-        paymentMethod,
+        paymentMethod: effectiveManualMethod,
         amount: Number(ord.amount),
         mpesaCode: submittedCode,
         payerPhone: payerPhone || ord.payerPhone,
@@ -8211,9 +9015,10 @@ export async function handleApiV1Request(
       });
 
       await safeUpdateOrderInDb(orderId, {
-        paymentMethodType: paymentMethod === 'manual_till' ? 'till' : 'paybill',
+        paymentMethodType: creds.mode,
         accountReference: uniqueReference,
         shortcodeUsed: creds.partyB,
+        credentialSource: creds.credentialSource,
         status: 'pending',
         paymentStatus: 'PENDING_PAYMENT',
         updatedAt: { __serverTimestamp: true },
@@ -8225,13 +9030,13 @@ export async function handleApiV1Request(
         orderId,
         status: 'PENDING',
         verified: false,
-        paymentMethod,
-        paybillNumber: paymentMethod === 'manual_paybill' ? creds.partyB : null,
-        tillNumber: paymentMethod === 'manual_till' ? creds.partyB : null,
+        paymentMethod: effectiveManualMethod,
+        paybillNumber: effectiveManualMethod === 'manual_paybill' ? creds.partyB : null,
+        tillNumber: effectiveManualMethod === 'manual_till' ? creds.partyB : null,
         accountReference: uniqueReference,
         exactAmount: Number(ord.amount),
         instructions:
-          paymentMethod === 'manual_till'
+          effectiveManualMethod === 'manual_till'
             ? [
                 'Go to M-Pesa menu -> Lipa na M-Pesa -> Buy Goods and Services.',
                 `Enter Till Number: ${creds.partyB}`,
@@ -8265,6 +9070,7 @@ export async function handleApiV1Request(
         purchaseType,
         paymentMethodType,
         accountReference,
+        storeId,
       } = body;
 
       if (!payerPhone || (!amount && !orderId)) {
@@ -8323,16 +9129,51 @@ export async function handleApiV1Request(
 
       const resolvedPurchaseType: 'self' | 'other' =
         purchaseType === 'other' || purchaseType === 'gift' ? 'other' : 'self';
-      const resolvedMode: PaymentMode =
+      const requestedMode: PaymentMode | undefined =
         paymentMethodType === 'paybill'
           ? 'paybill'
           : paymentMethodType === 'till'
           ? 'till'
-          : resolvedPurchaseType === 'other'
-          ? 'paybill'
-          : 'till';
+          : undefined;
+      const effectiveStoreId =
+        authoritativeOrder?.storeId && authoritativeOrder.storeId !== 'main'
+          ? String(authoritativeOrder.storeId).trim()
+          : storeId && String(storeId).trim() !== 'main'
+          ? String(storeId).trim()
+          : null;
+      const resolvedCategoryPre = String(
+        authoritativeOrder?.category ||
+          category ||
+          (typeof accountReference === 'string' && accountReference.trim().toLowerCase() === 'airtime'
+            ? 'airtime'
+            : 'data')
+      ).slice(0, 50);
 
-      const creds = resolveMpesaCredentials(resolvedMode, hostHeader);
+      const creds = resolveMpesaCredentialsForStore({
+        storeId: effectiveStoreId,
+        purchaseType: resolvedPurchaseType,
+        requestedMode,
+        category: resolvedCategoryPre,
+        hostHeader,
+      });
+      if (creds.blocked) {
+        if (orderId) {
+          await safeUpdateOrderInDb(String(orderId), {
+            status: 'failed',
+            paymentStatus: 'FAILED',
+            fulfilmentStatus: 'FAILED',
+            failureMessage: creds.message.slice(0, 256),
+            updatedAt: { __serverTimestamp: true },
+          }).catch(() => {});
+        }
+        return send(403, {
+          success: false,
+          code: creds.code,
+          message: creds.message,
+        });
+      }
+      const resolvedMode: PaymentMode = creds.mode;
+
       const formattedPayerPhone = formatMpesaPhone(payerPhone);
       const effectiveRecipient =
         recipientPhone && String(recipientPhone).trim()
@@ -8522,6 +9363,8 @@ export async function handleApiV1Request(
               transactionType: creds.transactionType,
               shortcodeUsed: creds.partyB || '',
               businessShortCode: creds.businessShortCode || '',
+              storeId: effectiveStoreId,
+              credentialSource: creds.credentialSource,
               accountReference: publicAccRef,
               payerPhone,
               formattedPhone: formattedPayerPhone,
@@ -8539,6 +9382,7 @@ export async function handleApiV1Request(
               checkoutRequestId: liveCheckoutId,
               shortcodeUsed: creds.partyB || null,
               paymentMethodType: resolvedMode,
+              credentialSource: creds.credentialSource,
               accountReference: publicAccRef,
               callbackConfirmed: false,
               updatedAt: { __serverTimestamp: true },
@@ -8565,6 +9409,9 @@ export async function handleApiV1Request(
               checkoutRequestId: liveCheckoutId,
               merchantRequestId: liveMerchantId || null,
               orderId: orderId || null,
+              storeId: effectiveStoreId,
+              credentialSource: creds.credentialSource,
+              purchaseType: resolvedPurchaseType,
               status: 'pending',
               callbackConfirmed: false,
               paymentMethodType: resolvedMode,
@@ -8726,6 +9573,29 @@ export async function handleApiV1Request(
           ? 'till'
           : 'paybill';
 
+      let queryStoreId: string | null = (searchParams.get('storeId') || '').trim() || matchedSession?.storeId || null;
+      let queryPurchaseType: 'self' | 'other' =
+        matchedSession?.purchaseType === 'other' ? 'other' : mode === 'paybill' ? 'other' : 'self';
+      let queryCategory: string | null = matchedSession?.category || null;
+      if (!queryStoreId && resolvedOrderId) {
+        const ordSnap = await dbGetDoc('orders', resolvedOrderId, null, { system: true }).catch(() => null);
+        if (ordSnap?.exists && ordSnap.data) {
+          queryStoreId = ordSnap.data.storeId || null;
+          if (ordSnap.data.purchaseType === 'other' || ordSnap.data.purchaseType === 'self') {
+            queryPurchaseType = ordSnap.data.purchaseType;
+          }
+          if (ordSnap.data.category) queryCategory = String(ordSnap.data.category);
+        }
+      }
+      if (!queryStoreId && checkoutRequestId) {
+        const cbLookup = await dbGetDoc('payment_callbacks', checkoutRequestId, null, { system: true }).catch(() => null);
+        if (cbLookup?.exists && cbLookup.data) {
+          queryStoreId = cbLookup.data.storeId || null;
+          if (cbLookup.data.purchaseType === 'other' || cbLookup.data.purchaseType === 'self') {
+            queryPurchaseType = cbLookup.data.purchaseType;
+          }
+        }
+      }
       const queryExpiry = checkPaymentWindowExpiredAfter2Hours({
         orderId: resolvedOrderId || queryOrderId,
         checkoutRequestId,
@@ -8789,7 +9659,16 @@ export async function handleApiV1Request(
         });
       }
 
-      const creds = resolveMpesaCredentials(mode, hostHeader);
+      const resolvedQueryCreds = resolveMpesaCredentialsForStore({
+        storeId: queryStoreId,
+        purchaseType: queryPurchaseType,
+        requestedMode: mode,
+        category: queryCategory,
+        hostHeader,
+      });
+      const creds = resolvedQueryCreds.blocked
+        ? resolveMpesaCredentials(mode, hostHeader)
+        : resolvedQueryCreds;
 
       if (creds.hasLiveCredentials && checkoutRequestId) {
         try {

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useAuth, isSuperAdminIdentity } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { Bundle, OFFER_CATEGORIES, OfferCategory } from '../types';
+import { Bundle, OFFER_CATEGORIES, OfferCategory, StoreMpesaCapabilities } from '../types';
+import { apiGetPublicMpesaConfig } from '../lib/backendApi';
 import { checkProductAvailability } from '../lib/productAvailability';
 import {
   ShoppingCart,
@@ -56,6 +57,21 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
   const [selectedOfferCategory, setSelectedOfferCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedReviewBundle, setSelectedReviewBundle] = useState<Bundle | null>(null);
+  const [storeCapabilities, setStoreCapabilities] = useState<StoreMpesaCapabilities | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    apiGetPublicMpesaConfig(currentStore?.id || null)
+      .then((cfg) => {
+        if (active) setStoreCapabilities(cfg?.storeCapabilities || null);
+      })
+      .catch(() => {
+        if (active) setStoreCapabilities(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentStore?.id]);
 
   // Check if search query matches any registered store
   const cleanSearch = searchQuery.trim().toLowerCase();
@@ -535,12 +551,36 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
 
                       <button
                         type="button"
-                        onClick={() => onSelectBundle(bundle, 'other')}
-                        className={`p-2 sm:px-2.5 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 bg-gray-50 text-gray-700 border border-gray-200 ${storeTheme.secondaryHoverBorder} ${storeTheme.secondaryHoverText} transition-all cursor-pointer`}
-                        title="Gift a Friend via M-Pesa Paybill (Friend's number as Account No.)"
+                        disabled={Boolean(storeCapabilities && !storeCapabilities.allowsOtherPurchase)}
+                        onClick={() => {
+                          if (storeCapabilities && !storeCapabilities.allowsOtherPurchase) return;
+                          onSelectBundle(bundle, 'other');
+                        }}
+                        className={`p-2 sm:px-2.5 py-2 rounded-xl font-bold text-xs flex items-center justify-center gap-1 border transition-all ${
+                          storeCapabilities && !storeCapabilities.allowsOtherPurchase
+                            ? 'bg-gray-100 text-gray-400 border-gray-200 cursor-not-allowed opacity-70'
+                            : `bg-gray-50 text-gray-700 border-gray-200 ${storeTheme.secondaryHoverBorder} ${storeTheme.secondaryHoverText} cursor-pointer`
+                        }`}
+                        title={
+                          storeCapabilities && !storeCapabilities.allowsOtherPurchase
+                            ? 'This store uses Till-only credentials (Buy for Self only)'
+                            : "Gift a Friend via M-Pesa Paybill (Friend's number as Account No.)"
+                        }
                       >
-                        <Gift className="w-3.5 h-3.5" style={{ color: storeTheme.primaryColor }} />
-                        <span className="hidden sm:inline">Gift a Friend</span>
+                        <Gift
+                          className="w-3.5 h-3.5"
+                          style={{
+                            color:
+                              storeCapabilities && !storeCapabilities.allowsOtherPurchase
+                                ? '#9ca3af'
+                                : storeTheme.primaryColor,
+                          }}
+                        />
+                        <span className="hidden sm:inline">
+                          {storeCapabilities && !storeCapabilities.allowsOtherPurchase
+                            ? 'Self Only'
+                            : 'Gift a Friend'}
+                        </span>
                       </button>
                     </div>
                   ) : (

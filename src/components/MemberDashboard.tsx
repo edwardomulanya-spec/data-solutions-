@@ -14,6 +14,7 @@ import {
   FileText,
   BarChart3,
   Settings,
+  KeyRound,
 } from 'lucide-react';
 import { normalizeEmail } from '../lib/identityUtils';
 import {
@@ -31,10 +32,12 @@ import {
   getStoreLicenseData,
 } from '../lib/pdfGenerator';
 import { UnifiedAccountSettingsPanel } from './UnifiedAccountSettingsPanel';
+import { StoreCredentialsSettingsPage } from './StoreCredentialsSettingsPage';
 
 interface MemberDashboardProps {
   isOpen: boolean;
   initialTab?: 'overview' | 'orders' | 'account';
+  initialSettingsSubTab?: 'general' | 'credentials';
   onClose: () => void;
   onOpenAdmin: () => void;
   onOpenCreateStore?: () => void;
@@ -44,6 +47,7 @@ interface MemberDashboardProps {
 export const MemberDashboard: React.FC<MemberDashboardProps> = ({
   isOpen,
   initialTab = 'overview',
+  initialSettingsSubTab = 'general',
   onClose,
   onOpenAdmin,
   onOpenCreateStore,
@@ -53,6 +57,7 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
   const { orders, stores } = useData();
 
   const [activeTab, setActiveTab] = useState<'overview' | 'orders' | 'account'>(initialTab);
+  const [settingsSubTab, setSettingsSubTab] = useState<'general' | 'credentials'>(initialSettingsSubTab);
   const [myPayments, setMyPayments] = useState<Array<Record<string, any>>>([]);
   const [loadingPayments, setLoadingPayments] = useState(false);
   const [resendingAccountDocs, setResendingAccountDocs] = useState(false);
@@ -61,8 +66,9 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
   useEffect(() => {
     if (isOpen) {
       setActiveTab(initialTab);
+      setSettingsSubTab(initialSettingsSubTab || 'general');
     }
-  }, [isOpen, initialTab]);
+  }, [isOpen, initialTab, initialSettingsSubTab]);
 
   useEffect(() => {
     if (isOpen && user) {
@@ -623,39 +629,75 @@ export const MemberDashboard: React.FC<MemberDashboardProps> = ({
 
               {activeTab === 'account' && (
                 <div className="space-y-5">
-                  <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
-                    <div>
-                      <div className="font-black text-emerald-950 flex items-center gap-1.5">
-                        <FileText className="w-4 h-4 text-emerald-700" />
-                        <span>Email Copy of Account Details &amp; Official PDFs</span>
-                      </div>
-                      <p className="text-[11px] text-emerald-800 mt-0.5">
-                        Deliver your Account Statement PDF{myOwnedStore ? ' + Store Certificate, License & Receipt PDFs' : ''} and daily sales summary to {activeEmail}.
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap gap-2 shrink-0">
+                  {/* Store-Owner-Only Settings Page Switcher (General Settings vs Credentials) */}
+                  {myOwnedStore && myOwnedStore.id !== 'main' && (
+                    <div className="flex flex-wrap items-center gap-2 bg-gray-100 p-1.5 rounded-2xl border border-gray-200">
                       <button
                         type="button"
-                        onClick={handleResendAccountDetailsAndPdfs}
-                        disabled={resendingAccountDocs}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                        onClick={() => setSettingsSubTab('general')}
+                        className={`flex-1 min-w-[150px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                          settingsSubTab === 'general'
+                            ? 'bg-white text-gray-900 shadow-xs'
+                            : 'text-gray-600 hover:text-gray-900'
+                        }`}
                       >
-                        <Mail className="w-3.5 h-3.5" />
-                        <span>{resendingAccountDocs ? 'Sending...' : 'Resend Details & PDFs'}</span>
+                        <Settings className="w-3.5 h-3.5 text-[#0a9f35]" />
+                        <span>Account &amp; Store Settings</span>
                       </button>
                       <button
                         type="button"
-                        onClick={handleSendDailySalesReport}
-                        disabled={sendingDailyReport}
-                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-black text-white font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                        onClick={() => setSettingsSubTab('credentials')}
+                        className={`flex-1 min-w-[150px] inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-extrabold transition-all cursor-pointer ${
+                          settingsSubTab === 'credentials'
+                            ? 'bg-white text-gray-900 shadow-xs'
+                            : 'text-gray-600 hover:text-gray-900'
+                        }`}
                       >
-                        <BarChart3 className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>{sendingDailyReport ? 'Sending...' : 'Daily Sales Report'}</span>
+                        <KeyRound className="w-3.5 h-3.5 text-[#0a9f35]" />
+                        <span>Credentials</span>
                       </button>
                     </div>
-                  </div>
+                  )}
 
-                  <UnifiedAccountSettingsPanel onShowToast={onShowToast} />
+                  {myOwnedStore && myOwnedStore.id !== 'main' && settingsSubTab === 'credentials' ? (
+                    <StoreCredentialsSettingsPage onShowToast={onShowToast} />
+                  ) : (
+                    <>
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                        <div>
+                          <div className="font-black text-emerald-950 flex items-center gap-1.5">
+                            <FileText className="w-4 h-4 text-emerald-700" />
+                            <span>Email Copy of Account Details &amp; Official PDFs</span>
+                          </div>
+                          <p className="text-[11px] text-emerald-800 mt-0.5">
+                            Deliver your Account Statement PDF{myOwnedStore ? ' + Store Certificate, License & Receipt PDFs' : ''} and daily sales summary to {activeEmail}.
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={handleResendAccountDetailsAndPdfs}
+                            disabled={resendingAccountDocs}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                          >
+                            <Mail className="w-3.5 h-3.5" />
+                            <span>{resendingAccountDocs ? 'Sending...' : 'Resend Details & PDFs'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSendDailySalesReport}
+                            disabled={sendingDailyReport}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-black text-white font-extrabold text-xs cursor-pointer disabled:opacity-60"
+                          >
+                            <BarChart3 className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>{sendingDailyReport ? 'Sending...' : 'Daily Sales Report'}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      <UnifiedAccountSettingsPanel onShowToast={onShowToast} />
+                    </>
+                  )}
                 </div>
               )}
             </div>

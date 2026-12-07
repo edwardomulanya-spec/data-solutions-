@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { apiGetOrder, getBackendAuthHeaders, resolveApiUrl } from '../lib/backendApi';
+import { apiGetOrder, apiGetPublicMpesaConfig, getBackendAuthHeaders, resolveApiUrl } from '../lib/backendApi';
 import { maskPhoneNumber, maskPhoneNumbersInText } from '../lib/maskUtils';
 import { cleanKenyanPhone, isValidKenyanPhone, isSafaricomPhone } from '../lib/phoneUtils';
 import {
@@ -23,7 +23,12 @@ import {
   resolvePendingStkCheckout,
   trackPendingStkCheckout,
 } from '../lib/pendingReconciliation';
-import { OrderStatus } from '../types';
+import { OrderStatus, StoreMpesaCapabilities } from '../types';
+import safaricomAirtimeImg from '../assets/images/safaricom_airtime_card_1796646142426.jpg';
+import airtelAirtimeImg from '../assets/images/airtel_airtime_card_1796646142012.jpg';
+import telkomAirtimeImg from '../assets/images/telkom_airtime_card_1796646142546.jpg';
+import equitelAirtimeImg from '../assets/images/equitel_airtime_card_1796646143071.jpg';
+import jtlAirtimeImg from '../assets/images/jtl_faiba_airtime_card_1796646141832.jpg';
 
 export interface AirtimeCarrierOption {
   id: 'safaricom' | 'airtel' | 'telkom' | 'equitel' | 'jtl';
@@ -34,6 +39,8 @@ export interface AirtimeCarrierOption {
   accentText: string;
   accentBorder: string;
   badgeBg: string;
+  imageUrl: string;
+  imageAlt: string;
 }
 
 export const AIRTIME_CARRIERS: AirtimeCarrierOption[] = [
@@ -46,6 +53,8 @@ export const AIRTIME_CARRIERS: AirtimeCarrierOption[] = [
     accentText: 'text-emerald-700',
     accentBorder: 'border-emerald-300',
     badgeBg: 'bg-emerald-50',
+    imageUrl: safaricomAirtimeImg,
+    imageAlt: 'Safaricom Kenya prepaid airtime recharge card and balance display',
   },
   {
     id: 'airtel',
@@ -56,6 +65,8 @@ export const AIRTIME_CARRIERS: AirtimeCarrierOption[] = [
     accentText: 'text-red-700',
     accentBorder: 'border-red-300',
     badgeBg: 'bg-red-50',
+    imageUrl: airtelAirtimeImg,
+    imageAlt: 'Airtel Kenya airtime recharge card and recharge confirmation display',
   },
   {
     id: 'telkom',
@@ -66,6 +77,8 @@ export const AIRTIME_CARRIERS: AirtimeCarrierOption[] = [
     accentText: 'text-sky-700',
     accentBorder: 'border-sky-300',
     badgeBg: 'bg-sky-50',
+    imageUrl: telkomAirtimeImg,
+    imageAlt: 'Telkom Kenya airtime top-up card and balance summary display',
   },
   {
     id: 'equitel',
@@ -76,6 +89,8 @@ export const AIRTIME_CARRIERS: AirtimeCarrierOption[] = [
     accentText: 'text-amber-800',
     accentBorder: 'border-amber-300',
     badgeBg: 'bg-amber-50',
+    imageUrl: equitelAirtimeImg,
+    imageAlt: 'Equitel Kenya prepaid SIM, airtime recharge voucher, and phone balance',
   },
   {
     id: 'jtl',
@@ -86,6 +101,8 @@ export const AIRTIME_CARRIERS: AirtimeCarrierOption[] = [
     accentText: 'text-indigo-700',
     accentBorder: 'border-indigo-300',
     badgeBg: 'bg-indigo-50',
+    imageUrl: jtlAirtimeImg,
+    imageAlt: 'JTL Faiba 4G LTE airtime card and account balance display',
   },
 ];
 
@@ -133,6 +150,8 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   const [singlePhone, setSinglePhone] = useState<string>('');
 
   const [paybillNumber, setPaybillNumber] = useState<string>('1446558');
+  const [tillNumber, setTillNumber] = useState<string>('4979027');
+  const [storeCapabilities, setStoreCapabilities] = useState<StoreMpesaCapabilities | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isCheckingNow, setIsCheckingNow] = useState<boolean>(false);
   const [countdown, setCountdown] = useState<number>(TOTAL_WAIT_SECONDS);
@@ -155,20 +174,34 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   const [airtimeDispatchMessage, setAirtimeDispatchMessage] = useState<string>('');
   const [airtimeDispatchedAmount, setAirtimeDispatchedAmount] = useState<number | null>(null);
 
+  const isCustomTillOnly = Boolean(
+    storeCapabilities?.customCredentialsEnabled && storeCapabilities.credentialMode === 'till'
+  );
+
   useEffect(() => {
     let active = true;
-    fetch(resolveApiUrl('/api/v1/mpesa/config'))
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (active && data?.config?.paybillNumber) {
-          setPaybillNumber(String(data.config.paybillNumber));
+    apiGetPublicMpesaConfig(currentStore?.id || null)
+      .then((cfg) => {
+        if (!active || !cfg) return;
+        if (cfg.paybillNumber) setPaybillNumber(String(cfg.paybillNumber));
+        if (cfg.tillNumber) setTillNumber(String(cfg.tillNumber));
+        if (cfg.storeCapabilities) {
+          setStoreCapabilities(cfg.storeCapabilities);
+          if (
+            cfg.storeCapabilities.customCredentialsEnabled &&
+            cfg.storeCapabilities.credentialMode === 'till'
+          ) {
+            setSameNumberMode(true);
+          }
+        } else {
+          setStoreCapabilities(null);
         }
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, []);
+  }, [currentStore?.id]);
 
   // Sync browser back/forward navigation between carrier list page & carrier form page
   useEffect(() => {
@@ -193,9 +226,15 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   }, [orderId]);
 
   const navigateToCarrierForm = (carrier: AirtimeCarrierOption) => {
+    if (isCustomTillOnly && carrier.id !== 'safaricom') {
+      onShowToast('This store uses Till-only credentials and only accepts Buy for Self (Safaricom) airtime.');
+      return;
+    }
     setSelectedCarrier(carrier);
     if (carrier.id !== 'safaricom') {
       setSameNumberMode(false);
+    } else if (isCustomTillOnly) {
+      setSameNumberMode(true);
     }
     setStage('form');
     setFailureDetail('');
@@ -448,8 +487,14 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
       }
 
       if (forceDarajaQuery && liveGateway && checkoutRequestId) {
+        const activeQueryMode =
+          effectiveSameNumberMode &&
+          storeCapabilities?.customCredentialsEnabled &&
+          (storeCapabilities.credentialMode === 'till' || storeCapabilities.credentialMode === 'both')
+            ? 'till'
+            : 'paybill';
         const qRes = await fetch(
-          `/api/v1/payments/query-stk/${encodeURIComponent(checkoutRequestId)}?mode=paybill&orderId=${encodeURIComponent(orderId)}`,
+          `/api/v1/payments/query-stk/${encodeURIComponent(checkoutRequestId)}?mode=${activeQueryMode}&orderId=${encodeURIComponent(orderId)}${currentStore?.id ? `&storeId=${encodeURIComponent(currentStore.id)}` : ''}`,
           { headers: authHdrs }
         );
         if (stageRef.current !== 'stk_waiting') return false;
@@ -527,12 +572,24 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   );
 
   const isSafaricomCarrier = selectedCarrier?.id === 'safaricom';
-  const effectiveSameNumberMode = isSafaricomCarrier && sameNumberMode;
+  const effectiveSameNumberMode = isSafaricomCarrier && (sameNumberMode || isCustomTillOnly);
+
+  const resolvedAirtimePaymentMethod: 'till' | 'paybill' =
+    effectiveSameNumberMode &&
+    storeCapabilities?.customCredentialsEnabled &&
+    (storeCapabilities.credentialMode === 'till' || storeCapabilities.credentialMode === 'both')
+      ? 'till'
+      : 'paybill';
 
   const handlePaySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedCarrier) {
       onShowToast('Please select a mobile network card first.');
+      return;
+    }
+
+    if (isCustomTillOnly && (!isSafaricomCarrier || !effectiveSameNumberMode)) {
+      onShowToast('This store uses Till-only credentials and only accepts Buy for Self (Safaricom) airtime.');
       return;
     }
 
@@ -586,8 +643,8 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
         purchaseType: effectiveSameNumberMode ? 'self' : 'other',
         recipientPhone: cleanRec,
         payerPhone: cleanPay,
-        paymentMethodType: 'paybill',
-        accountReference: 'Airtime',
+        paymentMethodType: resolvedAirtimePaymentMethod,
+        accountReference: resolvedAirtimePaymentMethod === 'paybill' ? 'Airtime' : null,
         bundleId: `airtime-${selectedCarrier.id}`,
         bundleName: `${selectedCarrier.name} Airtime (KES ${numericAmount})`,
         network: selectedCarrier.name,
@@ -611,14 +668,15 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
           network: selectedCarrier.name,
           category: 'airtime',
           purchaseType: effectiveSameNumberMode ? 'self' : 'other',
-          paymentMethodType: 'paybill',
-          accountReference: 'Airtime',
+          paymentMethodType: resolvedAirtimePaymentMethod,
+          accountReference: resolvedAirtimePaymentMethod === 'paybill' ? 'Airtime' : null,
+          storeId: currentStore?.id || null,
         }),
       });
       const stkData = await stkRes.json().catch(() => ({}));
 
       if (!stkRes.ok || stkData.success === false) {
-        const errMsg = stkData.message || 'Unable to send M-Pesa Paybill STK Push for airtime.';
+        const errMsg = stkData.message || 'Unable to send M-Pesa STK Push for airtime.';
         await updateOrderStatus(createdId, 'failed', undefined, errMsg).catch(() => {});
         onShowToast(errMsg);
         setIsSubmitting(false);
@@ -631,7 +689,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
         trackPendingStkCheckout({
           orderId: createdId,
           checkoutRequestId: stkData.checkoutRequestId,
-          mode: 'paybill',
+          mode: resolvedAirtimePaymentMethod,
           category: 'airtime',
           label: `${selectedCarrier.name} Airtime`,
           amount: numericAmount,
@@ -644,7 +702,9 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
       navigateToConfirmationPage(selectedCarrier);
       onShowToast(
         stkData.customerMessage ||
-          `Paybill (${paybillNumber}) STK push sent to ${maskPhoneNumber(cleanPay)} • Account: Airtime.`
+          (resolvedAirtimePaymentMethod === 'till'
+            ? `Till (${tillNumber}) STK push sent to ${maskPhoneNumber(cleanPay)}.`
+            : `Paybill (${paybillNumber}) STK push sent to ${maskPhoneNumber(cleanPay)} • Account: Airtime.`)
       );
     } catch (err: any) {
       onShowToast(err?.message || 'Failed to initiate airtime checkout.');
@@ -688,16 +748,27 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
               Buy Instant Airtime
             </h1>
             <p className="text-sm text-gray-600 max-w-2xl">
-              Choose your mobile network card below to open the airtime payment page. Payments settle via real M-Pesa Paybill{' '}
-              <strong className="font-mono text-gray-900">{paybillNumber}</strong> (Account:{' '}
-              <strong className="font-mono text-gray-900">Airtime</strong>).
+              {isCustomTillOnly ? (
+                <>
+                  This store uses Till-only credentials for Safaricom Buy for Self airtime via M-Pesa Till{' '}
+                  <strong className="font-mono text-gray-900">{tillNumber}</strong>.
+                </>
+              ) : (
+                <>
+                  Choose your mobile network card below to open the airtime payment page. Payments settle via real M-Pesa Paybill{' '}
+                  <strong className="font-mono text-gray-900">{paybillNumber}</strong> (Account:{' '}
+                  <strong className="font-mono text-gray-900">Airtime</strong>).
+                </>
+              )}
             </p>
           </div>
 
           <div className="bg-white border border-gray-200 rounded-2xl px-4 py-3 shadow-2xs shrink-0 space-y-0.5 text-xs">
-            <div className="text-gray-500 font-semibold">M-Pesa Paybill Channel</div>
+            <div className="text-gray-500 font-semibold">
+              {isCustomTillOnly ? 'M-Pesa Till Channel (Self Only)' : 'M-Pesa Paybill Channel'}
+            </div>
             <div className="font-mono font-black text-gray-900 text-sm">
-              Paybill: {paybillNumber} • Acc: Airtime
+              {isCustomTillOnly ? `Till: ${tillNumber}` : `Paybill: ${paybillNumber} • Acc: Airtime`}
             </div>
           </div>
         </div>
@@ -705,39 +776,57 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
         <div className="text-xs font-extrabold uppercase tracking-wider text-gray-500 mb-3">
           Select Mobile Network Card
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          {AIRTIME_CARRIERS.map((carrier) => (
-            <button
-              key={carrier.id}
-              type="button"
-              onClick={() => navigateToCarrierForm(carrier)}
-              className={`group text-left p-5 rounded-3xl bg-white border ${carrier.accentBorder} hover:ring-2 hover:ring-[#0a9f35] shadow-2xs hover:shadow-md transition-all cursor-pointer flex flex-col justify-between min-h-[164px]`}
-            >
-              <div className="flex items-center justify-between gap-3">
-                <div
-                  className={`w-12 h-12 rounded-2xl ${carrier.accentBg} text-white font-black text-base flex items-center justify-center shadow-xs`}
-                >
-                  {carrier.name.slice(0, 2).toUpperCase()}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          {AIRTIME_CARRIERS.map((carrier) => {
+            const disabledForTillOnly = isCustomTillOnly && carrier.id !== 'safaricom';
+            return (
+              <button
+                key={carrier.id}
+                type="button"
+                disabled={disabledForTillOnly}
+                onClick={() => navigateToCarrierForm(carrier)}
+                className={`group text-left rounded-3xl bg-white border ${carrier.accentBorder} shadow-2xs transition-all flex flex-col overflow-hidden ${
+                  disabledForTillOnly
+                    ? 'opacity-50 cursor-not-allowed'
+                    : 'hover:ring-2 hover:ring-[#0a9f35] hover:shadow-lg cursor-pointer'
+                }`}
+              >
+                <div className="relative w-full aspect-[4/3] bg-gray-100 overflow-hidden border-b border-gray-100">
+                  <img
+                    src={carrier.imageUrl}
+                    alt={carrier.imageAlt}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                  />
+                  <div className="absolute top-3 left-3 flex items-center gap-2">
+                    <span
+                      className={`px-2.5 py-1 rounded-lg ${carrier.accentBg} text-white font-black text-xs shadow-sm`}
+                    >
+                      {carrier.name}
+                    </span>
+                  </div>
+                  <span className="absolute bottom-3 right-3 inline-flex items-center gap-1 text-xs font-extrabold text-[#0a9f35] bg-white/95 backdrop-blur-xs border border-emerald-200 px-3 py-1.5 rounded-xl shadow-sm group-hover:bg-[#0a9f35] group-hover:text-white group-hover:border-[#0a9f35] transition-colors">
+                    <span>{disabledForTillOnly ? 'Till Self Only' : 'Open Page'}</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </span>
                 </div>
-                <span className="inline-flex items-center gap-1 text-xs font-extrabold text-[#0a9f35] bg-emerald-50 border border-emerald-200 px-3 py-1 rounded-xl group-hover:bg-[#0a9f35] group-hover:text-white transition-colors">
-                  <span>Open Page</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </span>
-              </div>
 
-              <div className="mt-4">
-                <div className="font-black text-lg text-gray-900 leading-tight">
-                  {carrier.name}
+                <div className="p-5 flex-1 flex flex-col justify-between">
+                  <div>
+                    <div className="font-black text-lg text-gray-900 leading-tight">
+                      {carrier.name} Airtime
+                    </div>
+                    <div className="text-xs text-gray-600 mt-1 leading-snug">
+                      {carrier.tagline}
+                    </div>
+                  </div>
+                  <div className={`text-[11px] font-mono font-bold mt-3 ${carrier.accentText}`}>
+                    {carrier.prefixes}
+                  </div>
                 </div>
-                <div className="text-xs text-gray-600 mt-1 leading-snug">
-                  {carrier.tagline}
-                </div>
-                <div className={`text-[11px] font-mono font-bold mt-2 ${carrier.accentText}`}>
-                  {carrier.prefixes}
-                </div>
-              </div>
-            </button>
-          ))}
+              </button>
+            );
+          })}
         </div>
       </section>
     );
@@ -760,8 +849,16 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
           </button>
 
           <div className="text-xs font-mono bg-white border border-gray-200 rounded-xl px-3.5 py-2 text-gray-800 font-bold">
-            Paybill: <span className="text-[#0a9f35]">{paybillNumber}</span> • Account:{' '}
-            <span className="text-[#0a9f35]">Airtime</span>
+            {resolvedAirtimePaymentMethod === 'till' ? (
+              <>
+                Till: <span className="text-[#0a9f35]">{tillNumber}</span> • Buy for Self
+              </>
+            ) : (
+              <>
+                Paybill: <span className="text-[#0a9f35]">{paybillNumber}</span> • Account:{' '}
+                <span className="text-[#0a9f35]">Airtime</span>
+              </>
+            )}
           </div>
         </div>
 
@@ -770,12 +867,13 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
           className="bg-white rounded-3xl border border-gray-200 shadow-sm overflow-hidden"
         >
           {/* Carrier Header */}
-          <div className="px-5 sm:px-7 py-5 border-b border-gray-100 bg-gray-50/80 flex items-center gap-3.5">
-            <div
-              className={`w-12 h-12 rounded-2xl ${selectedCarrier.accentBg} text-white font-black text-base flex items-center justify-center shrink-0`}
-            >
-              {selectedCarrier.name.slice(0, 2).toUpperCase()}
-            </div>
+          <div className="px-5 sm:px-7 py-5 border-b border-gray-100 bg-gray-50/80 flex items-center gap-4">
+            <img
+              src={selectedCarrier.imageUrl}
+              alt={selectedCarrier.imageAlt}
+              referrerPolicy="no-referrer"
+              className="w-20 h-15 rounded-2xl object-cover border border-gray-200 shadow-xs shrink-0"
+            />
             <div>
               <h1 className="text-lg sm:text-xl font-black text-gray-900">
                 {selectedCarrier.name} Airtime Top-Up
@@ -805,21 +903,29 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
               </div>
               <div className="grid grid-cols-1 gap-2.5" role="radiogroup" aria-label="Airtime Phone Setup">
                 <label
-                  className={`flex items-center gap-3 p-3.5 rounded-2xl border cursor-pointer transition-all min-h-[52px] ${
-                    !effectiveSameNumberMode
-                      ? 'bg-emerald-50/70 border-[#0a9f35] text-gray-900'
-                      : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50'
+                  className={`flex items-center gap-3 p-3.5 rounded-2xl border transition-all min-h-[52px] ${
+                    isCustomTillOnly
+                      ? 'bg-gray-50 border-gray-200 text-gray-400 cursor-not-allowed opacity-75'
+                      : !effectiveSameNumberMode
+                      ? 'bg-emerald-50/70 border-[#0a9f35] text-gray-900 cursor-pointer'
+                      : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50 cursor-pointer'
                   }`}
                 >
                   <input
                     type="radio"
                     name="airtimePhoneMode"
+                    disabled={isCustomTillOnly}
                     checked={!effectiveSameNumberMode}
-                    onChange={() => setSameNumberMode(false)}
+                    onChange={() => {
+                      if (isCustomTillOnly) return;
+                      setSameNumberMode(false);
+                    }}
                     className="w-4 h-4 accent-[#0a9f35] shrink-0"
                   />
                   <span className="text-xs sm:text-sm font-bold leading-snug">
-                    Enter different receiving &amp; paying phone numbers (Pay with Safaricom number)
+                    {isCustomTillOnly
+                      ? 'Disabled — This store uses Till-only credentials (Buy for Self only)'
+                      : 'Enter different receiving & paying phone numbers (Pay with Safaricom number)'}
                   </span>
                 </label>
 

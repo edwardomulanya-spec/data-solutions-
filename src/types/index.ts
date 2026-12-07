@@ -182,6 +182,62 @@ export interface StorePaymentConfig {
   tillNumber?: string;
 }
 
+export type StoreCredentialMode = 'paybill' | 'till' | 'both';
+
+export interface StorePaybillCredentialFields {
+  shortCode: string;
+  hasConsumerKey?: boolean;
+  hasConsumerSecret?: boolean;
+  hasPasskey?: boolean;
+  consumerKeyPreview?: string;
+  consumerSecretPreview?: string;
+  passkeyPreview?: string;
+}
+
+export interface StoreTillCredentialFields {
+  storeNumber: string;
+  tillNumber?: string;
+  hasConsumerKey?: boolean;
+  hasConsumerSecret?: boolean;
+  hasPasskey?: boolean;
+  consumerKeyPreview?: string;
+  consumerSecretPreview?: string;
+  passkeyPreview?: string;
+}
+
+export interface StoreMpesaCredentialsSummary {
+  storeId: string;
+  storeName?: string;
+  enabled: boolean;
+  credentialMode: StoreCredentialMode;
+  environment: 'production' | 'sandbox';
+  paybill: StorePaybillCredentialFields;
+  till: StoreTillCredentialFields;
+  paybillConfigured: boolean;
+  tillConfigured: boolean;
+  usingSystemKeys: boolean;
+  allowsSelfPurchase: boolean;
+  allowsOtherPurchase: boolean;
+  selfMethod: 'till' | 'paybill';
+  otherMethod: 'till' | 'paybill' | null;
+  updatedAt?: string | null;
+  updatedBy?: string | null;
+}
+
+export interface StoreMpesaCapabilities {
+  storeId: string | null;
+  customCredentialsEnabled: boolean;
+  credentialMode: StoreCredentialMode | null;
+  usingSystemKeys: boolean;
+  allowsSelfPurchase: boolean;
+  allowsOtherPurchase: boolean;
+  selfMethod: 'till' | 'paybill';
+  otherMethod: 'till' | 'paybill' | null;
+  tillNumber: string;
+  tillStoreNumber: string;
+  paybillNumber: string;
+}
+
 export type StoreSubscriptionPlan = 'starter' | 'pro' | 'enterprise' | string;
 
 export interface SubscriptionPlanItem {

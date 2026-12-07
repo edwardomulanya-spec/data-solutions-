@@ -42,6 +42,7 @@ const MainApp: React.FC = () => {
   });
   const [memberDashboardOpen, setMemberDashboardOpen] = useState(false);
   const [memberDashboardTab, setMemberDashboardTab] = useState<'overview' | 'orders' | 'account'>('overview');
+  const [memberSettingsSubTab, setMemberSettingsSubTab] = useState<'general' | 'credentials'>('general');
   const [selectedBundle, setSelectedBundle] = useState<Bundle | null>(null);
   const [purchaseInitialMode, setPurchaseInitialMode] = useState<'self' | 'other'>('self');
   const [airtimePageOpen, setAirtimePageOpen] = useState<boolean>(() =>
@@ -383,6 +384,7 @@ const MainApp: React.FC = () => {
           onOpenAdmin={() => (showingAdminPage ? closeAdminPage() : openAdminPage())}
           onOpenMemberDashboard={() => {
             setMemberDashboardTab('overview');
+            setMemberSettingsSubTab('general');
             setMemberDashboardOpen(true);
           }}
           onOpenAirtime={() => (airtimePageOpen ? closeAirtimePage() : openAirtimePage())}
@@ -397,6 +399,12 @@ const MainApp: React.FC = () => {
             onOpenLicenseCard={handleOpenLicenseCard}
             onOpenAccountSettings={() => {
               setMemberDashboardTab('account');
+              setMemberSettingsSubTab('general');
+              setMemberDashboardOpen(true);
+            }}
+            onOpenCredentialsSettings={() => {
+              setMemberDashboardTab('account');
+              setMemberSettingsSubTab('credentials');
               setMemberDashboardOpen(true);
             }}
           />
@@ -540,6 +548,7 @@ const MainApp: React.FC = () => {
         <MemberDashboard
           isOpen={memberDashboardOpen}
           initialTab={memberDashboardTab}
+          initialSettingsSubTab={memberSettingsSubTab}
           onClose={() => setMemberDashboardOpen(false)}
           onOpenAdmin={openAdminPage}
           onOpenCreateStore={() => {

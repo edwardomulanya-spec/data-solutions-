@@ -93,6 +93,7 @@ interface StoreBannerProps {
   onShowToast: (msg: string) => void;
   onOpenLicenseCard?: (target: string) => void;
   onOpenAccountSettings?: () => void;
+  onOpenCredentialsSettings?: () => void;
 }
 
 const DEFAULT_STAFF_PERMISSIONS: Record<StoreStaffRole, StoreStaffPermissions> = {
@@ -130,7 +131,12 @@ const DEFAULT_STAFF_PERMISSIONS: Record<StoreStaffRole, StoreStaffPermissions> =
   },
 };
 
-export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLicenseCard, onOpenAccountSettings }) => {
+export const StoreBanner: React.FC<StoreBannerProps> = ({
+  onShowToast,
+  onOpenLicenseCard,
+  onOpenAccountSettings,
+  onOpenCredentialsSettings,
+}) => {
   const {
     currentStore,
     setActiveStoreSlug,
@@ -2975,16 +2981,30 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({ onShowToast, onOpenLic
                       {userProfile?.phone ? ` • Phone: ${maskPhoneNumber(userProfile.phone)}` : ''}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStoreSettingsOpen(false);
-                      onOpenAccountSettings();
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-black text-white font-bold text-[11px] shrink-0 cursor-pointer transition-colors"
-                  >
-                    Change Login Email / Phone
-                  </button>
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStoreSettingsOpen(false);
+                        onOpenAccountSettings();
+                      }}
+                      className="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-black text-white font-bold text-[11px] shrink-0 cursor-pointer transition-colors"
+                    >
+                      Change Login Email / Phone
+                    </button>
+                    {onOpenCredentialsSettings && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setStoreSettingsOpen(false);
+                          onOpenCredentialsSettings();
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white font-bold text-[11px] shrink-0 cursor-pointer transition-colors"
+                      >
+                        STK Credentials
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
 

@@ -1340,4 +1340,98 @@ export async function apiAdminBroadcastEmail(payload: {
   );
 }
 
+export async function apiGetPublicMpesaConfig(storeId?: string | null): Promise<{
+  tillNumber?: string;
+  tillStoreNumber?: string;
+  paybillNumber?: string;
+  storeCapabilities?: import('../types').StoreMpesaCapabilities;
+}> {
+  const qs = storeId && storeId !== 'main' ? `?storeId=${encodeURIComponent(storeId)}` : '';
+  const res = await requestJson<{
+    success: boolean;
+    config?: {
+      tillNumber?: string;
+      tillStoreNumber?: string;
+      paybillNumber?: string;
+      storeCapabilities?: import('../types').StoreMpesaCapabilities;
+    };
+  }>(`/api/v1/mpesa/config${qs}`, { method: 'GET' }, false);
+  return res.config || {};
+}
 
+export async function apiGetStoreCredentials(storeId?: string | null): Promise<{
+  success: boolean;
+  credentials: import('../types').StoreMpesaCredentialsSummary;
+}> {
+  const qs = storeId ? `?storeId=${encodeURIComponent(storeId)}` : '';
+  return requestJson(`/api/v1/store/credentials${qs}`, { method: 'GET' }, true);
+}
+
+export async function apiSaveStoreCredentials(payload: {
+  storeId: string;
+  enabled: boolean;
+  credentialMode: import('../types').StoreCredentialMode;
+  environment?: 'production' | 'sandbox';
+  clearKeys?: boolean;
+  paybill?: {
+    consumerKey?: string;
+    consumerSecret?: string;
+    passkey?: string;
+    shortCode?: string;
+  };
+  till?: {
+    consumerKey?: string;
+    consumerSecret?: string;
+    passkey?: string;
+    storeNumber?: string;
+    tillNumber?: string;
+  };
+}): Promise<{
+  success: boolean;
+  credentials: import('../types').StoreMpesaCredentialsSummary;
+  message: string;
+}> {
+  return requestJson(
+    '/api/v1/store/credentials',
+    {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+}
+
+export async function apiDeleteStoreCredentials(storeId: string): Promise<{
+  success: boolean;
+  credentials: import('../types').StoreMpesaCredentialsSummary;
+  message: string;
+}> {
+  return requestJson(
+    `/api/v1/store/credentials?storeId=${encodeURIComponent(storeId)}`,
+    { method: 'DELETE' },
+    true
+  );
+}
+
+export async function apiTestStoreCredentials(payload: {
+  storeId: string;
+  mode: 'paybill' | 'till';
+  environment?: 'production' | 'sandbox';
+  paybill?: { consumerKey?: string; consumerSecret?: string };
+  till?: { consumerKey?: string; consumerSecret?: string };
+}): Promise<{
+  success: boolean;
+  mode: 'paybill' | 'till';
+  environment: 'production' | 'sandbox';
+  message: string;
+  tokenPreview?: string;
+}> {
+  return requestJson(
+    '/api/v1/store/credentials/test',
+    {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    },
+    true
+  );
+}
