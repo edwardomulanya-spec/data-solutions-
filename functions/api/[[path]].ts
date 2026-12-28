@@ -28,7 +28,7 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
 
   const url = new URL(request.url);
   if (!upstreamBase) {
-    if (url.pathname === '/api/v1/health') {
+    if (url.pathname === '/api/v1/health' || url.pathname === '/api/health') {
       return new Response(
         JSON.stringify({
           status: 'frontend-only',
@@ -57,7 +57,27 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
     );
   }
 
-  const targetUrl = `${upstreamBase}${url.pathname}${url.search}`;
+  let targetUrl: string;
+  try {
+    const parsedUpstream = new URL(upstreamBase);
+    if (parsedUpstream.protocol !== 'http:' && parsedUpstream.protocol !== 'https:') {
+      throw new Error('Invalid upstream protocol.');
+    }
+    targetUrl = `${parsedUpstream.origin}${parsedUpstream.pathname.replace(/\/+$/, '')}${url.pathname}${url.search}`;
+  } catch {
+    return new Response(
+      JSON.stringify({
+        success: false,
+        error: 'InvalidBackendOrigin',
+        message: 'api_origin must be a valid http(s) URL.',
+      }),
+      {
+        status: 500,
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      }
+    );
+  }
+
   const headers = new Headers(request.headers);
   headers.delete('host');
 
@@ -71,5 +91,19 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
     init.body = await request.arrayBuffer();
   }
 
-  return fetch(targetUrl, init);
+  try {
+    return await fetch(targetUrl, init);
+  } catch {
+    return new Response(
+      JSON.stringify({
+        success: false,
+        error: 'UpstreamUnavailable',
+        message: 'Could not reach the configured backend API origin.',
+      }),
+      {
+        status: 502,
+        headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      }
+    );
+  }
 }
