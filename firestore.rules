@@ -116,7 +116,11 @@ service cloud.firestore {
       return data.keys().hasAll(['uid', 'email', 'status', 'role'])
         && data.uid == uid
         && data.email is string && data.email.size() <= 128
+        && (!('internalId' in data) || data.internalId == null || (data.internalId is string && data.internalId.size() <= 64))
         && (!('authEmail' in data) || data.authEmail == null || (data.authEmail is string && data.authEmail.size() <= 128))
+        && (!('authProvider' in data) || data.authProvider == null || (data.authProvider is string && data.authProvider.size() <= 64))
+        && (!('displayName' in data) || data.displayName == null || (data.displayName is string && data.displayName.size() <= 128))
+        && (!('photoURL' in data) || data.photoURL == null || (data.photoURL is string && data.photoURL.size() <= 500))
         && (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 30))
         && (!('accountIntent' in data) || data.accountIntent in ['store_owner', 'agent', 'customer'])
         && (!('storeId' in data) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
@@ -289,12 +293,27 @@ service cloud.firestore {
         && (!('processedBy' in data) || data.processedBy == null || (data.processedBy is string && data.processedBy.size() <= 128));
     }
 
+    function isNotificationOwner(data) {
+      return isSignedIn() && (
+        ('uid' in data && data.uid == request.auth.uid) ||
+        ('userId' in data && data.userId == request.auth.uid)
+      );
+    }
+
     function isValidNotification(data) {
-      return data.keys().hasAll(['uid', 'title', 'message', 'read'])
-        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+      return data.keys().hasAll(['title', 'message'])
+        && (
+          ('uid' in data && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128) ||
+          ('userId' in data && data.userId is string && data.userId.size() > 0 && data.userId.size() <= 128) ||
+          ('recipientEmail' in data && data.recipientEmail is string && data.recipientEmail.size() > 0 && data.recipientEmail.size() <= 128)
+        )
+        && (!('uid' in data) || data.uid == null || (data.uid is string && data.uid.size() <= 128))
+        && (!('userId' in data) || data.userId == null || (data.userId is string && data.userId.size() <= 128))
         && data.title is string && data.title.size() <= 150
         && data.message is string && data.message.size() <= 1000
-        && data.read is bool;
+        && (!('read' in data) || data.read is bool)
+        && (!('isRead' in data) || data.isRead is bool)
+        && (('read' in data) || ('isRead' in data));
     }
 
     // Startup & health connectivity probe document (exact doc get only)
@@ -373,16 +392,21 @@ service cloud.firestore {
 
     // Notifications: Owner reads/marks read/deletes own notifications; Admin creates/reads all
     match /notifications/{notifId} {
-      allow get: if isValidId(notifId) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
-      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow get: if isValidId(notifId) && (isAdmin() || isNotificationOwner(resource.data));
+      allow list: if isAdmin() || isNotificationOwner(resource.data);
       allow create: if isValidId(notifId) && isValidNotification(incoming()) && (
-        isAdmin() || (isSignedIn() && incoming().uid == request.auth.uid)
+        isAdmin() || (
+          isSignedIn() && (
+            ('uid' in incoming() && incoming().uid == request.auth.uid) ||
+            ('userId' in incoming() && incoming().userId == request.auth.uid)
+          )
+        )
       );
       allow update: if isValidId(notifId) && (
         isAdmin() ||
-        (isSignedIn() && existing().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'readAt', 'updatedAt']))
+        (isNotificationOwner(existing()) && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'isRead', 'readAt', 'updatedAt']))
       );
-      allow delete: if isValidId(notifId) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
+      allow delete: if isValidId(notifId) && (isAdmin() || isNotificationOwner(resource.data));
     }
 
     // Voucher Codes: Exact get for validation, Admin full management
@@ -424,12 +448,17 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'displayName', 'photoURL', 'status', 'emailVerified', 'role',
             'accountIntent', 'storeId', 'storeSlug', 'storeNumber', 'phone',
-            'email', 'authEmail', 'approvedAt', 'activationEmailSent', 'updatedAt'
+            'email', 'authEmail', 'authProvider', 'internalId', 'lastLoginAt',
+            'approvedAt', 'activationEmailSent', 'updatedAt'
           ]) &&
           (!('role' in incoming()) || incoming().role in ['user', 'store_owner', 'agent']) &&
           (!('status' in incoming()) || incoming().status in ['pending', 'approved', 'pending_activation']) &&
           (!('email' in incoming()) || (incoming().email is string && incoming().email.size() > 0 && incoming().email.size() <= 128)) &&
           (!('authEmail' in incoming()) || incoming().authEmail == null || (incoming().authEmail is string && incoming().authEmail.size() <= 128)) &&
+          (!('authProvider' in incoming()) || incoming().authProvider == null || (incoming().authProvider is string && incoming().authProvider.size() <= 64)) &&
+          (!('internalId' in incoming()) || incoming().internalId == null || (incoming().internalId is string && incoming().internalId.size() <= 64)) &&
+          (!('displayName' in incoming()) || incoming().displayName == null || (incoming().displayName is string && incoming().displayName.size() <= 128)) &&
+          (!('photoURL' in incoming()) || incoming().photoURL == null || (incoming().photoURL is string && incoming().photoURL.size() <= 500)) &&
           (!('phone' in incoming()) || incoming().phone == null || (incoming().phone is string && incoming().phone.size() <= 30)) &&
           (!('storeNumber' in incoming()) || incoming().storeNumber == null || (incoming().storeNumber is string && incoming().storeNumber.size() <= 64)) &&
           (!('storeSlug' in incoming()) || incoming().storeSlug == null || (incoming().storeSlug is string && incoming().storeSlug.size() <= 128)) &&
@@ -515,7 +544,7 @@ service cloud.firestore {
     // Account Lookups (Hashed email/phone uniqueness index & login resolution)
     match /account_lookups/{lookupId} {
       allow get: if isValidId(lookupId);
-      allow list: if false;
+      allow list: if isAdmin();
       allow create: if isValidId(lookupId) && isValidAccountLookup(incoming()) && (
         isAdmin() ||
         (isSignedIn() && incoming().uid == request.auth.uid)

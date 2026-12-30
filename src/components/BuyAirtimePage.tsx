@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Loader2,
   PhoneCall,
+  X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
@@ -24,89 +25,77 @@ import {
   trackPendingStkCheckout,
 } from '../lib/pendingReconciliation';
 import { OrderStatus, StoreMpesaCapabilities } from '../types';
-import safaricomAirtimeImg from '../assets/images/safaricom_airtime_card_1796646142426.jpg';
-import airtelAirtimeImg from '../assets/images/airtel_airtime_card_1796646142012.jpg';
-import telkomAirtimeImg from '../assets/images/telkom_airtime_card_1796646142546.jpg';
-import equitelAirtimeImg from '../assets/images/equitel_airtime_card_1796646143071.jpg';
-import jtlAirtimeImg from '../assets/images/jtl_faiba_airtime_card_1796646141832.jpg';
 
 export interface AirtimeCarrierOption {
   id: 'safaricom' | 'airtel' | 'telkom' | 'equitel' | 'jtl';
   name: string;
+  monogram: string;
   tagline: string;
   prefixes: string;
   accentBg: string;
   accentText: string;
   accentBorder: string;
   badgeBg: string;
-  imageUrl: string;
-  imageAlt: string;
 }
 
 export const AIRTIME_CARRIERS: AirtimeCarrierOption[] = [
   {
     id: 'safaricom',
     name: 'Safaricom',
-    tagline: 'Instant Kenya M-Pesa & GSM top-up',
-    prefixes: '070x • 071x • 072x • 079x • 011x',
+    monogram: 'S',
+    tagline: 'Instant M-Pesa & GSM top-up',
+    prefixes: '070x · 071x · 072x · 079x · 011x',
     accentBg: 'bg-emerald-600',
     accentText: 'text-emerald-700',
-    accentBorder: 'border-emerald-300',
+    accentBorder: 'border-emerald-200 hover:border-emerald-500',
     badgeBg: 'bg-emerald-50',
-    imageUrl: safaricomAirtimeImg,
-    imageAlt: 'Safaricom Kenya prepaid airtime recharge card and balance display',
   },
   {
     id: 'airtel',
     name: 'Airtel',
-    tagline: 'Fast prepaid & postpaid recharge',
-    prefixes: '073x • 075x • 078x • 010x',
+    monogram: 'A',
+    tagline: 'Fast prepaid & postpaid credit',
+    prefixes: '073x · 075x · 078x · 010x',
     accentBg: 'bg-red-600',
     accentText: 'text-red-700',
-    accentBorder: 'border-red-300',
+    accentBorder: 'border-red-200 hover:border-red-500',
     badgeBg: 'bg-red-50',
-    imageUrl: airtelAirtimeImg,
-    imageAlt: 'Airtel Kenya airtime recharge card and recharge confirmation display',
   },
   {
     id: 'telkom',
     name: 'Telkom',
-    tagline: 'Reliable voice & data line credit',
+    monogram: 'T',
+    tagline: 'Voice & data line airtime',
     prefixes: '077x',
     accentBg: 'bg-sky-600',
     accentText: 'text-sky-700',
-    accentBorder: 'border-sky-300',
+    accentBorder: 'border-sky-200 hover:border-sky-500',
     badgeBg: 'bg-sky-50',
-    imageUrl: telkomAirtimeImg,
-    imageAlt: 'Telkom Kenya airtime top-up card and balance summary display',
   },
   {
     id: 'equitel',
     name: 'Equitel',
-    tagline: 'Equity MVNO instant airtime credit',
-    prefixes: '0763 • 0764 • 0765 • 0766',
+    monogram: 'E',
+    tagline: 'Equity MVNO instant airtime',
+    prefixes: '0763 · 0764 · 0765 · 0766',
     accentBg: 'bg-amber-700',
     accentText: 'text-amber-800',
-    accentBorder: 'border-amber-300',
+    accentBorder: 'border-amber-200 hover:border-amber-500',
     badgeBg: 'bg-amber-50',
-    imageUrl: equitelAirtimeImg,
-    imageAlt: 'Equitel Kenya prepaid SIM, airtime recharge voucher, and phone balance',
   },
   {
     id: 'jtl',
-    name: 'JTL',
-    tagline: 'Jamii Telecom (Faiba 4G) airtime',
+    name: 'Faiba (JTL)',
+    monogram: 'F',
+    tagline: 'Jamii Telecom 4G airtime',
     prefixes: '0747 (Faiba 4G)',
     accentBg: 'bg-indigo-600',
     accentText: 'text-indigo-700',
-    accentBorder: 'border-indigo-300',
+    accentBorder: 'border-indigo-200 hover:border-indigo-500',
     badgeBg: 'bg-indigo-50',
-    imageUrl: jtlAirtimeImg,
-    imageAlt: 'JTL Faiba 4G LTE airtime card and account balance display',
   },
 ];
 
-const PRESET_AMOUNTS = [20, 50, 100, 200, 500, 1000];
 const TOTAL_WAIT_SECONDS = 180;
 
 type AirtimePageStage =
@@ -144,7 +133,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   stageRef.current = stage;
 
   const [sameNumberMode, setSameNumberMode] = useState<boolean>(false);
-  const [amount, setAmount] = useState<string>('50');
+  const [amount, setAmount] = useState<string>('');
   const [recipientPhone, setRecipientPhone] = useState<string>('');
   const [payerPhone, setPayerPhone] = useState<string>('');
   const [singlePhone, setSinglePhone] = useState<string>('');
@@ -729,660 +718,587 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   };
 
   // ============================================================================
-  // PAGE 1: MOBILE NETWORK CARDS PAGE (Safaricom, Airtel, Telkom, Equitel, JTL)
+  // NETWORK CARDS GRID + COMPACT CENTERED AIRTIME PAYMENT FORM MODAL
   // ============================================================================
-  if (stage === 'carriers' || !selectedCarrier) {
-    return (
-      <section className="py-6 sm:py-8 w-full">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
-          <div className="space-y-1">
-            <button
-              type="button"
-              onClick={onBack}
-              className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-gray-200 hover:bg-gray-50 text-xs font-bold text-gray-800 cursor-pointer transition-colors mb-2 min-h-[40px]"
-            >
-              <ArrowLeft className="w-4 h-4" />
-              <span>Back to Data Bundles</span>
-            </button>
-            <h1 className="text-2xl sm:text-3xl font-black text-gray-900 tracking-tight">
-              Buy Instant Airtime
-            </h1>
-            <p className="text-sm text-gray-600 max-w-2xl">
-              {isCustomTillOnly ? (
-                <>
-                  This store uses Till-only credentials for Safaricom Buy for Self airtime via M-Pesa Till{' '}
-                  <strong className="font-mono text-gray-900">{tillNumber}</strong>.
-                </>
-              ) : (
-                <>
-                  Choose your mobile network card below to open the airtime payment page. Payments settle via real M-Pesa Paybill{' '}
-                  <strong className="font-mono text-gray-900">{paybillNumber}</strong> (Account:{' '}
-                  <strong className="font-mono text-gray-900">Airtime</strong>).
-                </>
-              )}
-            </p>
-          </div>
+  const closeAirtimeModal = () => {
+    if (stage === 'stk_waiting' && orderId) {
+      updateOrderStatus(orderId, 'cancelled', undefined, 'Airtime STK push cancelled by customer').catch(() => {});
+    }
+    navigateToCarrierGrid();
+  };
 
-          <div className="bg-white border border-gray-200 rounded-2xl px-4 py-3 shadow-2xs shrink-0 space-y-0.5 text-xs">
-            <div className="text-gray-500 font-semibold">
-              {isCustomTillOnly ? 'M-Pesa Till Channel (Self Only)' : 'M-Pesa Paybill Channel'}
-            </div>
-            <div className="font-mono font-black text-gray-900 text-sm">
-              {isCustomTillOnly ? `Till: ${tillNumber}` : `Paybill: ${paybillNumber} • Acc: Airtime`}
-            </div>
-          </div>
-        </div>
-
-        <div className="text-xs font-extrabold uppercase tracking-wider text-gray-500 mb-3">
-          Select Mobile Network Card
-        </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
-          {AIRTIME_CARRIERS.map((carrier) => {
-            const disabledForTillOnly = isCustomTillOnly && carrier.id !== 'safaricom';
-            return (
-              <button
-                key={carrier.id}
-                type="button"
-                disabled={disabledForTillOnly}
-                onClick={() => navigateToCarrierForm(carrier)}
-                className={`group text-left rounded-3xl bg-white border ${carrier.accentBorder} shadow-2xs transition-all flex flex-col overflow-hidden ${
-                  disabledForTillOnly
-                    ? 'opacity-50 cursor-not-allowed'
-                    : 'hover:ring-2 hover:ring-[#0a9f35] hover:shadow-lg cursor-pointer'
-                }`}
-              >
-                <div className="relative w-full aspect-[4/3] bg-gray-100 overflow-hidden border-b border-gray-100">
-                  <img
-                    src={carrier.imageUrl}
-                    alt={carrier.imageAlt}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                  />
-                  <div className="absolute top-3 left-3 flex items-center gap-2">
-                    <span
-                      className={`px-2.5 py-1 rounded-lg ${carrier.accentBg} text-white font-black text-xs shadow-sm`}
-                    >
-                      {carrier.name}
-                    </span>
-                  </div>
-                  <span className="absolute bottom-3 right-3 inline-flex items-center gap-1 text-xs font-extrabold text-[#0a9f35] bg-white/95 backdrop-blur-xs border border-emerald-200 px-3 py-1.5 rounded-xl shadow-sm group-hover:bg-[#0a9f35] group-hover:text-white group-hover:border-[#0a9f35] transition-colors">
-                    <span>{disabledForTillOnly ? 'Till Self Only' : 'Open Page'}</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </span>
-                </div>
-
-                <div className="p-5 flex-1 flex flex-col justify-between">
-                  <div>
-                    <div className="font-black text-lg text-gray-900 leading-tight">
-                      {carrier.name} Airtime
-                    </div>
-                    <div className="text-xs text-gray-600 mt-1 leading-snug">
-                      {carrier.tagline}
-                    </div>
-                  </div>
-                  <div className={`text-[11px] font-mono font-bold mt-3 ${carrier.accentText}`}>
-                    {carrier.prefixes}
-                  </div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
-      </section>
-    );
-  }
-
-  // ============================================================================
-  // PAGE 2: DEDICATED CARRIER AIRTIME FORM PAGE (Phone Number & Amount)
-  // ============================================================================
-  if (stage === 'form') {
-    return (
-      <section className="py-6 sm:py-8 w-full">
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+  return (
+    <section className="py-3 sm:py-5 w-full">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
+        <div className="space-y-1">
           <button
             type="button"
-            onClick={navigateToCarrierGrid}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-gray-200 hover:bg-gray-50 text-xs font-bold text-gray-800 cursor-pointer transition-colors min-h-[40px]"
+            onClick={onBack}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-gray-200 hover:bg-gray-50 text-xs font-bold text-gray-800 cursor-pointer transition-colors mb-1 min-h-[36px] whitespace-nowrap"
           >
-            <ArrowLeft className="w-4 h-4" />
-            <span>Back to Network Cards</span>
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Data Bundles</span>
           </button>
-
-          <div className="text-xs font-mono bg-white border border-gray-200 rounded-xl px-3.5 py-2 text-gray-800 font-bold">
-            {resolvedAirtimePaymentMethod === 'till' ? (
+          <h1 className="text-xl sm:text-2xl font-black text-gray-900 tracking-tight leading-tight">
+            Buy Instant Airtime
+          </h1>
+          <p className="text-xs sm:text-sm text-gray-600">
+            {isCustomTillOnly ? (
               <>
-                Till: <span className="text-[#0a9f35]">{tillNumber}</span> • Buy for Self
+                Safaricom Buy for Self via M-Pesa Till{' '}
+                <strong className="font-mono tabular-nums text-gray-900">{tillNumber}</strong>.
               </>
             ) : (
               <>
-                Paybill: <span className="text-[#0a9f35]">{paybillNumber}</span> • Account:{' '}
-                <span className="text-[#0a9f35]">Airtime</span>
+                Select a network to open the payment form. Paybill{' '}
+                <strong className="font-mono tabular-nums text-gray-900">{paybillNumber}</strong> · Account:{' '}
+                <strong className="font-mono text-gray-900">Airtime</strong>.
               </>
             )}
-          </div>
+          </p>
         </div>
 
-        <form
-          onSubmit={handlePaySubmit}
-          className="bg-white rounded-3xl border border-gray-200 shadow-sm overflow-hidden"
-        >
-          {/* Carrier Header */}
-          <div className="px-5 sm:px-7 py-5 border-b border-gray-100 bg-gray-50/80 flex items-center gap-4">
-            <img
-              src={selectedCarrier.imageUrl}
-              alt={selectedCarrier.imageAlt}
-              referrerPolicy="no-referrer"
-              className="w-20 h-15 rounded-2xl object-cover border border-gray-200 shadow-xs shrink-0"
-            />
-            <div>
-              <h1 className="text-lg sm:text-xl font-black text-gray-900">
-                {selectedCarrier.name} Airtime Top-Up
-              </h1>
-              <p className="text-xs text-gray-600">
-                Enter your phone number and amount below, then click Request Payment to trigger your M-Pesa PIN prompt.
-              </p>
-            </div>
+        <div className="bg-white border border-gray-200 rounded-xl px-3.5 py-2.5 shadow-2xs shrink-0 space-y-0.5 text-xs">
+          <div className="text-gray-500 font-semibold">
+            {isCustomTillOnly ? 'M-Pesa Till (Self Only)' : 'M-Pesa Paybill Channel'}
           </div>
+          <div className="font-mono font-black tabular-nums text-gray-900">
+            {isCustomTillOnly ? `Till: ${tillNumber}` : `Paybill: ${paybillNumber} · Acc: Airtime`}
+          </div>
+        </div>
+      </div>
 
-          <div className="p-5 sm:p-7 space-y-6">
-            {/* Radio Setup */}
-            <div className="space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-xs font-extrabold uppercase tracking-wider text-gray-500">
-                  1. Phone Number Setup
-                </div>
-                {!isSafaricomCarrier && (
-                  <button
-                    type="button"
-                    onClick={() => navigateToCarrierForm(AIRTIME_CARRIERS[0])}
-                    className="text-[11px] font-extrabold text-[#0a9f35] hover:underline cursor-pointer"
+      <div className="text-xs font-semibold text-gray-500 mb-2.5">
+        Select a mobile network
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        {AIRTIME_CARRIERS.map((carrier, index) => {
+          const disabledForTillOnly = isCustomTillOnly && carrier.id !== 'safaricom';
+          return (
+            <button
+              key={carrier.id}
+              type="button"
+              disabled={disabledForTillOnly}
+              onClick={() => navigateToCarrierForm(carrier)}
+              className={`group text-left rounded-xl bg-white border ${carrier.accentBorder} p-3.5 shadow-2xs transition-all flex flex-col justify-between min-h-[136px] sm:min-h-[152px] ${
+                index === AIRTIME_CARRIERS.length - 1 ? 'col-span-2 sm:col-span-1' : ''
+              } ${
+                disabledForTillOnly
+                  ? 'opacity-50 cursor-not-allowed'
+                  : 'hover:ring-2 hover:ring-[#0a9f35]/30 hover:shadow-sm cursor-pointer'
+              }`}
+            >
+              <div>
+                <div className="flex items-center gap-2.5 mb-2">
+                  <span
+                    className={`w-8 h-8 rounded-lg ${carrier.accentBg} text-white font-black text-sm flex items-center justify-center shrink-0`}
+                    aria-hidden="true"
                   >
-                    Switch to Safaricom for Self Purchase →
-                  </button>
-                )}
-              </div>
-              <div className="grid grid-cols-1 gap-2.5" role="radiogroup" aria-label="Airtime Phone Setup">
-                <label
-                  className={`flex items-center gap-3 p-3.5 rounded-2xl border transition-all min-h-[52px] ${
-                    isCustomTillOnly
-                      ? 'bg-gray-50 border-gray-200 text-gray-400 cursor-not-allowed opacity-75'
-                      : !effectiveSameNumberMode
-                      ? 'bg-emerald-50/70 border-[#0a9f35] text-gray-900 cursor-pointer'
-                      : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50 cursor-pointer'
-                  }`}
-                >
-                  <input
-                    type="radio"
-                    name="airtimePhoneMode"
-                    disabled={isCustomTillOnly}
-                    checked={!effectiveSameNumberMode}
-                    onChange={() => {
-                      if (isCustomTillOnly) return;
-                      setSameNumberMode(false);
-                    }}
-                    className="w-4 h-4 accent-[#0a9f35] shrink-0"
-                  />
-                  <span className="text-xs sm:text-sm font-bold leading-snug">
-                    {isCustomTillOnly
-                      ? 'Disabled — This store uses Till-only credentials (Buy for Self only)'
-                      : 'Enter different receiving & paying phone numbers (Pay with Safaricom number)'}
+                    {carrier.monogram}
                   </span>
-                </label>
+                  <div className="font-bold text-sm text-gray-900 leading-tight truncate">
+                    {carrier.name}
+                  </div>
+                </div>
+                <div className="text-[11px] text-gray-600 leading-snug line-clamp-2">
+                  {carrier.tagline}
+                </div>
+                <div className={`text-[10px] font-mono font-semibold mt-1.5 tabular-nums ${carrier.accentText}`}>
+                  {carrier.prefixes}
+                </div>
+              </div>
 
-                <label
-                  className={`flex items-center justify-between gap-3 p-3.5 rounded-2xl border transition-all min-h-[52px] ${
-                    !isSafaricomCarrier
-                      ? 'bg-gray-50 border-gray-200 text-gray-400 cursor-not-allowed opacity-75'
-                      : effectiveSameNumberMode
-                      ? 'bg-emerald-50/70 border-[#0a9f35] text-gray-900 cursor-pointer'
-                      : 'bg-white border-gray-200 text-gray-700 hover:bg-gray-50 cursor-pointer'
-                  }`}
+              <div className="pt-2.5 mt-2.5 border-t border-gray-100 flex items-center justify-between gap-2 text-xs font-bold text-[#0a9f35]">
+                <span className="whitespace-nowrap">
+                  {disabledForTillOnly ? 'Till Self Only' : 'Buy Airtime'}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5 shrink-0 transition-transform group-hover:translate-x-0.5" />
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* COMPACT CENTERED AIRTIME PAYMENT FORM MODAL */}
+      {selectedCarrier && stage !== 'carriers' && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto animate-in fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && stage !== 'stk_waiting') {
+              closeAirtimeModal();
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${selectedCarrier.name} Airtime Payment Form`}
+            className="relative w-full max-w-[460px] max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border border-gray-200 shadow-2xl"
+          >
+            {/* Shared Compact Form Header */}
+            <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <span
+                  className={`w-9 h-9 rounded-lg ${selectedCarrier.accentBg} text-white font-black text-sm flex items-center justify-center shrink-0`}
+                  aria-hidden="true"
                 >
-                  <div className="flex items-center gap-3">
-                    <input
-                      type="radio"
-                      name="airtimePhoneMode"
+                  {selectedCarrier.monogram}
+                </span>
+                <div className="min-w-0">
+                  <h2 className="text-base font-bold text-gray-900 truncate">
+                    {selectedCarrier.name} Airtime
+                  </h2>
+                  <p className="text-xs text-gray-500 font-mono tabular-nums truncate">
+                    {resolvedAirtimePaymentMethod === 'till'
+                      ? `Till ${tillNumber} · Buy for Self`
+                      : `Paybill ${paybillNumber} · Acc: Airtime`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeAirtimeModal}
+                aria-label="Close"
+                className="shrink-0 p-1.5 text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* STAGE: AIRTIME PAYMENT FORM */}
+            {stage === 'form' && (
+              <form onSubmit={handlePaySubmit} className="p-5 space-y-4">
+                {/* Phone Setup */}
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-gray-700">Phone Setup</span>
+                    {!isSafaricomCarrier && (
+                      <button
+                        type="button"
+                        onClick={() => navigateToCarrierForm(AIRTIME_CARRIERS[0])}
+                        className="text-[11px] font-semibold text-[#0a9f35] hover:underline cursor-pointer whitespace-nowrap"
+                      >
+                        Switch to Safaricom →
+                      </button>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1 bg-gray-100 p-1 rounded-lg" role="radiogroup" aria-label="Airtime Phone Setup">
+                    <button
+                      type="button"
+                      disabled={isCustomTillOnly}
+                      onClick={() => {
+                        if (isCustomTillOnly) return;
+                        setSameNumberMode(false);
+                      }}
+                      className={`min-h-[38px] px-2 text-xs font-bold rounded-md transition-colors whitespace-nowrap ${
+                        isCustomTillOnly
+                          ? 'text-gray-400 cursor-not-allowed'
+                          : !effectiveSameNumberMode
+                          ? 'bg-[#0a9f35] text-white shadow-2xs cursor-pointer'
+                          : 'text-gray-700 hover:text-black cursor-pointer'
+                      }`}
+                    >
+                      Other Number
+                    </button>
+                    <button
+                      type="button"
                       disabled={!isSafaricomCarrier}
-                      checked={effectiveSameNumberMode}
-                      onChange={() => {
+                      onClick={() => {
                         if (!isSafaricomCarrier) return;
                         setSameNumberMode(true);
                         if (!singlePhone && (recipientPhone || payerPhone)) {
                           setSinglePhone(payerPhone || recipientPhone);
                         }
                       }}
-                      className="w-4 h-4 accent-[#0a9f35] shrink-0"
-                    />
-                    <span className="text-xs sm:text-sm font-bold leading-snug">
-                      Phone number that makes payments is the phone number that receives airtime (For Self)
-                    </span>
+                      className={`min-h-[38px] px-2 text-xs font-bold rounded-md transition-colors whitespace-nowrap ${
+                        !isSafaricomCarrier
+                          ? 'text-gray-400 cursor-not-allowed'
+                          : effectiveSameNumberMode
+                          ? 'bg-[#0a9f35] text-white shadow-2xs cursor-pointer'
+                          : 'text-gray-700 hover:text-black cursor-pointer'
+                      }`}
+                    >
+                      {isSafaricomCarrier ? 'Buy for Self' : 'Self (Safaricom)'}
+                    </button>
                   </div>
-                  <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-emerald-100 text-emerald-800 shrink-0">
-                    Safaricom Only
-                  </span>
-                </label>
-              </div>
-              {!isSafaricomCarrier && (
-                <p className="text-[11px] font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
-                  Buying airtime for self is only available on <strong>Safaricom</strong>. For {selectedCarrier.name}, enter the {selectedCarrier.name} receiving number and a <strong>Safaricom M-Pesa number</strong> to make payment.
-                </p>
-              )}
-            </div>
-
-            {/* Amount */}
-            <div className="space-y-2.5">
-              <label htmlFor="airtime-amount" className="block text-xs font-extrabold uppercase tracking-wider text-gray-500">
-                2. Amount (KSh)
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {PRESET_AMOUNTS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setAmount(String(preset))}
-                    className={`px-3.5 py-2 rounded-xl text-xs font-extrabold border transition-colors cursor-pointer min-h-[40px] ${
-                      Number(amount) === preset
-                        ? 'bg-gray-900 text-white border-gray-900'
-                        : 'bg-gray-50 text-gray-700 border-gray-200 hover:bg-gray-100'
-                    }`}
-                  >
-                    KSh {preset.toLocaleString()}
-                  </button>
-                ))}
-              </div>
-              <input
-                id="airtime-amount"
-                type="number"
-                min={1}
-                step={1}
-                required
-                value={amount}
-                onChange={(e) => setAmount(e.target.value)}
-                placeholder="Enter airtime amount in KSh (e.g. 100)"
-                className="w-full px-4 py-3 rounded-2xl border border-gray-300 text-base font-black text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
-              />
-            </div>
-
-            {/* Phone Inputs: 1 Safaricom field when buying for self, 2 fields (recipient + Safaricom payer) otherwise */}
-            {effectiveSameNumberMode ? (
-              <div className="space-y-1.5">
-                <label htmlFor="airtime-single-phone" className="block text-xs font-extrabold uppercase tracking-wider text-gray-500">
-                  3. Safaricom Phone Number (Receives Airtime &amp; M-Pesa STK Push)
-                </label>
-                <div className="relative">
-                  <PhoneCall className="w-4 h-4 text-gray-400 absolute left-3.5 top-3.5" />
-                  <input
-                    id="airtime-single-phone"
-                    type="tel"
-                    required
-                    value={singlePhone}
-                    onChange={(e) => setSinglePhone(e.target.value)}
-                    placeholder="Safaricom number e.g. 0712345678 or 0112345678"
-                    className="w-full pl-10 pr-4 py-3 rounded-2xl border border-gray-300 text-sm font-bold text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
-                  />
-                </div>
-                {isValidKenyanPhone(singlePhone) && !isSafaricomPhone(singlePhone) && (
-                  <p className="text-[11px] font-bold text-red-600">
-                    Only Safaricom numbers are allowed when buying airtime for self (e.g. 070x, 071x, 072x, 079x, 011x).
-                  </p>
-                )}
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                <div className="space-y-1.5">
-                  <label htmlFor="airtime-recipient-phone" className="block text-xs font-extrabold uppercase tracking-wider text-gray-500">
-                    3. Phone Number to Receive Airtime ({selectedCarrier.name})
-                  </label>
-                  <div className="relative">
-                    <Send className="w-4 h-4 text-emerald-600 absolute left-3.5 top-3.5" />
-                    <input
-                      id="airtime-recipient-phone"
-                      type="tel"
-                      required
-                      value={recipientPhone}
-                      onChange={(e) => setRecipientPhone(e.target.value)}
-                      placeholder={`${selectedCarrier.name} line (e.g. 07...)`}
-                      className="w-full pl-10 pr-4 py-3 rounded-2xl border border-gray-300 text-sm font-bold text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <label htmlFor="airtime-payer-phone" className="block text-xs font-extrabold uppercase tracking-wider text-gray-500">
-                    4. Safaricom Number to Make Payment (M-Pesa STK)
-                  </label>
-                  <div className="relative">
-                    <Smartphone className="w-4 h-4 text-sky-600 absolute left-3.5 top-3.5" />
-                    <input
-                      id="airtime-payer-phone"
-                      type="tel"
-                      required
-                      value={payerPhone}
-                      onChange={(e) => setPayerPhone(e.target.value)}
-                      placeholder="Safaricom number e.g. 0712345678"
-                      className="w-full pl-10 pr-4 py-3 rounded-2xl border border-gray-300 text-sm font-bold text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
-                    />
-                  </div>
-                  {isValidKenyanPhone(payerPhone) && !isSafaricomPhone(payerPhone) && (
-                    <p className="text-[11px] font-bold text-red-600">
-                      Number making payments must be a Safaricom M-Pesa number (e.g. 070x, 071x, 072x, 079x, 011x).
+                  {!isSafaricomCarrier && (
+                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
+                      Buy for Self is Safaricom-only. Enter the {selectedCarrier.name} line and a Safaricom M-Pesa paying number.
                     </p>
                   )}
                 </div>
-              </div>
-            )}
 
-            {/* Paybill Summary + Request Payment Button */}
-            <div className="pt-3 border-t border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-              <div className="text-xs text-gray-600 space-y-0.5">
-                <div>
-                  Paybill <strong className="font-mono text-gray-900">{paybillNumber}</strong> • Account Number{' '}
-                  <strong className="font-mono text-gray-900">Airtime</strong>
+                {/* Amount */}
+                <div className="space-y-1">
+                  <label htmlFor="airtime-amount" className="block text-xs font-semibold text-gray-700">
+                    Amount (KSh)
+                  </label>
+                  <input
+                    id="airtime-amount"
+                    type="number"
+                    min={1}
+                    step={1}
+                    required
+                    value={amount}
+                    onChange={(e) => setAmount(e.target.value)}
+                    placeholder="Enter amount in KSh (e.g. 100)"
+                    className="w-full px-3 py-2.5 rounded-lg border border-gray-300 text-sm font-bold tabular-nums text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
+                  />
                 </div>
-                <div>
-                  You will be directed to the live M-Pesa confirmation page after requesting payment.
-                </div>
-              </div>
 
-              <button
-                type="submit"
-                disabled={isSubmitting}
-                className="w-full sm:w-auto px-7 py-3.5 rounded-2xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-black text-sm shadow-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60 min-h-[48px]"
-              >
-                {isSubmitting ? (
-                  <>
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                    <span>Requesting M-Pesa STK...</span>
-                  </>
+                {/* Phone Inputs */}
+                {effectiveSameNumberMode ? (
+                  <div className="space-y-1">
+                    <label htmlFor="airtime-single-phone" className="block text-xs font-semibold text-gray-700">
+                      Safaricom Phone Number
+                    </label>
+                    <div className="relative">
+                      <PhoneCall className="w-4 h-4 text-gray-400 absolute left-3 top-3" />
+                      <input
+                        id="airtime-single-phone"
+                        type="tel"
+                        required
+                        value={singlePhone}
+                        onChange={(e) => setSinglePhone(e.target.value)}
+                        placeholder="0712345678 or 0112345678"
+                        className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-gray-300 text-sm font-medium text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
+                      />
+                    </div>
+                    {isValidKenyanPhone(singlePhone) && !isSafaricomPhone(singlePhone) && (
+                      <p className="text-[11px] font-semibold text-red-600">
+                        Only Safaricom numbers are allowed when buying airtime for self.
+                      </p>
+                    )}
+                  </div>
                 ) : (
-                  <>
-                    <Radio className="w-4 h-4" />
-                    <span>
-                      Request Payment • KSh {Math.max(0, Math.round(Number(amount) || 0)).toLocaleString()}
-                    </span>
-                  </>
+                  <div className="space-y-3">
+                    <div className="space-y-1">
+                      <label htmlFor="airtime-recipient-phone" className="block text-xs font-semibold text-gray-700">
+                        Phone Number to Receive ({selectedCarrier.name})
+                      </label>
+                      <div className="relative">
+                        <Send className="w-4 h-4 text-emerald-600 absolute left-3 top-3" />
+                        <input
+                          id="airtime-recipient-phone"
+                          type="tel"
+                          required
+                          value={recipientPhone}
+                          onChange={(e) => setRecipientPhone(e.target.value)}
+                          placeholder={`${selectedCarrier.name} line (e.g. 07...)`}
+                          className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-gray-300 text-sm font-medium text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="space-y-1">
+                      <label htmlFor="airtime-payer-phone" className="block text-xs font-semibold text-gray-700">
+                        Safaricom M-Pesa Paying Number
+                      </label>
+                      <div className="relative">
+                        <Smartphone className="w-4 h-4 text-sky-600 absolute left-3 top-3" />
+                        <input
+                          id="airtime-payer-phone"
+                          type="tel"
+                          required
+                          value={payerPhone}
+                          onChange={(e) => setPayerPhone(e.target.value)}
+                          placeholder="0712345678"
+                          className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-gray-300 text-sm font-medium text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
+                        />
+                      </div>
+                      {isValidKenyanPhone(payerPhone) && !isSafaricomPhone(payerPhone) && (
+                        <p className="text-[11px] font-semibold text-red-600">
+                          Number making payments must be a Safaricom M-Pesa number.
+                        </p>
+                      )}
+                    </div>
+                  </div>
                 )}
-              </button>
-            </div>
-          </div>
-        </form>
-      </section>
-    );
-  }
 
-  // ============================================================================
-  // PAGE 3: DEDICATED CIRCULAR SPINNER CONFIRMATION PAGE (Backend Verification)
-  // ============================================================================
-  if (stage === 'stk_waiting') {
-    return (
-      <section className="py-6 sm:py-8 w-full">
-        <div className="bg-white rounded-2xl border border-gray-200 shadow-xs p-6 sm:p-10 text-center space-y-6 w-full">
-          {/* True Circular Spinner */}
-          <div className="flex flex-col items-center justify-center gap-3 pt-2">
-            <div className="relative w-24 h-24 flex items-center justify-center">
-              <div
-                className="w-24 h-24 rounded-full border-[5px] border-emerald-100 border-t-[#0a9f35] border-r-[#0a9f35] animate-spin"
-                role="progressbar"
-                aria-label="Confirming real M-Pesa payment with backend"
-              />
-              <div className="absolute inset-0 flex items-center justify-center">
-                <span className="font-mono text-xs font-black text-[#0a9f35]">
-                  {formatCountdown(countdown)}
-                </span>
-              </div>
-            </div>
+                <div className="pt-2 border-t border-gray-100 space-y-2.5">
+                  <p className="text-[11px] text-gray-500 text-center">
+                    You will receive a live M-Pesa confirmation prompt after submitting.
+                  </p>
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full min-h-[44px] px-4 py-2.5 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {isSubmitting ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                        <span>Requesting M-Pesa STK...</span>
+                      </>
+                    ) : (
+                      <>
+                        <Radio className="w-4 h-4" />
+                        <span className="tabular-nums">
+                          {Number(amount) > 0
+                            ? `Pay KSh ${Math.round(Number(amount)).toLocaleString()}`
+                            : 'Pay Airtime'}
+                        </span>
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={navigateToCarrierGrid}
+                    className="w-full py-2 text-xs font-semibold text-gray-500 hover:text-gray-900 cursor-pointer"
+                  >
+                    Change Network
+                  </button>
+                </div>
+              </form>
+            )}
 
-            <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 border border-emerald-200 text-[#0a9f35] text-[11px] font-black uppercase tracking-wider">
-              <span className="w-2 h-2 rounded-full bg-[#0a9f35] animate-pulse" />
-              Confirming Real Payment from Backend
-            </span>
-          </div>
+            {/* STAGE: CONFIRMATION SPINNER */}
+            {stage === 'stk_waiting' && (
+              <div className="p-5 sm:p-6 text-center space-y-4">
+                <div className="flex flex-col items-center justify-center gap-2.5">
+                  <div className="relative w-20 h-20 flex items-center justify-center">
+                    <div
+                      className="w-20 h-20 rounded-full border-4 border-emerald-100 border-t-[#0a9f35] border-r-[#0a9f35] animate-spin"
+                      role="progressbar"
+                      aria-label="Confirming real M-Pesa payment with backend"
+                    />
+                    <div className="absolute inset-0 flex items-center justify-center">
+                      <span className="font-mono tabular-nums text-xs font-bold text-[#0a9f35]">
+                        {formatCountdown(countdown)}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-xs font-semibold text-[#0a9f35]">
+                    Confirming payment with Safaricom
+                  </p>
+                </div>
 
-          <div className="space-y-1.5">
-            <h1 className="text-xl sm:text-2xl font-black text-gray-900">
-              Enter Your M-Pesa PIN on Phone
-            </h1>
-            <p className="text-sm text-gray-600 leading-relaxed">
-              An M-Pesa Paybill prompt was sent to{' '}
-              <strong className="font-mono text-gray-900">{maskPhoneNumber(activePayerDisplay)}</strong> for{' '}
-              <strong className="text-gray-900">KSh {activePaidAmount.toLocaleString()}</strong> (
-              {selectedCarrier.name} Airtime to{' '}
-              <strong className="font-mono text-gray-900">{maskPhoneNumber(activeRecipientDisplay)}</strong>).
-            </p>
-            <p className="text-xs text-gray-500">
-              Waiting for Safaricom M-Pesa callback confirmation before issuing Instalipa airtime.
-            </p>
-          </div>
+                <div className="space-y-1">
+                  <h3 className="text-base font-bold text-gray-900">
+                    Enter Your M-Pesa PIN on Phone
+                  </h3>
+                  <p className="text-xs text-gray-600 leading-relaxed">
+                    Prompt sent to{' '}
+                    <strong className="font-mono text-gray-900">{maskPhoneNumber(activePayerDisplay)}</strong> for{' '}
+                    <strong className="tabular-nums text-gray-900">KSh {activePaidAmount.toLocaleString()}</strong> ({selectedCarrier.name} Airtime to{' '}
+                    <strong className="font-mono text-gray-900">{maskPhoneNumber(activeRecipientDisplay)}</strong>).
+                  </p>
+                </div>
 
-          {isOffline && (
-            <div className="bg-amber-50 border border-amber-300 rounded-2xl px-4 py-3 text-xs font-semibold text-amber-900">
-              Internet connection interrupted. As soon as your connection returns, we will automatically check Safaricom servers and complete your airtime if paid.
-            </div>
-          )}
+                {isOffline && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs font-semibold text-amber-900">
+                    Connection interrupted. We will re-check Safaricom automatically once back online.
+                  </div>
+                )}
 
-          {/* Real-Time Progress Bar */}
-          <div className="w-full bg-gray-100 h-2 rounded-full overflow-hidden">
-            <div
-              className="h-full bg-[#0a9f35] transition-all duration-700"
-              style={{ width: `${Math.max(4, 100 - progressPercent)}%` }}
-            />
-          </div>
+                <div className="w-full bg-gray-100 h-1.5 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-[#0a9f35] transition-all duration-700"
+                    style={{ width: `${Math.max(4, 100 - progressPercent)}%` }}
+                  />
+                </div>
 
-          <div className="bg-gray-50 rounded-2xl border border-gray-200 p-4 text-xs space-y-2 text-left">
-            <div className="flex justify-between">
-              <span className="text-gray-500">Network</span>
-              <span className="font-black text-gray-900">{selectedCarrier.name} Airtime</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">Paybill Number</span>
-              <span className="font-mono font-black text-gray-900">{paybillNumber}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">Account Number</span>
-              <span className="font-mono font-black text-[#0a9f35]">Airtime</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">Amount</span>
-              <span className="font-black text-gray-900">KSh {activePaidAmount.toLocaleString()}</span>
-            </div>
-          </div>
+                <div className="bg-gray-50 rounded-xl border border-gray-200 p-3 text-xs space-y-1.5 text-left tabular-nums">
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">Network</span>
+                    <span className="font-semibold text-gray-900">{selectedCarrier.name} Airtime</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">Channel</span>
+                    <span className="font-mono font-semibold text-gray-900">
+                      {resolvedAirtimePaymentMethod === 'till' ? `Till ${tillNumber}` : `Paybill ${paybillNumber} · Airtime`}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">Amount</span>
+                    <span className="font-bold text-gray-900">KSh {activePaidAmount.toLocaleString()}</span>
+                  </div>
+                </div>
 
-          <div className="flex flex-col sm:flex-row gap-2.5 justify-center pt-1">
-            <button
-              type="button"
-              disabled={isCheckingNow}
-              onClick={async () => {
-                setIsCheckingNow(true);
-                const finished = await pollOnce(true);
-                setIsCheckingNow(false);
-                if (!finished) {
-                  onShowToast('Still awaiting Safaricom M-Pesa callback confirmation.');
-                }
-              }}
-              className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-extrabold text-[#0a9f35] cursor-pointer min-h-[44px] disabled:opacity-60"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isCheckingNow ? 'animate-spin' : ''}`} />
-              <span>{isCheckingNow ? 'Checking Backend...' : 'I Have Entered PIN — Check Status'}</span>
-            </button>
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    disabled={isCheckingNow}
+                    onClick={async () => {
+                      setIsCheckingNow(true);
+                      const finished = await pollOnce(true);
+                      setIsCheckingNow(false);
+                      if (!finished) {
+                        onShowToast('Still awaiting Safaricom M-Pesa callback confirmation.');
+                      }
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold text-[#0a9f35] cursor-pointer min-h-[42px] disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isCheckingNow ? 'animate-spin' : ''}`} />
+                    <span>{isCheckingNow ? 'Checking...' : 'I Have Entered PIN — Check Status'}</span>
+                  </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                if (orderId) {
-                  updateOrderStatus(orderId, 'cancelled', undefined, 'Airtime STK push cancelled by customer').catch(() => {});
-                }
-                setFailureDetail('Payment request cancelled.');
-                setStage('cancelled');
-              }}
-              className="px-5 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-xs font-bold text-gray-700 cursor-pointer min-h-[44px]"
-            >
-              Cancel Payment Request
-            </button>
-          </div>
-        </div>
-      </section>
-    );
-  }
-
-  // ============================================================================
-  // PAGE 4A: COMPLETED RECEIPT PAGE
-  // ============================================================================
-  if (stage === 'completed') {
-    return (
-      <section className="py-6 sm:py-8 w-full">
-        <div className="bg-white rounded-2xl border border-emerald-200 shadow-xs p-6 sm:p-10 space-y-5 w-full">
-          <div className="flex items-center gap-3">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-100 text-[#0a9f35] flex items-center justify-center shrink-0">
-              <CheckCircle2 className="w-7 h-7" />
-            </div>
-            <div>
-              <h2 className="text-xl font-black text-gray-900">Airtime Payment Confirmed</h2>
-              <p className="text-xs text-gray-600">
-                M-Pesa Paybill payment verified and Instalipa airtime instructions triggered.
-              </p>
-            </div>
-          </div>
-
-          <div className="bg-gray-50 rounded-2xl border border-gray-200 p-4 space-y-2 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="text-gray-500">Order ID (M-Pesa Code)</span>
-              <div className="flex items-center gap-1.5">
-                <span className="font-mono font-black text-gray-900 text-sm">{orderId || mpesaRef}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard.writeText(orderId || mpesaRef);
-                    onShowToast('Order ID copied!');
-                  }}
-                  className="p-1 text-gray-500 hover:text-gray-900 cursor-pointer"
-                  title="Copy Order ID"
-                >
-                  <Copy className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">Network</span>
-              <span className="font-bold text-gray-900">{selectedCarrier.name} Airtime</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">Amount Paid &amp; Instructed</span>
-              <span className="font-black text-[#0a9f35]">
-                KSh {(airtimeDispatchedAmount || activePaidAmount).toLocaleString()}
-              </span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">Recipient Phone</span>
-              <span className="font-mono font-bold text-gray-900">{maskPhoneNumber(activeRecipientDisplay)}</span>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-gray-500">Payment Channel</span>
-              <span className="font-mono font-bold text-gray-800">Paybill {paybillNumber} • Acc: Airtime</span>
-            </div>
-            <div className="pt-2 border-t border-gray-200 flex items-center justify-between">
-              <span className="text-gray-500 flex items-center gap-1">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#0a9f35]" />
-                <span>Instalipa / Instapay Status</span>
-              </span>
-              <span
-                className={`font-black uppercase px-2 py-0.5 rounded text-[10px] ${
-                  airtimeStatus === 'dispatched'
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : airtimeStatus === 'failed'
-                    ? 'bg-red-100 text-red-800'
-                    : 'bg-amber-100 text-amber-800'
-                }`}
-              >
-                {airtimeStatus}
-              </span>
-            </div>
-            {airtimeDispatchRef && (
-              <div className="flex justify-between">
-                <span className="text-gray-500">Instalipa Dispatch Ref</span>
-                <span className="font-mono font-bold text-gray-900">{airtimeDispatchRef}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (orderId) {
+                        updateOrderStatus(orderId, 'cancelled', undefined, 'Airtime STK push cancelled by customer').catch(() => {});
+                      }
+                      setFailureDetail('Payment request cancelled.');
+                      setStage('cancelled');
+                    }}
+                    className="w-full px-4 py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-xs font-semibold text-gray-700 cursor-pointer min-h-[40px]"
+                  >
+                    Cancel Payment Request
+                  </button>
+                </div>
               </div>
             )}
-            {airtimeDispatchMessage && (
-              <div className="text-[11px] text-gray-700 bg-white border border-gray-200 rounded-xl p-2.5 mt-1">
-                {airtimeDispatchMessage}
+
+            {/* STAGE: COMPLETED RECEIPT */}
+            {stage === 'completed' && (
+              <div className="p-5 sm:p-6 space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="w-11 h-11 rounded-xl bg-emerald-100 text-[#0a9f35] flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-6 h-6" />
+                  </div>
+                  <div>
+                    <h3 className="text-base font-bold text-gray-900">Airtime Payment Confirmed</h3>
+                    <p className="text-xs text-gray-600">
+                      Payment verified and airtime dispatch triggered.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="bg-gray-50 rounded-xl border border-gray-200 p-3.5 space-y-2 text-xs tabular-nums">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-gray-500">Order ID</span>
+                    <div className="flex items-center gap-1">
+                      <span className="font-mono font-bold text-gray-900">{orderId || mpesaRef}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(orderId || mpesaRef);
+                          onShowToast('Order ID copied!');
+                        }}
+                        className="p-1 text-gray-500 hover:text-gray-900 cursor-pointer"
+                        title="Copy Order ID"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">Network</span>
+                    <span className="font-semibold text-gray-900">{selectedCarrier.name} Airtime</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">Amount</span>
+                    <span className="font-bold text-[#0a9f35]">
+                      KSh {(airtimeDispatchedAmount || activePaidAmount).toLocaleString()}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-gray-500">Recipient</span>
+                    <span className="font-mono font-semibold text-gray-900">{maskPhoneNumber(activeRecipientDisplay)}</span>
+                  </div>
+                  <div className="pt-2 border-t border-gray-200 flex items-center justify-between">
+                    <span className="text-gray-500 flex items-center gap-1">
+                      <ShieldCheck className="w-3.5 h-3.5 text-[#0a9f35]" />
+                      <span>Dispatch Status</span>
+                    </span>
+                    <span
+                      className={`font-bold capitalize ${
+                        airtimeStatus === 'dispatched'
+                          ? 'text-emerald-700'
+                          : airtimeStatus === 'failed'
+                          ? 'text-red-700'
+                          : 'text-amber-700'
+                      }`}
+                    >
+                      {airtimeStatus}
+                    </span>
+                  </div>
+                  {airtimeDispatchRef && (
+                    <div className="flex justify-between">
+                      <span className="text-gray-500">Dispatch Ref</span>
+                      <span className="font-mono font-semibold text-gray-900">{airtimeDispatchRef}</span>
+                    </div>
+                  )}
+                  {airtimeDispatchMessage && (
+                    <p className="text-[11px] text-gray-600 pt-1">{airtimeDispatchMessage}</p>
+                  )}
+                </div>
+
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={navigateToCarrierGrid}
+                    className="flex-1 py-2.5 px-3 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white font-bold text-xs cursor-pointer min-h-[42px]"
+                  >
+                    Buy More
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onBack}
+                    className="flex-1 py-2.5 px-3 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold text-xs cursor-pointer min-h-[42px]"
+                  >
+                    Back to Bundles
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* STAGE: CANCELLED / INSUFFICIENT FUNDS / TIMEOUT */}
+            {(stage === 'cancelled' || stage === 'insufficient_funds' || stage === 'timeout') && (
+              <div className="p-5 sm:p-6 text-center space-y-3.5">
+                <div className="mx-auto w-11 h-11 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center">
+                  <AlertTriangle className="w-5 h-5" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-base font-bold text-gray-900">
+                    {stage === 'insufficient_funds'
+                      ? 'Insufficient M-Pesa Balance'
+                      : stage === 'timeout'
+                      ? 'Confirmation Timed Out'
+                      : 'Payment Cancelled'}
+                  </h3>
+                  <p className="text-xs text-gray-600 leading-relaxed">
+                    {failureDetail || 'Payment was not completed. No airtime was deducted or sent.'}
+                  </p>
+                </div>
+                {isOffline && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-[11px] font-semibold text-amber-900">
+                    Waiting for internet reconnection to re-verify your payment with Safaricom.
+                  </div>
+                )}
+                <div className="space-y-2 pt-1">
+                  {checkoutRequestId && (
+                    <button
+                      type="button"
+                      disabled={isCheckingNow}
+                      onClick={() => reconcileAirtimeWithSafaricomNow(false)}
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-bold cursor-pointer min-h-[42px] disabled:opacity-60"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isCheckingNow ? 'animate-spin' : ''}`} />
+                      <span>{isCheckingNow ? 'Checking Safaricom...' : 'Already Paid? Check Status'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={resetToForm}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-gray-900 hover:bg-black text-white text-xs font-bold cursor-pointer min-h-[42px]"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>Try Again</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={navigateToCarrierGrid}
+                    className="w-full py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-semibold cursor-pointer min-h-[40px]"
+                  >
+                    Choose Another Network
+                  </button>
+                </div>
               </div>
             )}
           </div>
-
-          <div className="flex flex-col sm:flex-row gap-2.5">
-            <button
-              type="button"
-              onClick={navigateToCarrierGrid}
-              className="flex-1 py-3 px-4 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-black text-xs cursor-pointer min-h-[44px]"
-            >
-              Buy More Airtime
-            </button>
-            <button
-              type="button"
-              onClick={onBack}
-              className="flex-1 py-3 px-4 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-800 font-bold text-xs cursor-pointer min-h-[44px]"
-            >
-              Back to Bundles
-            </button>
-          </div>
         </div>
-      </section>
-    );
-  }
-
-  // ============================================================================
-  // PAGE 4B: CANCELLED / INSUFFICIENT FUNDS / TIMEOUT PAGE
-  // ============================================================================
-  return (
-    <section className="py-6 sm:py-8 w-full">
-      <div className="bg-white rounded-2xl border border-amber-200 shadow-xs p-6 sm:p-10 text-center space-y-4 w-full">
-        <div className="mx-auto w-12 h-12 rounded-2xl bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center">
-          <AlertTriangle className="w-6 h-6" />
-        </div>
-        <h2 className="text-lg font-black text-gray-900">
-          {stage === 'insufficient_funds'
-            ? 'Insufficient M-Pesa Balance'
-            : stage === 'timeout'
-            ? 'Confirmation Timed Out'
-            : 'Payment Cancelled'}
-        </h2>
-        <p className="text-xs text-gray-600 leading-relaxed">
-          {failureDetail || 'Payment was not completed. No airtime was deducted or sent.'}
-        </p>
-        {isOffline && (
-          <div className="bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 text-[11px] font-semibold text-amber-900">
-            Waiting for internet reconnection to re-verify your payment with Safaricom servers.
-          </div>
-        )}
-        <div className="flex flex-wrap gap-2.5 justify-center pt-1">
-          {checkoutRequestId && (
-            <button
-              type="button"
-              disabled={isCheckingNow}
-              onClick={() => reconcileAirtimeWithSafaricomNow(false)}
-              className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-black cursor-pointer min-h-[44px] disabled:opacity-60"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isCheckingNow ? 'animate-spin' : ''}`} />
-              <span>{isCheckingNow ? 'Checking Safaricom...' : 'Already Paid? Check Safaricom Status'}</span>
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={resetToForm}
-            className="inline-flex items-center gap-1.5 px-5 py-2.5 rounded-xl bg-gray-900 hover:bg-black text-white text-xs font-black cursor-pointer min-h-[44px]"
-          >
-            <RefreshCw className="w-3.5 h-3.5" />
-            <span>Try Again</span>
-          </button>
-          <button
-            type="button"
-            onClick={navigateToCarrierGrid}
-            className="px-5 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-bold cursor-pointer min-h-[44px]"
-          >
-            Choose Another Network
-          </button>
-        </div>
-      </div>
+      )}
     </section>
   );
 };

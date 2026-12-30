@@ -1821,25 +1821,39 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
 
   return (
     <div
+      onClick={(e) => {
+        if (e.target === e.currentTarget && signupStep !== 'subscription') {
+          handleCloseAndClear();
+        }
+      }}
       style={{
         position: 'fixed',
         inset: 0,
         zIndex: 9999,
         display: 'flex',
-        flexDirection: 'column',
-        backgroundColor: '#ffffff',
+        alignItems: 'center',
+        justifyContent: 'center',
+        backgroundColor: 'rgba(2, 6, 23, 0.5)',
+        backdropFilter: 'blur(2px)',
         margin: 0,
-        padding: 0,
+        padding: '16px',
         overflowY: 'auto',
         fontFamily: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif',
       }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
         style={{
           background: '#ffffff',
-          padding: '28px 24px',
+          padding: '24px',
           width: '100%',
-          minHeight: '100dvh',
+          maxWidth: '500px',
+          maxHeight: '90dvh',
+          overflowY: 'auto',
+          borderRadius: '16px',
+          border: '1px solid #e5e7eb',
+          boxShadow: '0 25px 50px -12px rgba(0, 0, 0, 0.25)',
           position: 'relative',
           boxSizing: 'border-box',
         }}

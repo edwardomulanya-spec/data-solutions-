@@ -272,6 +272,7 @@ export async function upsertAccountLookup(params: {
   email?: string | null;
   authEmail?: string | null;
   phone?: string | null;
+  bearerToken?: string | null;
 }): Promise<void> {
   const uid = String(params.uid || '').trim();
   if (!uid) return;
@@ -292,7 +293,8 @@ export async function upsertAccountLookup(params: {
         active: true,
         updatedAt: tsObj,
       },
-      true
+      true,
+      params.bearerToken
     ).catch(() => {});
   }
 
@@ -307,7 +309,8 @@ export async function upsertAccountLookup(params: {
         active: true,
         updatedAt: tsObj,
       },
-      true
+      true,
+      params.bearerToken
     ).catch(() => {});
   }
 }
@@ -316,6 +319,7 @@ export async function deleteAccountLookup(params: {
   type: 'email' | 'phone';
   value: string;
   uid?: string | null;
+  bearerToken?: string | null;
 }): Promise<void> {
   const cleanVal =
     params.type === 'email'
@@ -325,27 +329,34 @@ export async function deleteAccountLookup(params: {
   const docId = buildLookupDocId(params.type, cleanVal);
   try {
     if (params.uid) {
-      const existing = await fsGetDoc('account_lookups', docId);
+      const existing = await fsGetDoc('account_lookups', docId, params.bearerToken);
       if (existing.exists && existing.data?.uid !== params.uid && existing.data?.active !== false) {
         return;
       }
     }
-    await fsDeleteDoc('account_lookups', docId);
+    await fsDeleteDoc('account_lookups', docId, params.bearerToken);
   } catch {
     // Ignore delete errors
   }
 }
 
-export async function deleteAllAccountLookupsForUid(uid: string): Promise<void> {
+export async function deleteAllAccountLookupsForUid(
+  uid: string,
+  bearerToken?: string | null
+): Promise<void> {
   const cleanUid = String(uid || '').trim();
   if (!cleanUid) return;
   try {
-    const rows = await fsRunQuery('account_lookups', {
-      filters: [{ field: 'uid', op: '==', value: cleanUid }],
-      limitCount: 20,
-    });
+    const rows = await fsRunQuery(
+      'account_lookups',
+      {
+        filters: [{ field: 'uid', op: '==', value: cleanUid }],
+        limitCount: 20,
+      },
+      bearerToken
+    );
     for (const r of rows) {
-      await fsDeleteDoc('account_lookups', r.id).catch(() => {});
+      await fsDeleteDoc('account_lookups', r.id, bearerToken).catch(() => {});
     }
   } catch {
     // Ignore delete errors

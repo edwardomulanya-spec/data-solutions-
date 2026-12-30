@@ -664,29 +664,59 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
-      <div className="relative w-full h-full overflow-y-auto bg-white p-5 sm:p-8 flex flex-col">
-        {/* Close Button */}
-        <button
-          type="button"
-          onClick={handleModalClose}
-          className="absolute top-4 right-4 p-2 text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded-xl transition-colors cursor-pointer z-10"
-          aria-label="Close"
-        >
-          <X className="w-5 h-5" />
-        </button>
-
-        {orderStage !== 'input' && (
-          <div className="text-[#0a9f35] text-base font-bold text-center mb-2 pr-4">
-            M-PESA EXPRESS
+    <div
+      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto animate-in fade-in"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && orderStage !== 'stk_waiting') {
+          handleModalClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={`Purchase ${bundle.name}`}
+        className="relative w-full max-w-[440px] max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border border-gray-200 shadow-2xl p-5 sm:p-6 flex flex-col"
+      >
+        {/* Compact Form Header */}
+        <div className="flex items-start justify-between gap-3 pb-3 mb-3 border-b border-gray-100">
+          <div className="min-w-0">
+            <h3 className="text-base font-bold text-gray-900 leading-snug truncate">
+              {orderStage === 'input' ? bundle.name : 'M-Pesa Express'}
+            </h3>
+            <div className="flex items-center gap-1.5 text-xs text-gray-500 mt-0.5 tabular-nums">
+              {orderStage === 'input' ? (
+                <>
+                  <span>{bundle.networkName || bundle.offerCategory || 'Offer'}</span>
+                  {bundle.validity && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span>{bundle.validity}</span>
+                    </>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span className="font-semibold text-[#0a9f35]">KES {finalPrice.toLocaleString()}</span>
+                </>
+              ) : (
+                <span>{bundle.name} · KES {finalPrice.toLocaleString()}</span>
+              )}
+            </div>
           </div>
-        )}
+          <button
+            type="button"
+            onClick={handleModalClose}
+            className="shrink-0 p-1.5 text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer"
+            aria-label="Close"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
 
-        {/* STAGE 1: COMPACT MOBILE PAYMENT FORM */}
+        {/* STAGE 1: COMPACT PAYMENT FORM */}
         {orderStage === 'input' && (
-          <div className="pt-5">
+          <div>
             {/* 1. Buy for Self / Gift a Friend Switch Buttons */}
-            <div className="grid grid-cols-2 gap-1 bg-gray-100 p-1 rounded-lg mb-2.5">
+            <div className="grid grid-cols-2 gap-1 bg-gray-100 p-1 rounded-lg mb-3">
               <button
                 type="button"
                 id="btn-self"

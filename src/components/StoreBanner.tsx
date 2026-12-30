@@ -3773,12 +3773,26 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
 
       {/* ================= MODAL: RENEW SUBSCRIPTION VIA M-PESA STK PUSH ================= */}
       {renewModalOpen && (
-        <div className="fixed inset-0 z-50 w-full h-[100dvh] bg-white flex flex-col overflow-hidden text-gray-900 animate-in fade-in">
-          <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto text-gray-900 animate-in fade-in"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && renewStatus !== 'waiting') {
+              setRenewModalOpen(false);
+              setRenewStatus('input');
+              setRenewOrderId(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Renew or Upgrade Store Plan"
+            className="relative w-full max-w-[460px] max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border border-gray-200 shadow-2xl p-5 sm:p-6 space-y-4"
+          >
             <div className="flex items-center justify-between border-b border-gray-100 pb-3">
               <div>
-                <h4 className="text-base font-black text-gray-900">Renew or Upgrade Store Plan</h4>
-                <p className="text-xs text-gray-500">{currentStore.name} • M-Pesa Paybill STK Push</p>
+                <h4 className="text-base font-bold text-gray-900">Renew or Upgrade Store Plan</h4>
+                <p className="text-xs text-gray-500">{currentStore.name} · M-Pesa Paybill STK Push</p>
               </div>
               <button
                 type="button"

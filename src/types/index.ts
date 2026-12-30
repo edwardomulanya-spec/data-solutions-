@@ -412,8 +412,10 @@ export interface PermissionMap {
 
 export interface UserProfile {
   uid: string;
+  internalId?: string;
   email: string;
   authEmail?: string | null;
+  authProvider?: string | null;
   displayName: string;
   photoURL?: string | null;
   status: UserApprovalStatus;
@@ -422,6 +424,8 @@ export interface UserProfile {
   accountIntent?: 'store_owner' | 'agent' | 'customer';
   storeId?: string | null;
   storeSlug?: string | null;
+  storeNumber?: string | null;
+  lastLoginAt?: any;
   approvedAt?: any;
   approvedBy?: string | null;
   rejectedAt?: any;

@@ -204,6 +204,11 @@
           "description": "Firebase Auth UID",
           "maxLength": 128
         },
+        "internalId": {
+          "type": "string",
+          "description": "System-generated internal account ID",
+          "maxLength": 64
+        },
         "email": {
           "type": "string",
           "description": "User login email address",
@@ -214,6 +219,11 @@
           "description": "Underlying Firebase Auth credential email",
           "maxLength": 128
         },
+        "authProvider": {
+          "type": "string",
+          "description": "Firebase Auth sign-in provider identifier",
+          "maxLength": 64
+        },
         "phone": {
           "type": "string",
           "description": "User phone number",
@@ -222,7 +232,7 @@
         "displayName": {
           "type": "string",
           "description": "User full name",
-          "maxLength": 100
+          "maxLength": 128
         },
         "photoURL": {
           "type": "string",
@@ -238,6 +248,25 @@
           "type": "string",
           "description": "Role identifier",
           "maxLength": 50
+        },
+        "storeId": {
+          "type": "string",
+          "description": "Linked vendor store ID if store owner",
+          "maxLength": 128
+        },
+        "storeSlug": {
+          "type": "string",
+          "description": "Linked vendor store slug if store owner",
+          "maxLength": 128
+        },
+        "storeNumber": {
+          "type": "string",
+          "description": "Linked vendor store number if store owner",
+          "maxLength": 64
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "description": "Timestamp of most recent sign-in"
         },
         "referralCode": {
           "type": "string",
@@ -734,13 +763,16 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "recipientEmail": { "type": "string", "maxLength": 128 },
         "title": { "type": "string", "maxLength": 150 },
         "message": { "type": "string", "maxLength": 1000 },
         "type": { "type": "string", "enum": ["success", "info", "warning", "error"] },
         "category": { "type": "string", "maxLength": 64 },
-        "read": { "type": "boolean" }
+        "read": { "type": "boolean" },
+        "isRead": { "type": "boolean" }
       },
-      "required": ["uid", "title", "message", "read"]
+      "required": ["title", "message"]
     },
     "VoucherCode": {
       "title": "VoucherCode",

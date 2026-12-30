@@ -641,9 +641,12 @@ export async function dispatchUserNotificationAndEmail(params: {
     emailError = emailRes.error;
   }
 
+  const ownerUid = params.uid ? String(params.uid).trim() : null;
+  const nowTs = isoToTimestampObj(nowIso);
   const doc = {
     id: notifId,
-    userId: params.uid || null,
+    uid: ownerUid,
+    userId: ownerUid,
     recipientEmail: params.recipientEmail ? String(params.recipientEmail).trim().toLowerCase() : null,
     title: params.title,
     message: params.message,
@@ -655,9 +658,11 @@ export async function dispatchUserNotificationAndEmail(params: {
     ctaLabel: params.ctaLabel || null,
     ctaUrl: sanitizeHttpUrlForEmail(params.ctaUrl),
     emailSent,
+    read: false,
     isRead: false,
     metadata: params.metadata || null,
-    createdAt: isoToTimestampObj(nowIso),
+    createdAt: nowTs,
+    updatedAt: nowTs,
   };
 
   try {

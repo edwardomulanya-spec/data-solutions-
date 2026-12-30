@@ -1,7 +1,4 @@
 import crypto from 'crypto';
-import fs from 'fs';
-import os from 'os';
-import path from 'path';
 import type { IncomingMessage, ServerResponse } from 'http';
 import {
   dbGetDoc,
@@ -84,18 +81,6 @@ export const DEFAULT_TILL_NUMBER = '4979027';
 export const DEFAULT_PAYBILL_NUMBER = '1446558';
 export const DEFAULT_INSTALIPA_API_URL = 'https://api.instalipa.co.ke/api/v1/airtime/purchase';
 export const INSTALIPA_CONFIG_DOC_ID = 'instalipa_config';
-
-function resolveWritableRuntimeFile(filename: string): string {
-  const localPath = path.join(process.cwd(), filename);
-  try {
-    fs.accessSync(process.cwd(), fs.constants.W_OK);
-    return localPath;
-  } catch {
-    return path.join(os.tmpdir(), filename);
-  }
-}
-
-const INSTALIPA_RUNTIME_FILE = resolveWritableRuntimeFile('.instalipa-runtime.json');
 
 export interface VercelEnvKeyDescriptor {
   key: string;
@@ -1481,32 +1466,13 @@ function getEnvInstalipaConfig(): InstalipaRuntimeConfig {
   };
 }
 
-function saveInstalipaRuntimeCache(cfg: InstalipaRuntimeConfig): void {
+function setInstalipaMemoryCache(cfg: InstalipaRuntimeConfig): void {
   INSTALIPA_RUNTIME_CONFIG = cfg;
-  try {
-    fs.writeFileSync(INSTALIPA_RUNTIME_FILE, JSON.stringify(cfg, null, 2), { mode: 0o600 });
-  } catch {
-    // Ignore on read-only serverless filesystems
-  }
 }
 
-function loadInstalipaDiskCache(): InstalipaRuntimeConfig | null {
+async function resolveInstalipaConfig(firebaseToken?: string | null): Promise<InstalipaRuntimeConfig> {
   try {
-    if (!fs.existsSync(INSTALIPA_RUNTIME_FILE)) return null;
-    const raw = fs.readFileSync(INSTALIPA_RUNTIME_FILE, 'utf8');
-    const parsed = JSON.parse(raw);
-    if (parsed && parsed.keyId === INSTALIPA_CONFIG_DOC_ID) {
-      return parsed as InstalipaRuntimeConfig;
-    }
-  } catch {
-    // Ignore
-  }
-  return null;
-}
-
-async function resolveInstalipaConfig(_firebaseToken?: string | null): Promise<InstalipaRuntimeConfig> {
-  try {
-    const snap = await dbGetDoc('api_keys', INSTALIPA_CONFIG_DOC_ID, null, { system: true }).catch(() => null);
+    const snap = await dbGetDoc('api_keys', INSTALIPA_CONFIG_DOC_ID, firebaseToken || null, { system: true }).catch(() => null);
     if (snap?.exists && snap.data) {
       const d = snap.data;
       const loaded: InstalipaRuntimeConfig = {
@@ -1532,12 +1498,6 @@ async function resolveInstalipaConfig(_firebaseToken?: string | null): Promise<I
 
   if (INSTALIPA_RUNTIME_CONFIG && (INSTALIPA_RUNTIME_CONFIG.apiKey || INSTALIPA_RUNTIME_CONFIG.secretKey)) {
     return INSTALIPA_RUNTIME_CONFIG;
-  }
-
-  const disk = loadInstalipaDiskCache();
-  if (disk && (disk.apiKey || disk.secretKey)) {
-    INSTALIPA_RUNTIME_CONFIG = disk;
-    return disk;
   }
 
   return getEnvInstalipaConfig();
@@ -3609,6 +3569,7 @@ export async function handleApiV1Request(
       let resolvedDisplayName: string | undefined;
       let resolvedPhotoUrl: string | null = null;
       let resolvedProvider = 'password';
+      let verifiedBearerToken: string | null = null;
 
       if (firebaseIdTokenBody) {
         try {
@@ -3619,24 +3580,31 @@ export async function handleApiV1Request(
           resolvedDisplayName = verifiedFb.name;
           resolvedPhotoUrl = verifiedFb.picture || null;
           resolvedProvider = verifiedFb.signInProvider || 'google.com';
+          verifiedBearerToken = firebaseIdTokenBody;
           if (!resolvedEmail) {
             return send(400, { success: false, message: 'Signed-in account does not have an email address.' });
           }
-          const delSnap = await dbGetDoc('deleted_accounts', resolvedUid, null, { system: true });
-          if (delSnap.exists && !isSuperAdminTokenUser({ uid: resolvedUid, email: resolvedEmail, emailVerified: true })) {
-            return send(403, { success: false, code: 'ACCOUNT_DELETED', message: 'This account has been deactivated or deleted.' });
-          }
-          const existingSnap = await dbGetDoc('users', resolvedUid, null, { system: true });
-          if (existingSnap.exists && existingSnap.data) {
-            if (existingSnap.data.status === 'suspended' && !isSuperAdminTokenUser({ uid: resolvedUid, email: resolvedEmail, emailVerified: true })) {
-              return send(403, { success: false, code: 'ACCOUNT_SUSPENDED', message: 'This account has been suspended.' });
+          const preCheck = await runWithRequestAuth({ bearerToken: verifiedBearerToken, uid: resolvedUid }, async () => {
+            const delSnap = await dbGetDoc('deleted_accounts', resolvedUid, verifiedBearerToken);
+            if (delSnap.exists && !isSuperAdminTokenUser({ uid: resolvedUid, email: resolvedEmail, emailVerified: true })) {
+              return { status: 403, code: 'ACCOUNT_DELETED', message: 'This account has been deactivated or deleted.' };
             }
-            if (existingSnap.data.status === 'rejected' && !isSuperAdminTokenUser({ uid: resolvedUid, email: resolvedEmail, emailVerified: true })) {
-              return send(403, { success: false, code: 'ACCOUNT_REJECTED', message: 'Access to this account has been declined.' });
+            const existingSnap = await dbGetDoc('users', resolvedUid, verifiedBearerToken);
+            if (existingSnap.exists && existingSnap.data) {
+              if (existingSnap.data.status === 'suspended' && !isSuperAdminTokenUser({ uid: resolvedUid, email: resolvedEmail, emailVerified: true })) {
+                return { status: 403, code: 'ACCOUNT_SUSPENDED', message: 'This account has been suspended.' };
+              }
+              if (existingSnap.data.status === 'rejected' && !isSuperAdminTokenUser({ uid: resolvedUid, email: resolvedEmail, emailVerified: true })) {
+                return { status: 403, code: 'ACCOUNT_REJECTED', message: 'Access to this account has been declined.' };
+              }
+              if (existingSnap.data.email) {
+                resolvedEmail = String(existingSnap.data.email).trim().toLowerCase();
+              }
             }
-            if (existingSnap.data.email) {
-              resolvedEmail = String(existingSnap.data.email).trim().toLowerCase();
-            }
+            return null;
+          });
+          if (preCheck) {
+            return send(preCheck.status, { success: false, code: preCheck.code, message: preCheck.message });
           }
         } catch (err: any) {
           return send(401, { success: false, message: err?.message || 'Unable to verify Google/Firebase credentials.' });
@@ -3680,28 +3648,36 @@ export async function handleApiV1Request(
           });
         }
 
-        const delCheck = await dbGetDoc('deleted_accounts', fbRest.uid, null, { system: true });
-        if (delCheck.exists && !isSuperAdminTokenUser({ uid: fbRest.uid, email: fbRest.email, emailVerified: true })) {
-          return send(403, { success: false, code: 'ACCOUNT_DELETED', message: 'This account has been deactivated or deleted.' });
-        }
-
+        verifiedBearerToken = fbRest.idToken;
         resolvedUid = fbRest.uid;
-        const existingSnap = await dbGetDoc('users', resolvedUid, null, { system: true });
-        const dbEmail = existingSnap.data?.email ? String(existingSnap.data.email).trim().toLowerCase() : '';
-        resolvedEmail = dbEmail || cleanEmail;
+        const preCheck = await runWithRequestAuth({ bearerToken: verifiedBearerToken, uid: resolvedUid }, async () => {
+          const delCheck = await dbGetDoc('deleted_accounts', fbRest.uid, verifiedBearerToken);
+          if (delCheck.exists && !isSuperAdminTokenUser({ uid: fbRest.uid, email: fbRest.email, emailVerified: true })) {
+            return { status: 403, code: 'ACCOUNT_DELETED', message: 'This account has been deactivated or deleted.' };
+          }
+          const existingSnap = await dbGetDoc('users', resolvedUid, verifiedBearerToken);
+          const dbEmail = existingSnap.data?.email ? String(existingSnap.data.email).trim().toLowerCase() : '';
+          resolvedEmail = dbEmail || cleanEmail;
+          return null;
+        });
+        if (preCheck) {
+          return send(preCheck.status, { success: false, code: preCheck.code, message: preCheck.message });
+        }
         resolvedAuthEmail = fbRest.email || cleanEmail;
         resolvedDisplayName = fbRest.displayName;
         clearLoginFailures(rateKey);
       }
 
-      const profile = await ensureUserProfileForAuth({
-        uid: resolvedUid,
-        email: resolvedEmail,
-        authEmail: resolvedAuthEmail,
-        displayName: resolvedDisplayName,
-        authProvider: resolvedProvider,
-        photoURL: resolvedPhotoUrl,
-      });
+      const profile = await runWithRequestAuth({ bearerToken: verifiedBearerToken, uid: resolvedUid }, async () =>
+        ensureUserProfileForAuth({
+          uid: resolvedUid,
+          email: resolvedEmail,
+          authEmail: resolvedAuthEmail,
+          displayName: resolvedDisplayName,
+          authProvider: resolvedProvider,
+          photoURL: resolvedPhotoUrl,
+        })
+      );
 
       const otpTargetEmail = String(profile.email || resolvedEmail).trim().toLowerCase();
       const otpDispatch = await createAndSendEmailOtp({
@@ -3865,34 +3841,63 @@ export async function handleApiV1Request(
     }
 
     // 1-notifications. User Notification Center & Read Status API (Cloud Firestore)
+    const fetchCallerNotificationRows = async (
+      caller: CallerContext,
+      limitCount = 120
+    ): Promise<Array<{ id: string; data: Record<string, any> }>> => {
+      const queries: Array<Promise<Array<{ id: string; data: Record<string, any> }>>> = [
+        dbQueryCollection(
+          'notifications',
+          { filters: [{ field: 'uid', op: '==', value: caller.uid }], limitCount },
+          firebaseToken
+        ).catch(() => []),
+        dbQueryCollection(
+          'notifications',
+          { filters: [{ field: 'userId', op: '==', value: caller.uid }], limitCount },
+          firebaseToken
+        ).catch(() => []),
+      ];
+      if (caller.isAdmin && caller.email) {
+        queries.push(
+          dbQueryCollection(
+            'notifications',
+            {
+              filters: [{ field: 'recipientEmail', op: '==', value: String(caller.email).trim().toLowerCase() }],
+              limitCount,
+            },
+            firebaseToken
+          ).catch(() => [])
+        );
+      }
+      const batches = await Promise.all(queries);
+      const dedup = new Map<string, { id: string; data: Record<string, any> }>();
+      for (const batch of batches) {
+        for (const row of batch) {
+          if (row?.id && !dedup.has(row.id)) {
+            dedup.set(row.id, row);
+          }
+        }
+      }
+      const rows = Array.from(dedup.values());
+      rows.sort((a, b) => parsePaymentTimestampMs(b.data?.createdAt) - parsePaymentTimestampMs(a.data?.createdAt));
+      return rows;
+    };
+
     if (pathname === '/api/v1/notifications' && req.method === 'GET') {
       const caller = await requireCaller(firebaseToken);
       void enforceExpiredStoreSubscriptions().catch(() => {});
-      const allRows = await dbQueryCollection(
-        'notifications',
-        { orderByField: 'createdAt', orderByDir: 'desc', limitCount: 120 },
-        null,
-        { system: true }
-      ).catch(() => []);
-
-      const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
-      const filtered: Array<Record<string, any>> = [];
-      for (const row of allRows) {
+      const rows = await fetchCallerNotificationRows(caller, 120);
+      const filtered = rows.map((row) => {
         const d = row.data || {};
-        const rowEmail = d.recipientEmail ? String(d.recipientEmail).trim().toLowerCase() : '';
-        const belongsToCaller =
-          (d.userId && d.userId === caller.uid) ||
-          (d.uid && d.uid === caller.uid) ||
-          (callerEmail && rowEmail && rowEmail === callerEmail);
-        if (belongsToCaller) {
-          filtered.push({
-            ...d,
-            id: row.id,
-            isRead: Boolean(d.isRead),
-            createdAt: d.createdAt,
-          });
-        }
-      }
+        const isReadVal = Boolean(d.isRead || d.read);
+        return {
+          ...d,
+          id: row.id,
+          read: isReadVal,
+          isRead: isReadVal,
+          createdAt: d.createdAt,
+        };
+      });
 
       const unreadCount = filtered.filter((n) => !n.isRead).length;
       return send(200, {
@@ -3904,21 +3909,19 @@ export async function handleApiV1Request(
 
     if (pathname === '/api/v1/notifications/read-all' && req.method === 'POST') {
       const caller = await requireCaller(firebaseToken);
-      const allRows = await dbQueryCollection('notifications', { limitCount: 200 }, null, { system: true }).catch(() => []);
-      const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
+      const rows = await fetchCallerNotificationRows(caller, 200);
+      const nowTs = isoToTimestampObj(new Date().toISOString());
       let updated = 0;
-      for (const row of allRows) {
+      for (const row of rows) {
         const d = row.data || {};
-        if (d.isRead) continue;
-        const rowEmail = d.recipientEmail ? String(d.recipientEmail).trim().toLowerCase() : '';
-        if (
-          (d.userId && d.userId === caller.uid) ||
-          (d.uid && d.uid === caller.uid) ||
-          (callerEmail && rowEmail === callerEmail)
-        ) {
-          await dbUpdateDoc('notifications', row.id, { isRead: true }, null, { system: true }).catch(() => {});
-          updated += 1;
-        }
+        if (d.isRead || d.read) continue;
+        await dbUpdateDoc(
+          'notifications',
+          row.id,
+          { read: true, isRead: true, readAt: nowTs, updatedAt: nowTs },
+          firebaseToken
+        ).catch(() => {});
+        updated += 1;
       }
       return send(200, { success: true, updated });
     }
@@ -3928,7 +3931,7 @@ export async function handleApiV1Request(
       const notifId = decodeURIComponent(
         pathname.replace('/api/v1/notifications/', '').replace(/\/read$/, '').trim()
       );
-      const snap = await dbGetDoc('notifications', notifId, null, { system: true }).catch(() => null);
+      const snap = await dbGetDoc('notifications', notifId, firebaseToken).catch(() => null);
       if (!snap?.exists || !snap.data) {
         return send(404, { success: false, message: 'Notification not found.' });
       }
@@ -3938,26 +3941,23 @@ export async function handleApiV1Request(
       if (d.userId !== caller.uid && d.uid !== caller.uid && !(callerEmail && rowEmail === callerEmail) && !caller.isAdmin) {
         return send(403, { success: false, message: 'Not authorized to update this notification.' });
       }
-      await dbUpdateDoc('notifications', notifId, { isRead: true }, null, { system: true });
+      const nowTs = isoToTimestampObj(new Date().toISOString());
+      await dbUpdateDoc(
+        'notifications',
+        notifId,
+        { read: true, isRead: true, readAt: nowTs, updatedAt: nowTs },
+        firebaseToken
+      );
       return send(200, { success: true, id: notifId });
     }
 
     if (pathname === '/api/v1/notifications' && req.method === 'DELETE') {
       const caller = await requireCaller(firebaseToken);
-      const allRows = await dbQueryCollection('notifications', { limitCount: 200 }, null, { system: true }).catch(() => []);
-      const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
+      const rows = await fetchCallerNotificationRows(caller, 200);
       let deleted = 0;
-      for (const row of allRows) {
-        const d = row.data || {};
-        const rowEmail = d.recipientEmail ? String(d.recipientEmail).trim().toLowerCase() : '';
-        if (
-          (d.userId && d.userId === caller.uid) ||
-          (d.uid && d.uid === caller.uid) ||
-          (callerEmail && rowEmail && rowEmail === callerEmail)
-        ) {
-          await dbDeleteDoc('notifications', row.id, null, { system: true }).catch(() => {});
-          deleted += 1;
-        }
+      for (const row of rows) {
+        await dbDeleteDoc('notifications', row.id, firebaseToken).catch(() => {});
+        deleted += 1;
       }
       return send(200, { success: true, deleted });
     }
@@ -3968,7 +3968,7 @@ export async function handleApiV1Request(
       if (!notifId || notifId.includes('/')) {
         return send(400, { success: false, message: 'Invalid notification ID.' });
       }
-      const snap = await dbGetDoc('notifications', notifId, null, { system: true }).catch(() => null);
+      const snap = await dbGetDoc('notifications', notifId, firebaseToken).catch(() => null);
       if (!snap?.exists || !snap.data) {
         return send(404, { success: false, message: 'Notification not found.' });
       }
@@ -3978,7 +3978,7 @@ export async function handleApiV1Request(
       if (d.userId !== caller.uid && d.uid !== caller.uid && !(callerEmail && rowEmail === callerEmail) && !caller.isAdmin) {
         return send(403, { success: false, message: 'Not authorized to delete this notification.' });
       }
-      await dbDeleteDoc('notifications', notifId, null, { system: true });
+      await dbDeleteDoc('notifications', notifId, firebaseToken);
       return send(200, { success: true, deletedId: notifId });
     }
 
@@ -5393,61 +5393,82 @@ export async function handleApiV1Request(
 
       const fbRest = await verifyWithFirebaseIdentityToolkit(cleanEmail, password);
       if (fbRest.ok) {
-        const delCheck = await dbGetDoc('deleted_accounts', fbRest.uid, null, { system: true });
-        if (delCheck.exists && !isSuperAdminTokenUser({ uid: fbRest.uid, email: fbRest.email, emailVerified: true })) {
-          return send(403, {
-            success: false,
-            code: 'ACCOUNT_DELETED',
-            message: 'This account has been deactivated or deleted.',
-          });
-        }
+        const loginOutcome = await runWithRequestAuth(
+          { bearerToken: fbRest.idToken, uid: fbRest.uid },
+          async () => {
+            const delCheck = await dbGetDoc('deleted_accounts', fbRest.uid, fbRest.idToken);
+            if (delCheck.exists && !isSuperAdminTokenUser({ uid: fbRest.uid, email: fbRest.email, emailVerified: true })) {
+              return {
+                status: 403,
+                payload: {
+                  success: false,
+                  code: 'ACCOUNT_DELETED',
+                  message: 'This account has been deactivated or deleted.',
+                },
+              };
+            }
 
-        const existingProfileSnap = await dbGetDoc('users', fbRest.uid, null, { system: true });
-        const dbEmail = existingProfileSnap.data?.email
-          ? String(existingProfileSnap.data.email).trim().toLowerCase()
-          : '';
-        if (
-          dbEmail &&
-          dbEmail !== cleanEmail &&
-          String(existingProfileSnap.data?.authEmail || '').trim().toLowerCase() !== cleanEmail
-        ) {
-          return send(403, {
-            success: false,
-            code: 'EMAIL_OVERWRITTEN',
-            message:
-              'EMAIL_OVERWRITTEN: This email address has been replaced on your account and is no longer accepted. Please log in using your updated email address.',
-          });
-        }
+            const existingProfileSnap = await dbGetDoc('users', fbRest.uid, fbRest.idToken);
+            const dbEmail = existingProfileSnap.data?.email
+              ? String(existingProfileSnap.data.email).trim().toLowerCase()
+              : '';
+            if (
+              dbEmail &&
+              dbEmail !== cleanEmail &&
+              String(existingProfileSnap.data?.authEmail || '').trim().toLowerCase() !== cleanEmail
+            ) {
+              return {
+                status: 403,
+                payload: {
+                  success: false,
+                  code: 'EMAIL_OVERWRITTEN',
+                  message:
+                    'EMAIL_OVERWRITTEN: This email address has been replaced on your account and is no longer accepted. Please log in using your updated email address.',
+                },
+              };
+            }
 
-        if (existingProfileSnap.data?.status === 'suspended') {
-          return send(403, {
-            success: false,
-            code: 'ACCOUNT_SUSPENDED',
-            message: 'This account has been suspended. Please contact customer support.',
-          });
-        }
-        if (existingProfileSnap.data?.status === 'rejected') {
-          return send(403, {
-            success: false,
-            code: 'ACCOUNT_REJECTED',
-            message: 'Access to this account has been declined.',
-          });
-        }
+            if (existingProfileSnap.data?.status === 'suspended') {
+              return {
+                status: 403,
+                payload: {
+                  success: false,
+                  code: 'ACCOUNT_SUSPENDED',
+                  message: 'This account has been suspended. Please contact customer support.',
+                },
+              };
+            }
+            if (existingProfileSnap.data?.status === 'rejected') {
+              return {
+                status: 403,
+                payload: {
+                  success: false,
+                  code: 'ACCOUNT_REJECTED',
+                  message: 'Access to this account has been declined.',
+                },
+              };
+            }
 
-        const finalProfile = await ensureUserProfileInFirestore({
-          uid: fbRest.uid,
-          email: dbEmail || cleanEmail,
-          authEmail: fbRest.email || cleanEmail,
-          displayName: fbRest.displayName,
-          authProvider: 'password',
-        });
+            const finalProfile = await ensureUserProfileInFirestore({
+              uid: fbRest.uid,
+              email: dbEmail || cleanEmail,
+              authEmail: fbRest.email || cleanEmail,
+              displayName: fbRest.displayName,
+              authProvider: 'password',
+            });
 
-        clearLoginFailures(rateKey);
-        return send(200, {
-          success: true,
-          authSource: 'firebase_auth',
-          user: finalProfile,
-        });
+            clearLoginFailures(rateKey);
+            return {
+              status: 200,
+              payload: {
+                success: true,
+                authSource: 'firebase_auth',
+                user: finalProfile,
+              },
+            };
+          }
+        );
+        return send(loginOutcome.status, loginOutcome.payload);
       }
 
       recordLoginFailure(rateKey);
@@ -6463,7 +6484,7 @@ export async function handleApiV1Request(
           ...updatedDoc,
           updatedAt: new Date().toISOString(),
         };
-        saveInstalipaRuntimeCache(cachedCfg);
+        setInstalipaMemoryCache(cachedCfg);
         return send(200, {
           success: true,
           message: 'Instalipa API configuration saved securely in Firestore (Super Admin only).',

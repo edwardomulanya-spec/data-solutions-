@@ -138,6 +138,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const pendingOtpGateRef = useRef<boolean>(false);
   const pendingLoginPasswordRef = useRef<string | null>(null);
   const activeUidRef = useRef<string | null>(null);
+  const lastSyncedLookupKeyRef = useRef<string>('');
+
+  const syncAccountLookupIfChanged = (params: {
+    uid: string;
+    email?: string | null;
+    authEmail?: string | null;
+    phone?: string | null;
+  }) => {
+    const key = `${params.uid}|${normalizeEmail(params.email)}|${normalizeEmail(params.authEmail)}|${String(params.phone || '').trim()}`;
+    if (!params.uid || lastSyncedLookupKeyRef.current === key) return;
+    lastSyncedLookupKeyRef.current = key;
+    upsertAccountLookup(params).catch(() => {
+      if (lastSyncedLookupKeyRef.current === key) {
+        lastSyncedLookupKeyRef.current = '';
+      }
+    });
+  };
 
   const notifyAuthChanged = () => {
     if (typeof window !== 'undefined') {
@@ -228,10 +245,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       opts.statusOverride || (isSuper || isStoreOwner ? 'approved' : 'approved');
 
     const resolvedDisplayName = (opts.displayName || fbUser.displayName || cleanEmail.split('@')[0] || 'User').trim();
+    const resolvedAuthProvider =
+      fbUser.providerData?.[0]?.providerId || 'password';
     const profilePayload = cleanFirestoreData({
       uid: fbUser.uid,
       email: cleanEmail,
       authEmail: cleanAuthEmail || cleanEmail,
+      authProvider: resolvedAuthProvider,
       phone: opts.phone?.trim() || null,
       displayName: resolvedDisplayName,
       photoURL: fbUser.photoURL || null,
@@ -242,6 +262,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       storeSlug: opts.storeSlug || matchedStore?.slug || null,
       storeNumber: opts.storeNumber || matchedStore?.storeNumber || null,
       emailVerified: true,
+      lastLoginAt: SERVER_TIMESTAMP_SENTINEL,
       approvedAt: SERVER_TIMESTAMP_SENTINEL,
       createdAt: SERVER_TIMESTAMP_SENTINEL,
       updatedAt: SERVER_TIMESTAMP_SENTINEL,
@@ -261,6 +282,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       authEmail: cleanAuthEmail || cleanEmail,
       phone: opts.phone?.trim() || null,
     });
+    lastSyncedLookupKeyRef.current = `${fbUser.uid}|${cleanEmail}|${cleanAuthEmail || cleanEmail}|${String(opts.phone || '').trim()}`;
 
     let resolvedProfile = profilePayload as UserProfile;
     try {
@@ -428,17 +450,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             });
             if (syncRes?.user && !isDisposed && activeUidRef.current === currentUser.uid) {
               setUserProfile(syncRes.user);
-              upsertAccountLookup({
+              syncAccountLookupIfChanged({
                 uid: syncRes.user.uid || currentUser.uid,
                 email: syncRes.user.email,
                 authEmail: syncRes.user.authEmail || currentUser.email,
                 phone: syncRes.user.phone || null,
-              }).catch(() => {});
+              });
             }
           } catch (regUserErr: any) {
             if (regUserErr?.status === 403 || regUserErr?.code === 'ACCOUNT_DELETED') {
               await signOut(auth);
               activeUidRef.current = null;
+              lastSyncedLookupKeyRef.current = '';
               setUser(null);
               setUserProfile(null);
               setLoading(false);
@@ -456,12 +479,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (docSnap.exists && docSnap.data) {
               const prof = docSnap.data;
               setUserProfile(prof);
-              upsertAccountLookup({
+              syncAccountLookupIfChanged({
                 uid: prof.uid || currentUser.uid,
                 email: prof.email,
                 authEmail: prof.authEmail || currentUser.email,
                 phone: prof.phone || null,
-              }).catch(() => {});
+              });
             } else if (!isSuperAdmin) {
               const resync = await apiSyncCurrentUser({
                 email: currentUser.email,
@@ -1400,6 +1423,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     pendingOtpGateRef.current = false;
     pendingLoginPasswordRef.current = null;
     activeUidRef.current = null;
+    lastSyncedLookupKeyRef.current = '';
     await signOut(auth).catch(() => {});
     setUser(null);
     setUserProfile(null);

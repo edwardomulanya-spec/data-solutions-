@@ -263,13 +263,30 @@ export async function apiSetDoc(
   docId: string,
   data: Record<string, any>,
   merge = false,
-  _includeAuthToken = true
+  includeAuthToken = true
 ): Promise<{ id: string }> {
+  const cleanData = cleanFirestoreData(data);
   try {
-    const cleaned = materializeTimestamps(cleanFirestoreData(data));
+    const cleaned = materializeTimestamps(cleanData);
     await setDoc(doc(db, collectionName, docId), cleaned, merge ? { merge: true } : {});
     return { id: docId };
   } catch (error) {
+    if (isTransientNetworkFailure(error)) {
+      try {
+        const res = await requestJson<{ id?: string }>(
+          `/api/v1/db/doc/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
+          {
+            method: 'PUT',
+            body: JSON.stringify({ data: cleanData, merge }),
+          },
+          includeAuthToken && Boolean(auth.currentUser)
+        );
+        return { id: res?.id || docId };
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.WRITE, `${collectionName}/${docId}`);
+        return { id: docId };
+      }
+    }
     handleFirestoreError(error, OperationType.WRITE, `${collectionName}/${docId}`);
     return { id: docId };
   }
@@ -278,13 +295,30 @@ export async function apiSetDoc(
 export async function apiAddDoc(
   collectionName: string,
   data: Record<string, any>,
-  _includeAuthToken = true
+  includeAuthToken = true
 ): Promise<{ id: string }> {
+  const cleanData = cleanFirestoreData(data);
   try {
-    const cleaned = materializeTimestamps(cleanFirestoreData(data));
+    const cleaned = materializeTimestamps(cleanData);
     const ref = await addDoc(collection(db, collectionName), cleaned);
     return { id: ref.id };
   } catch (error) {
+    if (isTransientNetworkFailure(error)) {
+      try {
+        const res = await requestJson<{ id?: string }>(
+          `/api/v1/db/doc/${encodeURIComponent(collectionName)}`,
+          {
+            method: 'POST',
+            body: JSON.stringify({ data: cleanData }),
+          },
+          includeAuthToken && Boolean(auth.currentUser)
+        );
+        return { id: res?.id || '' };
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.CREATE, collectionName);
+        return { id: '' };
+      }
+    }
     handleFirestoreError(error, OperationType.CREATE, collectionName);
     return { id: '' };
   }
@@ -294,13 +328,30 @@ export async function apiUpdateDoc(
   collectionName: string,
   docId: string,
   data: Record<string, any>,
-  _includeAuthToken = true
+  includeAuthToken = true
 ): Promise<{ id: string }> {
+  const cleanData = cleanFirestoreData(data);
   try {
-    const cleaned = materializeTimestamps(cleanFirestoreData(data));
+    const cleaned = materializeTimestamps(cleanData);
     await updateDoc(doc(db, collectionName, docId), cleaned);
     return { id: docId };
   } catch (error) {
+    if (isTransientNetworkFailure(error)) {
+      try {
+        const res = await requestJson<{ id?: string }>(
+          `/api/v1/db/doc/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
+          {
+            method: 'PATCH',
+            body: JSON.stringify({ data: cleanData }),
+          },
+          includeAuthToken && Boolean(auth.currentUser)
+        );
+        return { id: res?.id || docId };
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.UPDATE, `${collectionName}/${docId}`);
+        return { id: docId };
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, `${collectionName}/${docId}`);
     return { id: docId };
   }
@@ -309,12 +360,25 @@ export async function apiUpdateDoc(
 export async function apiDeleteDoc(
   collectionName: string,
   docId: string,
-  _includeAuthToken = true
+  includeAuthToken = true
 ): Promise<{ id: string }> {
   try {
     await deleteDoc(doc(db, collectionName, docId));
     return { id: docId };
   } catch (error) {
+    if (isTransientNetworkFailure(error)) {
+      try {
+        const res = await requestJson<{ id?: string }>(
+          `/api/v1/db/doc/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
+          { method: 'DELETE' },
+          includeAuthToken && Boolean(auth.currentUser)
+        );
+        return { id: res?.id || docId };
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.DELETE, `${collectionName}/${docId}`);
+        return { id: docId };
+      }
+    }
     handleFirestoreError(error, OperationType.DELETE, `${collectionName}/${docId}`);
     return { id: docId };
   }
