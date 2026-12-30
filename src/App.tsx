@@ -563,15 +563,66 @@ const MainApp: React.FC = () => {
   );
 };
 
+interface ErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+class AppErrorBoundary extends React.Component<
+  { children: React.ReactNode },
+  ErrorBoundaryState
+> {
+  constructor(props: { children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    const raw = error instanceof Error ? error.message : String(error || '');
+    return {
+      hasError: true,
+      errorMessage: raw || 'An unexpected application error occurred.',
+    };
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="min-h-screen bg-[#f7f9fc] flex items-center justify-center p-6">
+          <div className="max-w-md w-full bg-white rounded-3xl border border-slate-200 shadow-xl p-6 text-center space-y-4">
+            <div className="mx-auto w-12 h-12 rounded-2xl bg-amber-100 text-amber-700 flex items-center justify-center">
+              <AlertTriangle className="w-6 h-6" />
+            </div>
+            <h2 className="text-lg font-extrabold text-slate-900">Something went wrong</h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              The application encountered an unexpected issue. Reloading the page usually resolves it right away.
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="inline-flex items-center justify-center px-5 py-2.5 rounded-xl bg-[#0a9f35] text-white text-sm font-bold hover:bg-[#088a2d] transition"
+            >
+              Reload Page
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export default function App() {
   return (
-    <NotificationProvider>
-      <TopNotificationContainer />
-      <AuthProvider>
-        <DataProvider>
-          <MainApp />
-        </DataProvider>
-      </AuthProvider>
-    </NotificationProvider>
+    <AppErrorBoundary>
+      <NotificationProvider>
+        <TopNotificationContainer />
+        <AuthProvider>
+          <DataProvider>
+            <MainApp />
+          </DataProvider>
+        </AuthProvider>
+      </NotificationProvider>
+    </AppErrorBoundary>
   );
 }

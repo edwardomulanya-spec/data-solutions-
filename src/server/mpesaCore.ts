@@ -32,6 +32,7 @@ import {
   type CallerContext,
 } from './firestoreGateway.js';
 import {
+  buildLookupDocId,
   isSuperAdminTokenUser,
   upsertAccountLookup,
   deleteAccountLookup,
@@ -3461,27 +3462,31 @@ export async function handleApiV1Request(
       }
 
       if (rawPurpose === 'password_reset') {
-        const usersByEmail = await dbQueryCollection(
-          'users',
-          { filters: [{ field: 'email', op: '==', value: cleanEmail }], limitCount: 1 },
-          null,
-          { system: true }
-        ).catch(() => []);
-        const usersByAuth =
-          usersByEmail.length > 0
-            ? usersByEmail
-            : await dbQueryCollection(
-                'users',
-                { filters: [{ field: 'authEmail', op: '==', value: cleanEmail }], limitCount: 1 },
-                null,
-                { system: true }
-              ).catch(() => []);
-        if (usersByAuth.length > 0) {
-          resolvedUid = usersByAuth[0].id;
-          if (!recipientName && usersByAuth[0].data?.displayName) {
-            recipientName = String(usersByAuth[0].data.displayName);
-          }
+        const lookupSnap = await dbGetDoc('account_lookups', buildLookupDocId('email', cleanEmail)).catch(() => null);
+        if (lookupSnap?.exists && lookupSnap.data && lookupSnap.data.active !== false && lookupSnap.data.uid) {
+          resolvedUid = String(lookupSnap.data.uid);
         } else {
+          const usersByEmail = await dbQueryCollection(
+            'users',
+            { filters: [{ field: 'email', op: '==', value: cleanEmail }], limitCount: 1 },
+            firebaseToken
+          ).catch(() => []);
+          const usersByAuth =
+            usersByEmail.length > 0
+              ? usersByEmail
+              : await dbQueryCollection(
+                  'users',
+                  { filters: [{ field: 'authEmail', op: '==', value: cleanEmail }], limitCount: 1 },
+                  firebaseToken
+                ).catch(() => []);
+          if (usersByAuth.length > 0) {
+            resolvedUid = usersByAuth[0].id;
+            if (!recipientName && usersByAuth[0].data?.displayName) {
+              recipientName = String(usersByAuth[0].data.displayName);
+            }
+          }
+        }
+        if (!resolvedUid) {
           return send(404, {
             success: false,
             code: 'ACCOUNT_NOT_FOUND',
@@ -3741,10 +3746,17 @@ export async function handleApiV1Request(
         });
       }
 
-      const finalProfile = await ensureUserProfileForAuth({
-        uid: String(claims.uid),
-        email: String(claims.email),
-      });
+      const finalProfile = await (firebaseToken
+        ? runWithRequestAuth({ bearerToken: firebaseToken, uid: String(claims.uid) }, () =>
+            ensureUserProfileForAuth({
+              uid: String(claims.uid),
+              email: String(claims.email),
+            })
+          )
+        : ensureUserProfileForAuth({
+            uid: String(claims.uid),
+            email: String(claims.email),
+          }));
 
       await dispatchUserNotificationAndEmail({
         uid: String(claims.uid),

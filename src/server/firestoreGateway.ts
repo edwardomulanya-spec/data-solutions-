@@ -17,6 +17,7 @@ import {
   type FsWhereOp,
 } from './firestoreRest.js';
 import {
+  buildLookupDocId,
   deleteAccountLookup,
   deleteAllAccountLookupsForUid,
   isSuperAdminTokenUser,
@@ -303,7 +304,7 @@ export async function dbDeleteDoc(
   assertValidCollectionName(collection);
   assertValidDocId(docId);
   if (collection === 'users') {
-    await deleteAllAccountLookupsForUid(docId).catch(() => {});
+    await deleteAllAccountLookupsForUid(docId, extractBearer(caller, opts)).catch(() => {});
   }
   return fsDeleteDoc(collection, docId, extractBearer(caller, opts));
 }
@@ -332,12 +333,33 @@ export async function checkGlobalEmailConflict(
   const cleanEmail = String(email || '').trim().toLowerCase();
   if (!cleanEmail || !cleanEmail.includes('@')) return { conflict: false };
 
-  const [usersByEmail, usersByAuthEmail, storesByOwner, storesByContact] = await Promise.all([
+  const emailLookupDocId = buildLookupDocId('email', cleanEmail);
+  const [lookupSnap, usersByEmail, usersByAuthEmail, storesByOwner, storesByContact] = await Promise.all([
+    fsGetDoc('account_lookups', emailLookupDocId).catch(() => ({ exists: false, id: emailLookupDocId, data: null })),
     fsRunQuery('users', { filters: [{ field: 'email', op: '==', value: cleanEmail }], limitCount: 5 }).catch(() => []),
     fsRunQuery('users', { filters: [{ field: 'authEmail', op: '==', value: cleanEmail }], limitCount: 5 }).catch(() => []),
     fsRunQuery('stores', { filters: [{ field: 'ownerEmail', op: '==', value: cleanEmail }], limitCount: 5 }).catch(() => []),
     fsRunQuery('stores', { filters: [{ field: 'contactEmail', op: '==', value: cleanEmail }], limitCount: 5 }).catch(() => []),
   ]);
+
+  if (lookupSnap.exists && lookupSnap.data && lookupSnap.data.active !== false) {
+    const uid = String(lookupSnap.data.uid || '').trim();
+    if (
+      uid &&
+      !(opts.excludeUid && uid === opts.excludeUid) &&
+      !(opts.allowSameOwnerUid && uid === opts.allowSameOwnerUid)
+    ) {
+      const deleted = await fsGetDoc('deleted_accounts', uid).catch(() => ({ exists: false }));
+      if (!deleted.exists) {
+        return {
+          conflict: true,
+          reason: 'This email address is already registered to another account.',
+          matchedSource: 'account_lookups',
+          matchedUid: uid,
+        };
+      }
+    }
+  }
 
   for (const row of [...usersByEmail, ...usersByAuthEmail]) {
     const uid = row.id;
@@ -383,10 +405,31 @@ export async function checkGlobalPhoneConflict(
   const norm = normalizePhoneNumber(phone);
   if (!norm) return { conflict: false };
 
-  const [users, stores] = await Promise.all([
+  const phoneLookupDocId = buildLookupDocId('phone', norm);
+  const [lookupSnap, users, stores] = await Promise.all([
+    fsGetDoc('account_lookups', phoneLookupDocId).catch(() => ({ exists: false, id: phoneLookupDocId, data: null })),
     fsListDocs('users', { pageSize: 250 }).catch(() => []),
     fsListDocs('stores', { pageSize: 250 }).catch(() => []),
   ]);
+
+  if (lookupSnap.exists && lookupSnap.data && lookupSnap.data.active !== false) {
+    const uid = String(lookupSnap.data.uid || '').trim();
+    if (
+      uid &&
+      !(opts.excludeUid && uid === opts.excludeUid) &&
+      !(opts.allowSameOwnerUid && uid === opts.allowSameOwnerUid)
+    ) {
+      const deleted = await fsGetDoc('deleted_accounts', uid).catch(() => ({ exists: false }));
+      if (!deleted.exists) {
+        return {
+          conflict: true,
+          reason: 'This phone number is already registered to another account.',
+          matchedSource: 'account_lookups',
+          matchedUid: uid,
+        };
+      }
+    }
+  }
 
   for (const row of users) {
     const uid = row.id;

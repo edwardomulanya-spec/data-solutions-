@@ -1103,7 +1103,7 @@ export async function apiVerifyLoginOtp(payload: {
       method: 'POST',
       body: JSON.stringify(payload),
     },
-    false
+    true
   );
   if (res?.sessionToken) {
     setBackendSessionToken(res.sessionToken);
