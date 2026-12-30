@@ -194,8 +194,64 @@ export function isSuperAdminTokenUser(user: { uid?: string; email?: string; emai
   return Boolean(SUPER_ADMIN_EMAILS.has(cleanEmail) && user.emailVerified !== false);
 }
 
+async function verifyIdTokenViaIdentityToolkit(idToken: string): Promise<VerifiedFirebaseUser | null> {
+  let apiKey = '';
+  try {
+    apiKey = loadFirebasePublicConfig().apiKey;
+  } catch {
+    apiKey = readEnvAnyCase(['firebase_api_key', 'vite_firebase_api_key']);
+  }
+  if (!apiKey) return null;
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timer);
+    if (!res.ok) return null;
+    const data: any = await res.json().catch(() => null);
+    const user = Array.isArray(data?.users) ? data.users[0] : null;
+    if (!user?.localId || user.disabled === true) return null;
+
+    let providerId: string | undefined;
+    try {
+      const payloadSegment = idToken.split('.')[1];
+      if (payloadSegment) {
+        const claims = JSON.parse(Buffer.from(payloadSegment, 'base64url').toString('utf8'));
+        providerId = claims?.firebase?.sign_in_provider;
+      }
+    } catch {
+      // Ignore payload decode issues
+    }
+
+    return {
+      uid: String(user.localId),
+      email: typeof user.email === 'string' ? user.email : undefined,
+      emailVerified: Boolean(user.emailVerified),
+      name: typeof user.displayName === 'string' ? user.displayName : undefined,
+      picture: typeof user.photoUrl === 'string' ? user.photoUrl : undefined,
+      signInProvider:
+        providerId ||
+        (Array.isArray(user.providerUserInfo) && user.providerUserInfo[0]?.providerId) ||
+        undefined,
+      verifiedViaFirebase: true,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Verifies a Firebase Auth ID token using firebase-admin/auth verifyIdToken (requires no IAM).
+ * Verifies a Firebase Auth ID token using firebase-admin/auth verifyIdToken (requires no IAM),
+ * with authoritative Identity Toolkit accounts:lookup fallback for cert-rotation or clock-skew edge cases.
  */
 export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFirebaseUser> {
   const clean = (idToken || '').trim();
@@ -238,7 +294,14 @@ export async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedFi
     return verified;
   } catch (err: any) {
     TOKEN_CACHE.delete(key);
+    const fallbackUser = await verifyIdTokenViaIdentityToolkit(clean);
+    if (fallbackUser) {
+      TOKEN_CACHE.set(key, { user: fallbackUser, expiresAt: Date.now() + 60_000 });
+      return fallbackUser;
+    }
+
     const code = String(err?.code || '');
+    console.warn('[AuthVerifier] verifyIdToken failed:', code || 'unknown', err?.message || '');
     if (code === 'auth/id-token-expired') {
       throw createAuthError('Authentication session expired. Please sign in again.', 'unauthenticated');
     }

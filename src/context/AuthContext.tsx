@@ -137,6 +137,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const pendingProvisionPromiseRef = useRef<Promise<void> | null>(null);
   const pendingOtpGateRef = useRef<boolean>(false);
   const pendingLoginPasswordRef = useRef<string | null>(null);
+  const pendingAuthEmailRef = useRef<string | null>(null);
   const activeUidRef = useRef<string | null>(null);
   const lastSyncedLookupKeyRef = useRef<string>('');
 
@@ -1260,6 +1261,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     pendingOtpGateRef.current = true;
     pendingLoginPasswordRef.current = pass;
+    pendingAuthEmailRef.current = resolved.authEmail || cleanInput;
     try {
       try {
         const initRes = await apiInitiateLoginOtp({ email: cleanInput, password: pass });
@@ -1301,6 +1303,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (err: any) {
       pendingOtpGateRef.current = false;
       pendingLoginPasswordRef.current = null;
+      pendingAuthEmailRef.current = null;
       await signOut(auth).catch(() => {});
       throw err;
     }
@@ -1361,7 +1364,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const verifyLoginOtp = async (challengeToken: string, code: string): Promise<UserProfile> => {
     const res = await apiVerifyLoginOtp({ challengeToken, code });
     const profile = res.user;
+    const savedPass = pendingLoginPasswordRef.current;
+    const savedAuthEmail = pendingAuthEmailRef.current || profile.authEmail || profile.email;
+
+    if ((!auth.currentUser || auth.currentUser.uid !== profile.uid) && savedPass && savedAuthEmail) {
+      try {
+        await signInWithEmailAndPassword(auth, savedAuthEmail, savedPass);
+      } catch (fbSignInErr) {
+        console.warn('Firebase client session sync notice after OTP verify:', fbSignInErr);
+      }
+    }
+
     pendingLoginPasswordRef.current = null;
+    pendingAuthEmailRef.current = null;
     pendingOtpGateRef.current = false;
 
     activeUidRef.current = profile.uid;
@@ -1377,6 +1392,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const cancelLoginOtp = async () => {
     pendingOtpGateRef.current = false;
     pendingLoginPasswordRef.current = null;
+    pendingAuthEmailRef.current = null;
     await signOut(auth).catch(() => {});
   };
 
@@ -1422,6 +1438,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     pendingOtpGateRef.current = false;
     pendingLoginPasswordRef.current = null;
+    pendingAuthEmailRef.current = null;
     activeUidRef.current = null;
     lastSyncedLookupKeyRef.current = '';
     await signOut(auth).catch(() => {});

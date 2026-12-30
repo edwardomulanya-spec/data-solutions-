@@ -67,15 +67,25 @@ export function clearBackendSessionToken(): void {
   // Firebase Auth manages signOut natively
 }
 
-export async function getBackendAuthHeaders(includeToken = true): Promise<Record<string, string>> {
+export async function getBackendAuthHeaders(
+  includeToken = true,
+  forceRefresh = false
+): Promise<Record<string, string>> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
   };
   if (!includeToken) return headers;
 
+  if (!auth.currentUser && typeof (auth as any).authStateReady === 'function') {
+    await Promise.race([
+      (auth as any).authStateReady().catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 2000)),
+    ]);
+  }
+
   if (auth.currentUser) {
     try {
-      const token = await auth.currentUser.getIdToken();
+      const token = await auth.currentUser.getIdToken(forceRefresh);
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
       }
@@ -117,38 +127,40 @@ async function requestJson<T>(
   init: RequestInit = {},
   includeAuthToken = true
 ): Promise<T> {
-  const authHeaders = await getAuthHeaders(includeAuthToken);
+  const resolvedUrl = resolveApiUrl(url);
   const canKeepAlive =
     typeof init.body === 'string' &&
     init.body.length < 60_000 &&
     (url.includes('/orders/') || url.includes('/status'));
 
-  const resolvedUrl = resolveApiUrl(url);
-  let lastErr: unknown;
-  let res: Response | null = null;
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      res = await fetch(resolvedUrl, {
-        ...init,
-        ...(canKeepAlive && init.keepalive === undefined ? { keepalive: true } : {}),
-        headers: {
-          ...authHeaders,
-          ...(init.headers || {}),
-        },
-      });
-      break;
-    } catch (fetchErr) {
-      lastErr = fetchErr;
-      if (attempt < 2 && isTransientNetworkError(fetchErr)) {
-        await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
-        continue;
+  const executeFetch = async (forceRefreshToken: boolean): Promise<Response> => {
+    const authHeaders = await getAuthHeaders(includeAuthToken, forceRefreshToken);
+    let lastErr: unknown;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        return await fetch(resolvedUrl, {
+          ...init,
+          ...(canKeepAlive && init.keepalive === undefined ? { keepalive: true } : {}),
+          headers: {
+            ...authHeaders,
+            ...(init.headers || {}),
+          },
+        });
+      } catch (fetchErr) {
+        lastErr = fetchErr;
+        if (attempt < 2 && isTransientNetworkError(fetchErr)) {
+          await new Promise((resolve) => setTimeout(resolve, 250 * (attempt + 1)));
+          continue;
+        }
+        throw fetchErr;
       }
-      throw fetchErr;
     }
-  }
-
-  if (!res) {
     throw lastErr instanceof Error ? lastErr : new Error('Failed to reach backend service');
+  };
+
+  let res = await executeFetch(false);
+  if (res.status === 401 && includeAuthToken && auth.currentUser) {
+    res = await executeFetch(true);
   }
 
   const rawText = await res.text().catch(() => '');
