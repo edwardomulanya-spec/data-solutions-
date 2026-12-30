@@ -12,6 +12,7 @@ import {
 import {
   X,
   Smartphone,
+  Check,
   CheckCircle2,
   Clock,
   RefreshCw,
@@ -665,7 +666,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto animate-in fade-in"
+      className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4 animate-in fade-in"
       onClick={(e) => {
         if (e.target === e.currentTarget && orderStage !== 'stk_waiting') {
           handleModalClose();
@@ -676,12 +677,12 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-label={`Purchase ${bundle.name}`}
-        className="relative w-full max-w-[440px] max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border border-gray-200 shadow-2xl p-5 sm:p-6 flex flex-col"
+        className="relative w-full max-w-[420px] bg-white rounded-2xl border border-gray-200 shadow-2xl p-4 sm:p-5 flex flex-col"
       >
         {/* Compact Form Header */}
-        <div className="flex items-start justify-between gap-3 pb-3 mb-3 border-b border-gray-100">
+        <div className="flex items-start justify-between gap-3 pb-2.5 mb-2.5 border-b border-gray-100">
           <div className="min-w-0">
-            <h3 className="text-base font-bold text-gray-900 leading-snug truncate">
+            <h3 className="text-sm sm:text-base font-bold text-gray-900 leading-snug truncate">
               {orderStage === 'input' ? bundle.name : 'M-Pesa Express'}
             </h3>
             <div className="flex items-center gap-1.5 text-xs text-gray-500 mt-0.5 tabular-nums">
@@ -705,23 +706,23 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           <button
             type="button"
             onClick={handleModalClose}
-            className="shrink-0 p-1.5 text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer"
+            className="shrink-0 p-1 text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer"
             aria-label="Close"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        {/* STAGE 1: COMPACT PAYMENT FORM */}
+        {/* STAGE 1: COMPACT NON-SCROLLABLE PAYMENT FORM */}
         {orderStage === 'input' && (
           <div>
             {/* 1. Buy for Self / Gift a Friend Switch Buttons */}
-            <div className="grid grid-cols-2 gap-1 bg-gray-100 p-1 rounded-lg mb-3">
+            <div className="grid grid-cols-2 gap-1 bg-gray-100 p-1 rounded-lg mb-2.5">
               <button
                 type="button"
                 id="btn-self"
                 onClick={() => setPurchaseType('self')}
-                className={`min-h-[36px] px-2 font-bold text-xs rounded-md transition-colors cursor-pointer ${
+                className={`min-h-[34px] px-2 font-bold text-xs rounded-md transition-colors cursor-pointer ${
                   purchaseType === 'self'
                     ? 'bg-[#0a9f35] text-white shadow-2xs'
                     : 'bg-transparent text-gray-700 hover:text-black'
@@ -745,7 +746,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   }
                   setPurchaseType('other');
                 }}
-                className={`min-h-[36px] px-2 font-bold text-xs rounded-md transition-colors ${
+                className={`min-h-[34px] px-2 font-bold text-xs rounded-md transition-colors ${
                   storeCapabilities && !storeCapabilities.allowsOtherPurchase
                     ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
                     : purchaseType === 'other'
@@ -768,13 +769,13 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   id="amount"
                   readOnly
                   value={`KES ${finalPrice.toLocaleString()}`}
-                  className="w-full px-2.5 py-2 border border-gray-300 rounded-lg text-sm font-bold tabular-nums bg-gray-50 text-gray-900 cursor-not-allowed select-none focus:outline-none"
+                  className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-sm font-bold tabular-nums bg-gray-50 text-gray-900 cursor-not-allowed select-none focus:outline-none"
                 />
               </div>
 
-              {/* 3. Phone Number Input(s) & 4. Remember This Number Button */}
+              {/* 3. Phone Number Input(s) & 4. Small Remember This Number Checklist Button */}
               {purchaseType === 'self' ? (
-                <div id="self-fields" className="space-y-2">
+                <div id="self-fields" className="space-y-1.5">
                   <div>
                     <label htmlFor="phone-self" className="block text-[11px] font-semibold text-gray-600 mb-0.5">
                       Your Phone Number
@@ -792,39 +793,49 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                         }
                       }}
                       placeholder="0712345678"
-                      className="w-full px-2.5 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 focus:border-[#0a9f35] focus:outline-none"
+                      className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900 focus:border-[#0a9f35] focus:outline-none"
                     />
                   </div>
 
-                  <button
-                    type="button"
-                    id="remember-self-phone"
-                    onClick={() => {
-                      const next = !rememberSelfPhone;
-                      setRememberSelfPhone(next);
-                      writeRememberedPhone(
-                        REMEMBER_SELF_ENABLED_KEY,
-                        REMEMBER_SELF_PHONE_KEY,
-                        next,
-                        selfPhone.trim()
-                      );
-                    }}
-                    className={`w-full min-h-[38px] px-2.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                      rememberSelfPhone
-                        ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
-                        : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
-                    }`}
-                  >
-                    <CheckCircle2 className={`w-3.5 h-3.5 ${rememberSelfPhone ? 'text-[#0a9f35]' : 'text-gray-400'}`} />
-                    <span>{rememberSelfPhone ? 'Remember this number (Saved)' : 'Remember this number'}</span>
-                  </button>
+                  <div className="flex items-center">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={rememberSelfPhone}
+                      id="remember-self-phone"
+                      onClick={() => {
+                        const next = !rememberSelfPhone;
+                        setRememberSelfPhone(next);
+                        writeRememberedPhone(
+                          REMEMBER_SELF_ENABLED_KEY,
+                          REMEMBER_SELF_PHONE_KEY,
+                          next,
+                          selfPhone.trim()
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 py-0.5 px-1 rounded text-[11px] font-medium transition-colors cursor-pointer select-none hover:bg-gray-50"
+                    >
+                      <span
+                        className={`w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors ${
+                          rememberSelfPhone
+                            ? 'bg-[#0a9f35] border-[#0a9f35] text-white'
+                            : 'bg-white border-gray-300 text-transparent'
+                        }`}
+                      >
+                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                      </span>
+                      <span className={rememberSelfPhone ? 'text-emerald-800 font-semibold' : 'text-gray-600'}>
+                        {rememberSelfPhone ? 'Remember this number (Saved)' : 'Remember this number'}
+                      </span>
+                    </button>
+                  </div>
 
                   {/* 5. Active Self Checkout Shortcode Card (Store Paybill if Paybill-only, otherwise Till) */}
                   {storeCapabilities?.customCredentialsEnabled && storeCapabilities.selfMethod === 'paybill' ? (
-                    <div className="bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2">
+                    <div className="bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-sky-800">M-Pesa Paybill Number</span>
                       <div className="flex items-center gap-1.5">
-                        <span className="font-mono font-bold tabular-nums text-sm text-sky-950 bg-white border border-sky-200 px-2 py-0.5 rounded">
+                        <span className="font-mono font-bold tabular-nums text-xs text-sky-950 bg-white border border-sky-200 px-2 py-0.5 rounded">
                           {paybillDisplayNumber}
                         </span>
                         <button
@@ -838,10 +849,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                       </div>
                     </div>
                   ) : (
-                    <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2">
+                    <div className="bg-emerald-50 border border-emerald-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-emerald-800">M-Pesa Till Number</span>
                       <div className="flex items-center gap-1.5">
-                        <span className="font-mono font-bold tabular-nums text-sm text-emerald-950 bg-white border border-emerald-200 px-2 py-0.5 rounded">
+                        <span className="font-mono font-bold tabular-nums text-xs text-emerald-950 bg-white border border-emerald-200 px-2 py-0.5 rounded">
                           {tillDisplayNumber}
                         </span>
                         <button
@@ -857,7 +868,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   )}
                 </div>
               ) : (
-                <div id="gift-fields" className="space-y-2">
+                <div id="gift-fields" className="space-y-1.5">
                   <div>
                     <label htmlFor="phone-recipient" className="block text-[11px] font-semibold text-gray-600 mb-0.5">
                       Number to be Gifted
@@ -869,7 +880,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                       value={recipientPhone}
                       onChange={(e) => setRecipientPhone(e.target.value)}
                       placeholder="0712345678"
-                      className="w-full px-2.5 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 focus:border-[#0a9f35] focus:outline-none"
+                      className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900 focus:border-[#0a9f35] focus:outline-none"
                     />
                   </div>
 
@@ -890,38 +901,48 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                         }
                       }}
                       placeholder="0712345678"
-                      className="w-full px-2.5 py-2 border border-gray-300 rounded-lg text-sm text-gray-900 focus:border-[#0a9f35] focus:outline-none"
+                      className="w-full px-2.5 py-1.5 border border-gray-300 rounded-lg text-sm text-gray-900 focus:border-[#0a9f35] focus:outline-none"
                     />
                   </div>
 
-                  <button
-                    type="button"
-                    id="remember-payer-phone"
-                    onClick={() => {
-                      const next = !rememberPayerPhone;
-                      setRememberPayerPhone(next);
-                      writeRememberedPhone(
-                        REMEMBER_PAYER_ENABLED_KEY,
-                        REMEMBER_PAYER_PHONE_KEY,
-                        next,
-                        payerPhone.trim()
-                      );
-                    }}
-                    className={`w-full min-h-[38px] px-2.5 rounded-lg border text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                      rememberPayerPhone
-                        ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
-                        : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
-                    }`}
-                  >
-                    <CheckCircle2 className={`w-3.5 h-3.5 ${rememberPayerPhone ? 'text-[#0a9f35]' : 'text-gray-400'}`} />
-                    <span>{rememberPayerPhone ? 'Remember this number (Saved)' : 'Remember this number'}</span>
-                  </button>
+                  <div className="flex items-center">
+                    <button
+                      type="button"
+                      role="checkbox"
+                      aria-checked={rememberPayerPhone}
+                      id="remember-payer-phone"
+                      onClick={() => {
+                        const next = !rememberPayerPhone;
+                        setRememberPayerPhone(next);
+                        writeRememberedPhone(
+                          REMEMBER_PAYER_ENABLED_KEY,
+                          REMEMBER_PAYER_PHONE_KEY,
+                          next,
+                          payerPhone.trim()
+                        );
+                      }}
+                      className="inline-flex items-center gap-1.5 py-0.5 px-1 rounded text-[11px] font-medium transition-colors cursor-pointer select-none hover:bg-gray-50"
+                    >
+                      <span
+                        className={`w-3.5 h-3.5 rounded-[4px] border flex items-center justify-center shrink-0 transition-colors ${
+                          rememberPayerPhone
+                            ? 'bg-[#0a9f35] border-[#0a9f35] text-white'
+                            : 'bg-white border-gray-300 text-transparent'
+                        }`}
+                      >
+                        <Check className="w-2.5 h-2.5 stroke-[3]" />
+                      </span>
+                      <span className={rememberPayerPhone ? 'text-emerald-800 font-semibold' : 'text-gray-600'}>
+                        {rememberPayerPhone ? 'Remember this number (Saved)' : 'Remember this number'}
+                      </span>
+                    </button>
+                  </div>
 
                   {/* 5. M-Pesa Paybill Number Card */}
-                  <div className="bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-2 flex items-center justify-between gap-2">
+                  <div className="bg-sky-50 border border-sky-200 rounded-lg px-2.5 py-1.5 flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-sky-800">M-Pesa Paybill Number</span>
                     <div className="flex items-center gap-1.5">
-                      <span className="font-mono font-bold tabular-nums text-sm text-sky-950 bg-white border border-sky-200 px-2 py-0.5 rounded">
+                      <span className="font-mono font-bold tabular-nums text-xs text-sky-950 bg-white border border-sky-200 px-2 py-0.5 rounded">
                         {paybillDisplayNumber}
                       </span>
                       <button
@@ -944,7 +965,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   isSubmitting ||
                   (!!bundle && !checkProductAvailability(bundle).isAvailable)
                 }
-                className="w-full min-h-[44px] bg-[#0a9f35] hover:bg-[#087e2a] text-white text-sm font-bold rounded-lg cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                className="w-full min-h-[40px] bg-[#0a9f35] hover:bg-[#087e2a] text-white text-sm font-bold rounded-lg cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 {isSubmitting ? 'Processing...' : 'Pay'}
               </button>

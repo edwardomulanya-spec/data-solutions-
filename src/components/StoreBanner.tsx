@@ -3774,7 +3774,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
       {/* ================= MODAL: RENEW SUBSCRIPTION VIA M-PESA STK PUSH ================= */}
       {renewModalOpen && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto text-gray-900 animate-in fade-in"
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4 text-gray-900 animate-in fade-in"
           onClick={(e) => {
             if (e.target === e.currentTarget && renewStatus !== 'waiting') {
               setRenewModalOpen(false);
@@ -3787,9 +3787,9 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
             role="dialog"
             aria-modal="true"
             aria-label="Renew or Upgrade Store Plan"
-            className="relative w-full max-w-[460px] max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border border-gray-200 shadow-2xl p-5 sm:p-6 space-y-4"
+            className="relative w-full max-w-[440px] bg-white rounded-2xl border border-gray-200 shadow-2xl p-4 sm:p-5 space-y-3"
           >
-            <div className="flex items-center justify-between border-b border-gray-100 pb-3">
+            <div className="flex items-center justify-between border-b border-gray-100 pb-2.5">
               <div>
                 <h4 className="text-base font-bold text-gray-900">Renew or Upgrade Store Plan</h4>
                 <p className="text-xs text-gray-500">{currentStore.name} · M-Pesa Paybill STK Push</p>
@@ -3811,9 +3811,9 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
             </div>
 
             {renewStatus === 'input' ? (
-              <form onSubmit={handleDispatchRenewalStk} className="space-y-3 text-xs">
+              <form onSubmit={handleDispatchRenewalStk} className="space-y-2.5 text-xs">
                 {renewNotice && (
-                  <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-2.5 font-bold">
+                  <div className="bg-red-50 border border-red-200 text-red-800 rounded-xl p-2 font-bold">
                     {renewNotice}
                   </div>
                 )}
@@ -3823,7 +3823,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                     <select
                       value={renewPlanId || currentStore.subscription?.plan || subscriptionPlans[0]?.id}
                       onChange={(e) => setRenewPlanId(e.target.value)}
-                      className="w-full px-3 py-2.5 rounded-xl border border-gray-300 bg-white font-bold text-xs focus:outline-none focus:border-[#0a9f35]"
+                      className="w-full px-3 py-2 rounded-xl border border-gray-300 bg-white font-bold text-xs focus:outline-none focus:border-[#0a9f35]"
                     >
                       {subscriptionPlans.map((pl) => {
                         const fee = Number(pl.price ?? 0);
@@ -3843,7 +3843,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                   const chosenFee = Number(chosenPlan?.price ?? currentStore.subscription?.monthlyFee ?? currentStore.subscription?.price ?? 0);
                   return (
                     <>
-                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3 flex items-center justify-between tabular-nums">
+                      <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 flex items-center justify-between tabular-nums">
                         <span className="font-bold text-emerald-900">
                           {chosenFee > 0 ? `Plan Fee (Paybill ${paybillDisplayNumber}):` : 'Free Plan Renewal:'}
                         </span>
@@ -3863,7 +3863,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                             value={renewPhone}
                             onChange={(e) => setRenewPhone(e.target.value)}
                             placeholder="e.g. 07******78 or 01******45"
-                            className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-semibold text-sm focus:outline-none focus:border-[#0a9f35]"
+                            className="w-full px-3 py-2 rounded-xl border border-gray-300 font-semibold text-sm focus:outline-none focus:border-[#0a9f35]"
                           />
                         </div>
                       )}
@@ -3872,14 +3872,14 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                         <button
                           type="button"
                           onClick={() => setRenewModalOpen(false)}
-                          className="flex-1 py-2.5 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold cursor-pointer"
+                          className="flex-1 py-2 rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold cursor-pointer"
                         >
                           Cancel
                         </button>
                         <button
                           type="submit"
                           disabled={renewing}
-                          className="flex-2 py-2.5 px-4 rounded-xl bg-[#0a9f35] hover:bg-emerald-700 text-white font-black cursor-pointer disabled:opacity-60"
+                          className="flex-2 py-2 px-4 rounded-xl bg-[#0a9f35] hover:bg-emerald-700 text-white font-black cursor-pointer disabled:opacity-60"
                         >
                           {renewing
                             ? 'Processing...'

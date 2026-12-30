@@ -819,10 +819,10 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
         })}
       </div>
 
-      {/* COMPACT CENTERED AIRTIME PAYMENT FORM MODAL */}
+      {/* COMPACT NON-SCROLLABLE AIRTIME PAYMENT FORM MODAL */}
       {selectedCarrier && stage !== 'carriers' && (
         <div
-          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-4 overflow-y-auto animate-in fade-in"
+          className="fixed inset-0 z-50 bg-slate-950/50 backdrop-blur-[2px] flex items-center justify-center p-3 sm:p-4 animate-in fade-in"
           onClick={(e) => {
             if (e.target === e.currentTarget && stage !== 'stk_waiting') {
               closeAirtimeModal();
@@ -833,22 +833,22 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
             role="dialog"
             aria-modal="true"
             aria-label={`${selectedCarrier.name} Airtime Payment Form`}
-            className="relative w-full max-w-[460px] max-h-[90dvh] overflow-y-auto bg-white rounded-2xl border border-gray-200 shadow-2xl"
+            className="relative w-full max-w-[440px] bg-white rounded-2xl border border-gray-200 shadow-2xl"
           >
             {/* Shared Compact Form Header */}
-            <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
+            <div className="px-4 py-3 border-b border-gray-100 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <span
-                  className={`w-9 h-9 rounded-lg ${selectedCarrier.accentBg} text-white font-black text-sm flex items-center justify-center shrink-0`}
+                  className={`w-8 h-8 rounded-lg ${selectedCarrier.accentBg} text-white font-black text-xs flex items-center justify-center shrink-0`}
                   aria-hidden="true"
                 >
                   {selectedCarrier.monogram}
                 </span>
                 <div className="min-w-0">
-                  <h2 className="text-base font-bold text-gray-900 truncate">
+                  <h2 className="text-sm sm:text-base font-bold text-gray-900 truncate">
                     {selectedCarrier.name} Airtime
                   </h2>
-                  <p className="text-xs text-gray-500 font-mono tabular-nums truncate">
+                  <p className="text-[11px] text-gray-500 font-mono tabular-nums truncate">
                     {resolvedAirtimePaymentMethod === 'till'
                       ? `Till ${tillNumber} · Buy for Self`
                       : `Paybill ${paybillNumber} · Acc: Airtime`}
@@ -859,7 +859,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                 type="button"
                 onClick={closeAirtimeModal}
                 aria-label="Close"
-                className="shrink-0 p-1.5 text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer"
+                className="shrink-0 p-1 text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded-lg transition-colors cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
@@ -867,11 +867,11 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
 
             {/* STAGE: AIRTIME PAYMENT FORM */}
             {stage === 'form' && (
-              <form onSubmit={handlePaySubmit} className="p-5 space-y-4">
+              <form onSubmit={handlePaySubmit} className="p-4 space-y-2.5">
                 {/* Phone Setup */}
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-semibold text-gray-700">Phone Setup</span>
+                    <span className="text-[11px] font-semibold text-gray-700">Phone Setup</span>
                     {!isSafaricomCarrier && (
                       <button
                         type="button"
@@ -890,7 +890,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                         if (isCustomTillOnly) return;
                         setSameNumberMode(false);
                       }}
-                      className={`min-h-[38px] px-2 text-xs font-bold rounded-md transition-colors whitespace-nowrap ${
+                      className={`min-h-[34px] px-2 text-xs font-bold rounded-md transition-colors whitespace-nowrap ${
                         isCustomTillOnly
                           ? 'text-gray-400 cursor-not-allowed'
                           : !effectiveSameNumberMode
@@ -910,7 +910,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                           setSinglePhone(payerPhone || recipientPhone);
                         }
                       }}
-                      className={`min-h-[38px] px-2 text-xs font-bold rounded-md transition-colors whitespace-nowrap ${
+                      className={`min-h-[34px] px-2 text-xs font-bold rounded-md transition-colors whitespace-nowrap ${
                         !isSafaricomCarrier
                           ? 'text-gray-400 cursor-not-allowed'
                           : effectiveSameNumberMode
@@ -922,15 +922,15 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                     </button>
                   </div>
                   {!isSafaricomCarrier && (
-                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
+                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1 leading-snug">
                       Buy for Self is Safaricom-only. Enter the {selectedCarrier.name} line and a Safaricom M-Pesa paying number.
                     </p>
                   )}
                 </div>
 
                 {/* Amount */}
-                <div className="space-y-1">
-                  <label htmlFor="airtime-amount" className="block text-xs font-semibold text-gray-700">
+                <div className="space-y-0.5">
+                  <label htmlFor="airtime-amount" className="block text-[11px] font-semibold text-gray-700">
                     Amount (KSh)
                   </label>
                   <input
@@ -942,18 +942,18 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
                     placeholder="Enter amount in KSh (e.g. 100)"
-                    className="w-full px-3 py-2.5 rounded-lg border border-gray-300 text-sm font-bold tabular-nums text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
+                    className="w-full px-3 py-2 rounded-lg border border-gray-300 text-sm font-bold tabular-nums text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
                   />
                 </div>
 
                 {/* Phone Inputs */}
                 {effectiveSameNumberMode ? (
-                  <div className="space-y-1">
-                    <label htmlFor="airtime-single-phone" className="block text-xs font-semibold text-gray-700">
+                  <div className="space-y-0.5">
+                    <label htmlFor="airtime-single-phone" className="block text-[11px] font-semibold text-gray-700">
                       Safaricom Phone Number
                     </label>
                     <div className="relative">
-                      <PhoneCall className="w-4 h-4 text-gray-400 absolute left-3 top-3" />
+                      <PhoneCall className="w-4 h-4 text-gray-400 absolute left-3 top-2.5" />
                       <input
                         id="airtime-single-phone"
                         type="tel"
@@ -961,7 +961,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                         value={singlePhone}
                         onChange={(e) => setSinglePhone(e.target.value)}
                         placeholder="0712345678 or 0112345678"
-                        className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-gray-300 text-sm font-medium text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
+                        className="w-full pl-9 pr-3 py-2 rounded-lg border border-gray-300 text-sm font-medium text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
                       />
                     </div>
                     {isValidKenyanPhone(singlePhone) && !isSafaricomPhone(singlePhone) && (
@@ -971,13 +971,13 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                     )}
                   </div>
                 ) : (
-                  <div className="space-y-3">
-                    <div className="space-y-1">
-                      <label htmlFor="airtime-recipient-phone" className="block text-xs font-semibold text-gray-700">
+                  <div className="space-y-2">
+                    <div className="space-y-0.5">
+                      <label htmlFor="airtime-recipient-phone" className="block text-[11px] font-semibold text-gray-700">
                         Phone Number to Receive ({selectedCarrier.name})
                       </label>
                       <div className="relative">
-                        <Send className="w-4 h-4 text-emerald-600 absolute left-3 top-3" />
+                        <Send className="w-4 h-4 text-emerald-600 absolute left-3 top-2.5" />
                         <input
                           id="airtime-recipient-phone"
                           type="tel"
@@ -985,17 +985,17 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                           value={recipientPhone}
                           onChange={(e) => setRecipientPhone(e.target.value)}
                           placeholder={`${selectedCarrier.name} line (e.g. 07...)`}
-                          className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-gray-300 text-sm font-medium text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
+                          className="w-full pl-9 pr-3 py-2 rounded-lg border border-gray-300 text-sm font-medium text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
                         />
                       </div>
                     </div>
 
-                    <div className="space-y-1">
-                      <label htmlFor="airtime-payer-phone" className="block text-xs font-semibold text-gray-700">
+                    <div className="space-y-0.5">
+                      <label htmlFor="airtime-payer-phone" className="block text-[11px] font-semibold text-gray-700">
                         Safaricom M-Pesa Paying Number
                       </label>
                       <div className="relative">
-                        <Smartphone className="w-4 h-4 text-sky-600 absolute left-3 top-3" />
+                        <Smartphone className="w-4 h-4 text-sky-600 absolute left-3 top-2.5" />
                         <input
                           id="airtime-payer-phone"
                           type="tel"
@@ -1003,7 +1003,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                           value={payerPhone}
                           onChange={(e) => setPayerPhone(e.target.value)}
                           placeholder="0712345678"
-                          className="w-full pl-9 pr-3 py-2.5 rounded-lg border border-gray-300 text-sm font-medium text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
+                          className="w-full pl-9 pr-3 py-2 rounded-lg border border-gray-300 text-sm font-medium text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
                         />
                       </div>
                       {isValidKenyanPhone(payerPhone) && !isSafaricomPhone(payerPhone) && (
@@ -1015,14 +1015,14 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                   </div>
                 )}
 
-                <div className="pt-2 border-t border-gray-100 space-y-2.5">
+                <div className="pt-2 border-t border-gray-100 space-y-1.5">
                   <p className="text-[11px] text-gray-500 text-center">
                     You will receive a live M-Pesa confirmation prompt after submitting.
                   </p>
                   <button
                     type="submit"
                     disabled={isSubmitting}
-                    className="w-full min-h-[44px] px-4 py-2.5 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
+                    className="w-full min-h-[40px] px-4 py-2 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white font-bold text-sm flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
                   >
                     {isSubmitting ? (
                       <>
@@ -1043,7 +1043,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                   <button
                     type="button"
                     onClick={navigateToCarrierGrid}
-                    className="w-full py-2 text-xs font-semibold text-gray-500 hover:text-gray-900 cursor-pointer"
+                    className="w-full py-1 text-xs font-semibold text-gray-500 hover:text-gray-900 cursor-pointer"
                   >
                     Change Network
                   </button>
@@ -1053,11 +1053,11 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
 
             {/* STAGE: CONFIRMATION SPINNER */}
             {stage === 'stk_waiting' && (
-              <div className="p-5 sm:p-6 text-center space-y-4">
-                <div className="flex flex-col items-center justify-center gap-2.5">
-                  <div className="relative w-20 h-20 flex items-center justify-center">
+              <div className="p-4 sm:p-5 text-center space-y-3">
+                <div className="flex flex-col items-center justify-center gap-2">
+                  <div className="relative w-16 h-16 flex items-center justify-center">
                     <div
-                      className="w-20 h-20 rounded-full border-4 border-emerald-100 border-t-[#0a9f35] border-r-[#0a9f35] animate-spin"
+                      className="w-16 h-16 rounded-full border-4 border-emerald-100 border-t-[#0a9f35] border-r-[#0a9f35] animate-spin"
                       role="progressbar"
                       aria-label="Confirming real M-Pesa payment with backend"
                     />
@@ -1085,7 +1085,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                 </div>
 
                 {isOffline && (
-                  <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-xs font-semibold text-amber-900">
+                  <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 text-xs font-semibold text-amber-900">
                     Connection interrupted. We will re-check Safaricom automatically once back online.
                   </div>
                 )}
@@ -1097,7 +1097,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                   />
                 </div>
 
-                <div className="bg-gray-50 rounded-xl border border-gray-200 p-3 text-xs space-y-1.5 text-left tabular-nums">
+                <div className="bg-gray-50 rounded-xl border border-gray-200 p-2.5 text-xs space-y-1 text-left tabular-nums">
                   <div className="flex justify-between">
                     <span className="text-gray-500">Network</span>
                     <span className="font-semibold text-gray-900">{selectedCarrier.name} Airtime</span>
@@ -1114,7 +1114,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                   </div>
                 </div>
 
-                <div className="space-y-2">
+                <div className="space-y-1.5">
                   <button
                     type="button"
                     disabled={isCheckingNow}
@@ -1126,7 +1126,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                         onShowToast('Still awaiting Safaricom M-Pesa callback confirmation.');
                       }
                     }}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold text-[#0a9f35] cursor-pointer min-h-[42px] disabled:opacity-60"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-xs font-bold text-[#0a9f35] cursor-pointer min-h-[38px] disabled:opacity-60"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${isCheckingNow ? 'animate-spin' : ''}`} />
                     <span>{isCheckingNow ? 'Checking...' : 'I Have Entered PIN — Check Status'}</span>
@@ -1141,7 +1141,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                       setFailureDetail('Payment request cancelled.');
                       setStage('cancelled');
                     }}
-                    className="w-full px-4 py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-xs font-semibold text-gray-700 cursor-pointer min-h-[40px]"
+                    className="w-full px-4 py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-xs font-semibold text-gray-700 cursor-pointer min-h-[36px]"
                   >
                     Cancel Payment Request
                   </button>
@@ -1151,10 +1151,10 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
 
             {/* STAGE: COMPLETED RECEIPT */}
             {stage === 'completed' && (
-              <div className="p-5 sm:p-6 space-y-4">
+              <div className="p-4 sm:p-5 space-y-3">
                 <div className="flex items-center gap-3">
-                  <div className="w-11 h-11 rounded-xl bg-emerald-100 text-[#0a9f35] flex items-center justify-center shrink-0">
-                    <CheckCircle2 className="w-6 h-6" />
+                  <div className="w-10 h-10 rounded-xl bg-emerald-100 text-[#0a9f35] flex items-center justify-center shrink-0">
+                    <CheckCircle2 className="w-5 h-5" />
                   </div>
                   <div>
                     <h3 className="text-base font-bold text-gray-900">Airtime Payment Confirmed</h3>
@@ -1164,7 +1164,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                   </div>
                 </div>
 
-                <div className="bg-gray-50 rounded-xl border border-gray-200 p-3.5 space-y-2 text-xs tabular-nums">
+                <div className="bg-gray-50 rounded-xl border border-gray-200 p-3 space-y-1.5 text-xs tabular-nums">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-gray-500">Order ID</span>
                     <div className="flex items-center gap-1">
@@ -1196,7 +1196,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                     <span className="text-gray-500">Recipient</span>
                     <span className="font-mono font-semibold text-gray-900">{maskPhoneNumber(activeRecipientDisplay)}</span>
                   </div>
-                  <div className="pt-2 border-t border-gray-200 flex items-center justify-between">
+                  <div className="pt-1.5 border-t border-gray-200 flex items-center justify-between">
                     <span className="text-gray-500 flex items-center gap-1">
                       <ShieldCheck className="w-3.5 h-3.5 text-[#0a9f35]" />
                       <span>Dispatch Status</span>
@@ -1228,14 +1228,14 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                   <button
                     type="button"
                     onClick={navigateToCarrierGrid}
-                    className="flex-1 py-2.5 px-3 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white font-bold text-xs cursor-pointer min-h-[42px]"
+                    className="flex-1 py-2 px-3 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white font-bold text-xs cursor-pointer min-h-[38px]"
                   >
                     Buy More
                   </button>
                   <button
                     type="button"
                     onClick={onBack}
-                    className="flex-1 py-2.5 px-3 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold text-xs cursor-pointer min-h-[42px]"
+                    className="flex-1 py-2 px-3 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-800 font-semibold text-xs cursor-pointer min-h-[38px]"
                   >
                     Back to Bundles
                   </button>
@@ -1245,8 +1245,8 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
 
             {/* STAGE: CANCELLED / INSUFFICIENT FUNDS / TIMEOUT */}
             {(stage === 'cancelled' || stage === 'insufficient_funds' || stage === 'timeout') && (
-              <div className="p-5 sm:p-6 text-center space-y-3.5">
-                <div className="mx-auto w-11 h-11 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center">
+              <div className="p-4 sm:p-5 text-center space-y-3">
+                <div className="mx-auto w-10 h-10 rounded-xl bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center">
                   <AlertTriangle className="w-5 h-5" />
                 </div>
                 <div className="space-y-1">
@@ -1262,17 +1262,17 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                   </p>
                 </div>
                 {isOffline && (
-                  <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-[11px] font-semibold text-amber-900">
+                  <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-1.5 text-[11px] font-semibold text-amber-900">
                     Waiting for internet reconnection to re-verify your payment with Safaricom.
                   </div>
                 )}
-                <div className="space-y-2 pt-1">
+                <div className="space-y-1.5 pt-1">
                   {checkoutRequestId && (
                     <button
                       type="button"
                       disabled={isCheckingNow}
                       onClick={() => reconcileAirtimeWithSafaricomNow(false)}
-                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-bold cursor-pointer min-h-[42px] disabled:opacity-60"
+                      className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-bold cursor-pointer min-h-[38px] disabled:opacity-60"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${isCheckingNow ? 'animate-spin' : ''}`} />
                       <span>{isCheckingNow ? 'Checking Safaricom...' : 'Already Paid? Check Status'}</span>
@@ -1281,7 +1281,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                   <button
                     type="button"
                     onClick={resetToForm}
-                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-lg bg-gray-900 hover:bg-black text-white text-xs font-bold cursor-pointer min-h-[42px]"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-lg bg-gray-900 hover:bg-black text-white text-xs font-bold cursor-pointer min-h-[38px]"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
                     <span>Try Again</span>
@@ -1289,7 +1289,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                   <button
                     type="button"
                     onClick={navigateToCarrierGrid}
-                    className="w-full py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-semibold cursor-pointer min-h-[40px]"
+                    className="w-full py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-800 text-xs font-semibold cursor-pointer min-h-[36px]"
                   >
                     Choose Another Network
                   </button>
