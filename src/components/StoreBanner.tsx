@@ -187,7 +187,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
   const [editCatalogFileType, setEditCatalogFileType] = useState<string | null>(null);
   const [editWhatsappNumber, setEditWhatsappNumber] = useState('');
   const [editWhatsappGroupLink, setEditWhatsappGroupLink] = useState('');
-  const [editTheme, setEditTheme] = useState<StoreThemeId>('emerald');
+  const [editTheme, setEditTheme] = useState<StoreThemeId>('white');
   const [editStoreLogoUrl, setEditStoreLogoUrl] = useState<string | null>(null);
   const [uploadingStoreLogo, setUploadingStoreLogo] = useState(false);
   const [uploadingCatalog, setUploadingCatalog] = useState(false);
@@ -556,6 +556,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
   if (!currentStore) return null;
 
   const storeTheme = getStoreTheme(currentStore.theme);
+  const isWhite = storeTheme.id === 'white';
 
   const handleOpenStoreQrModal = async (tab: 'store' | 'license' = 'store') => {
     setQrModalTab(tab);
@@ -1297,7 +1298,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
     setEditCatalogFileType(currentStore.catalogFileType || null);
     setEditWhatsappNumber(currentStore.whatsappNumber || '');
     setEditWhatsappGroupLink(currentStore.whatsappGroupLink || '');
-    setEditTheme(currentStore.theme || 'emerald');
+    setEditTheme(currentStore.theme || 'white');
     setEditStoreLogoUrl(currentStore.storeLogoUrl || null);
     setStoreNameOtpStep('input');
     setPendingRenameValue('');
@@ -1484,7 +1485,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
   };
 
   return (
-    <div className={`${storeTheme.bannerGradient} text-white border-b ${storeTheme.bannerBorder} shadow-lg transition-colors duration-300`}>
+    <div className={`${isWhite ? 'bg-white text-gray-900 border-b border-gray-200 shadow-xs' : `${storeTheme.bannerGradient} text-white border-b ${storeTheme.bannerBorder} shadow-lg`} transition-colors duration-300`}>
       {/* Expired / Unavailable Alert Banner */}
       {isExpired && (
         <div className="bg-red-600/95 text-white px-4 py-2.5 text-center text-xs font-bold flex items-center justify-center gap-2">
@@ -1512,10 +1513,10 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
               <img
                 src={sanitizeSafeCatalogOrImageUrl(currentStore.storeLogoUrl)}
                 alt={currentStore.name}
-                className="w-12 h-12 rounded-2xl object-cover border border-white/25 bg-white shadow-sm flex-shrink-0"
+                className={`w-12 h-12 rounded-2xl object-cover border ${isWhite ? 'border-gray-200 bg-gray-50' : 'border-white/25 bg-white'} shadow-xs shrink-0`}
               />
             ) : (
-              <div className={`w-12 h-12 rounded-2xl ${storeTheme.iconBoxBg} border ${storeTheme.iconBoxBorder} flex items-center justify-center ${storeTheme.iconBoxColor} flex-shrink-0`}>
+              <div className={`w-12 h-12 rounded-2xl border flex items-center justify-center shrink-0 ${isWhite ? 'bg-gray-100 border-gray-200 text-gray-800' : `${storeTheme.iconBoxBg} ${storeTheme.iconBoxBorder} ${storeTheme.iconBoxColor}`}`}>
                 <StoreIcon className="w-6 h-6" />
               </div>
             )}
@@ -1523,17 +1524,17 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 {currentStore.verified ? (
-                  <span className="text-[10px] font-black uppercase tracking-wider bg-emerald-500/30 text-emerald-300 border border-emerald-400/40 px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shadow-2xs">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                  <span className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full inline-flex items-center gap-1 shadow-2xs ${isWhite ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-emerald-500/30 text-emerald-300 border border-emerald-400/40'}`}>
+                    <CheckCircle2 className={`w-3 h-3 ${isWhite ? 'text-emerald-600' : 'text-emerald-400'}`} />
                     Verified Store
                   </span>
                 ) : (
-                  <span className="text-[10px] font-bold uppercase tracking-wider bg-amber-500/20 text-amber-300 border border-amber-400/20 px-2.5 py-0.5 rounded-full">
+                  <span className={`text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-full ${isWhite ? 'bg-amber-50 text-amber-800 border border-amber-200' : 'bg-amber-500/20 text-amber-300 border border-amber-400/20'}`}>
                     Pending Verification
                   </span>
                 )}
-                <span className="text-xs text-gray-300 bg-black/20 border border-white/10 px-2 py-0.5 rounded-full">
-                  Offers: <strong className="text-white">{storeBundles.length} listed</strong>
+                <span className={`text-xs px-2.5 py-0.5 rounded-full border ${isWhite ? 'text-gray-600 bg-gray-100 border-gray-200' : 'text-gray-300 bg-black/20 border-white/10'}`}>
+                  Offers: <strong className={isWhite ? 'text-gray-900' : 'text-white'}>{storeBundles.length} listed</strong>
                 </span>
                 {isExpired && (
                   <span className="text-[10px] font-black uppercase bg-red-500 text-white px-2 py-0.5 rounded-full">
@@ -1543,25 +1544,25 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
               </div>
 
               {/* Visible Store Name */}
-              <h2 className="text-xl sm:text-2xl font-black text-white tracking-tight mt-0.5">
+              <h2 className={`text-xl sm:text-2xl font-black tracking-tight mt-0.5 ${isWhite ? 'text-gray-900' : 'text-white'}`}>
                 {currentStore.name}
               </h2>
 
               {/* Store Contact Phone & Email */}
-              <div className="flex flex-wrap items-center gap-3 text-xs text-gray-300 mt-1">
+              <div className={`flex flex-wrap items-center gap-3 text-xs mt-1 ${isWhite ? 'text-gray-600' : 'text-gray-300'}`}>
                 <a
                   href={`tel:${currentStore.contactPhone}`}
-                  className="flex items-center gap-1 hover:text-white transition-colors"
+                  className={`flex items-center gap-1 transition-colors ${isWhite ? 'hover:text-gray-900 text-gray-700' : 'hover:text-white'}`}
                 >
-                  <Phone className="w-3.5 h-3.5 text-emerald-400" />
+                  <Phone className={`w-3.5 h-3.5 ${isWhite ? 'text-emerald-600' : 'text-emerald-400'}`} />
                   <span>{currentStore.contactPhone}</span>
                 </a>
                 {currentStore.contactEmail && (
                   <a
                     href={`mailto:${currentStore.contactEmail}`}
-                    className="flex items-center gap-1 hover:text-white transition-colors"
+                    className={`flex items-center gap-1 transition-colors ${isWhite ? 'hover:text-gray-900 text-gray-700' : 'hover:text-white'}`}
                   >
-                    <Mail className="w-3.5 h-3.5 text-emerald-400" />
+                    <Mail className={`w-3.5 h-3.5 ${isWhite ? 'text-emerald-600' : 'text-emerald-400'}`} />
                     <span>{currentStore.contactEmail}</span>
                   </a>
                 )}
@@ -1571,15 +1572,17 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                     download={currentStore.catalogFileName || `${currentStore.name.replace(/[^a-zA-Z0-9]/g, '_')}_catalog`}
                     target="_blank"
                     rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 hover:text-white bg-emerald-900/40 border border-emerald-500/30 px-2 py-0.5 rounded-md transition-colors"
+                    className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md transition-colors ${isWhite ? 'text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100' : 'text-emerald-300 hover:text-white bg-emerald-900/40 border border-emerald-500/30'}`}
                     title="Download Store Catalog"
                   >
-                    <FileDown className="w-3 h-3 text-emerald-400" />
+                    <FileDown className={`w-3 h-3 ${isWhite ? 'text-emerald-600' : 'text-emerald-400'}`} />
                     <span>Catalog</span>
                   </a>
                 )}
                 {currentStore.whatsappNumber && (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 bg-emerald-900/40 border border-emerald-500/30 px-2 py-0.5 rounded-md">
+                  <span
+                    className={`inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-md ${isWhite ? 'text-emerald-800 bg-emerald-50 border border-emerald-200' : 'text-emerald-300 bg-emerald-900/40 border border-emerald-500/30'}`}
+                  >
                     <MessageCircle className="w-3 h-3 text-[#25D366]" />
                     <span>WhatsApp Ready</span>
                   </span>
@@ -1589,7 +1592,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
           </div>
 
           {/* Store Actions */}
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
 
             {/* Copy Store URL Link Button */}
             <button
@@ -1597,10 +1600,14 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                 navigator.clipboard.writeText(storeUrl);
                 onShowToast(`Store URL link copied: ${storeUrl}`);
               }}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/10 text-xs font-bold text-white transition-all cursor-pointer shadow-2xs"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer shadow-2xs ${
+                isWhite
+                  ? 'bg-gray-100 hover:bg-gray-200 border border-gray-200 text-gray-800'
+                  : 'bg-white/10 hover:bg-white/20 border border-white/10 text-white'
+              }`}
               title="Copy Store Link"
             >
-              <Copy className="w-3.5 h-3.5 text-emerald-400" />
+              <Copy className={`w-3.5 h-3.5 ${isWhite ? 'text-gray-600' : 'text-emerald-400'}`} />
               <span>Copy Link</span>
             </button>
 
@@ -1609,7 +1616,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
               <button
                 onClick={handleOpenAddProduct}
                 style={{ backgroundColor: storeTheme.buttonHex }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-extrabold text-white transition-all shadow-md cursor-pointer hover:brightness-110"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg text-xs font-extrabold text-white transition-all shadow-md cursor-pointer hover:brightness-110"
               >
                 <Plus className="w-4 h-4" />
                 <span>Add Product</span>
@@ -1620,10 +1627,10 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
             {canManageOrders && (
               <button
                 onClick={() => setOrdersModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-xs font-extrabold text-white transition-all shadow-md cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-xs font-extrabold text-white transition-all shadow-md cursor-pointer"
               >
                 <Receipt className="w-4 h-4" />
-                <span>Store Orders ({storeOrders.length})</span>
+                <span>Orders ({storeOrders.length})</span>
               </button>
             )}
 
@@ -1631,7 +1638,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
             {canManageBundles && (
               <button
                 onClick={() => setManageStoreOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-gray-800 hover:bg-gray-700 text-xs font-bold text-white border border-gray-700 transition-all cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 text-xs font-bold text-white border border-gray-700 transition-all cursor-pointer"
               >
                 <ShoppingBag className="w-3.5 h-3.5" />
                 <span>Inventory ({storeBundles.length})</span>
@@ -1642,15 +1649,15 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
             {(isStoreAdmin || canManageStaff) && (
               <button
                 onClick={() => setTeamModalOpen(true)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-xs font-extrabold text-white transition-all shadow-md cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-xs font-extrabold text-white transition-all shadow-md cursor-pointer"
                 title="Manage Store Team (Agents, Operation Manager, Support Staff)"
               >
                 <Users className="w-4 h-4" />
-                <span>Store Team ({storeStaff.length})</span>
+                <span>Team ({storeStaff.length})</span>
               </button>
             )}
 
-            {/* Store Action: Commission Wallet & Withdraw (Minimum KSh 10) */}
+            {/* Store Action: Commission Wallet & Withdraw */}
             {(isOwner || isStoreAdmin) && (
               <button
                 type="button"
@@ -1660,7 +1667,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                   setWalletModalOpen(true);
                   loadMyWallet();
                 }}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-xs font-extrabold text-white transition-all shadow-md cursor-pointer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-xs font-extrabold text-white transition-all shadow-md cursor-pointer"
                 title="View store wallet, withdraw to M-Pesa, check product commission rates, and view wallet history"
               >
                 <Wallet className="w-4 h-4" />
@@ -1676,11 +1683,15 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
             {canEditStoreSettings && (
               <button
                 onClick={handleOpenStoreSettings}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white border border-white/20 transition-all cursor-pointer shadow-xs"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer shadow-2xs ${
+                  isWhite
+                    ? 'bg-gray-100 hover:bg-gray-200 border border-gray-200 text-gray-800'
+                    : 'bg-white/10 hover:bg-white/20 border border-white/20 text-white'
+                }`}
                 title="View Store Details, Redownload Payment Receipt & Certificate, and Set Customer Theme"
               >
-                <Settings className="w-3.5 h-3.5 text-emerald-300" />
-                <span>Store Details & Theme</span>
+                <Settings className={`w-3.5 h-3.5 ${isWhite ? 'text-gray-600' : 'text-emerald-300'}`} />
+                <span>Details &amp; Theme</span>
               </button>
             )}
 
@@ -1688,11 +1699,15 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
             <button
               type="button"
               onClick={() => handleOpenStoreQrModal('store')}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white border border-white/20 transition-all cursor-pointer shadow-xs"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer shadow-2xs ${
+                isWhite
+                  ? 'bg-gray-100 hover:bg-gray-200 border border-gray-200 text-gray-800'
+                  : 'bg-white/10 hover:bg-white/20 border border-white/20 text-white'
+              }`}
               title="View and Download Store & License QR Codes"
             >
-              <QrCode className="w-3.5 h-3.5 text-sky-300" />
-              <span>Store &amp; License QR</span>
+              <QrCode className={`w-3.5 h-3.5 ${isWhite ? 'text-gray-600' : 'text-sky-300'}`} />
+              <span>QR Code</span>
             </button>
 
             {/* Public Customer Action: View Store & License Verification Card */}
@@ -1700,10 +1715,14 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
               <button
                 type="button"
                 onClick={() => onOpenLicenseCard(currentStore.slug)}
-                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white border border-white/20 transition-all cursor-pointer shadow-xs"
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer shadow-2xs ${
+                  isWhite
+                    ? 'bg-gray-100 hover:bg-gray-200 border border-gray-200 text-gray-800'
+                    : 'bg-white/10 hover:bg-white/20 border border-white/20 text-white'
+                }`}
                 title="Inspect Store & License Card with Protected Details"
               >
-                <ExternalLink className="w-3.5 h-3.5 text-amber-300" />
+                <ExternalLink className={`w-3.5 h-3.5 ${isWhite ? 'text-amber-600' : 'text-amber-300'}`} />
                 <span>License Card</span>
               </button>
             )}
@@ -1713,156 +1732,241 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
               type="button"
               onClick={handleDownloadStoreLicense}
               disabled={downloadingLicense}
-              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-500/25 hover:bg-emerald-500/40 text-xs font-bold text-emerald-100 border border-emerald-400/40 transition-all cursor-pointer shadow-xs disabled:opacity-60"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold transition-all cursor-pointer shadow-2xs disabled:opacity-60 ${
+                isWhite
+                  ? 'bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800'
+                  : 'bg-emerald-500/25 hover:bg-emerald-500/40 border border-emerald-400/40 text-emerald-100'
+              }`}
               title="Download Official Store Operating License (PDF)"
             >
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-300" />
-              <span>{downloadingLicense ? 'Preparing License...' : 'Store License (PDF)'}</span>
+              <ShieldCheck className={`w-3.5 h-3.5 ${isWhite ? 'text-emerald-700' : 'text-emerald-300'}`} />
+              <span>{downloadingLicense ? 'Preparing...' : 'Store License'}</span>
             </button>
           </div>
         </div>
 
-        {/* ================= PROMINENT CUSTOMER PAYMENT DETAILS SECTION ================= */}
-        <div className="mt-4 bg-white/10 backdrop-blur-md rounded-xl p-4 sm:p-5 border border-white/20 shadow-md">
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/15 pb-3 mb-3">
+        {/* ================= STREAMLINED STORE PAYMENT DETAILS SECTION ================= */}
+        <div
+          className={`mt-3.5 rounded-xl p-3.5 sm:p-4 border transition-colors ${
+            isWhite
+              ? 'bg-gray-50/90 border-gray-200 shadow-2xs'
+              : 'bg-black/35 border-white/15 shadow-md'
+          }`}
+        >
+          <div
+            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b pb-2.5 mb-3 ${
+              isWhite ? 'border-gray-200' : 'border-white/10'
+            }`}
+          >
             <div className="flex items-center gap-2">
-              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
-              <h3 className="text-sm sm:text-base font-black text-white tracking-wide uppercase">
-                Official Store Payment Instructions & Checkout Numbers
+              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
+              <h3
+                className={`text-xs sm:text-sm font-bold tracking-wide uppercase ${
+                  isWhite ? 'text-gray-900' : 'text-white'
+                }`}
+              >
+                Official Store Payment Instructions
               </h3>
             </div>
-            <span className="text-[11px] text-emerald-300 font-bold bg-black/40 border border-emerald-400/30 px-3 py-1 rounded-full self-start sm:self-auto">
+            <span
+              className={`text-[10px] font-bold px-2.5 py-0.5 rounded-full self-start sm:self-auto ${
+                isWhite
+                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
+                  : 'bg-emerald-950/60 text-emerald-300 border border-emerald-400/30'
+              }`}
+            >
               Lipa na M-Pesa Authorized
             </span>
           </div>
 
           <div
-            className={`grid gap-3 ${
+            className={`grid gap-2.5 ${
               currentStore.paymentConfig?.type === 'both' ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'
             }`}
           >
             {/* OPTION 1: BUY GOODS TILL NUMBER */}
             {(currentStore.paymentConfig?.type === 'till' || currentStore.paymentConfig?.type === 'both') && (
-              <div className="bg-black/30 border border-white/15 rounded-xl p-3.5 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <span className="text-xs font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
-                      <CreditCard className="w-4 h-4 text-emerald-400" />
-                      <span>Buy Goods Till Number</span>
-                    </span>
-                    <span className="text-[10px] font-extrabold uppercase bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded">
-                      Zero Customer Fee
-                    </span>
-                  </div>
-
-                  <div className="flex items-center justify-between bg-black/40 border border-emerald-400/30 rounded-xl px-4 py-2.5 mb-2">
-                    <span className="font-mono text-2xl sm:text-3xl font-black text-emerald-300 tracking-wider">
-                      {currentStore.paymentConfig?.tillNumber || 'NOT SET'}
-                    </span>
-
-                    {currentStore.paymentConfig?.tillNumber && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleCopyText(
-                            currentStore.paymentConfig?.tillNumber || '',
-                            'till',
-                            'Till Number'
-                          )
-                        }
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition-colors cursor-pointer"
-                      >
-                        {copiedKey === 'till' ? (
-                          <>
-                            <Check className="w-3.5 h-3.5 text-white" />
-                            <span>Copied!</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="w-3.5 h-3.5 text-white" />
-                            <span>Copy Till</span>
-                          </>
-                        )}
-                      </button>
-                    )}
-                  </div>
+              <div
+                className={`rounded-lg p-3 border transition-colors ${
+                  isWhite
+                    ? 'bg-white border-gray-200 shadow-2xs'
+                    : 'bg-black/40 border-white/10'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span
+                    className={`text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 ${
+                      isWhite ? 'text-emerald-800' : 'text-emerald-300'
+                    }`}
+                  >
+                    <CreditCard className={`w-3.5 h-3.5 ${isWhite ? 'text-emerald-600' : 'text-emerald-400'}`} />
+                    <span>Buy Goods Till Number</span>
+                  </span>
+                  <span
+                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                      isWhite
+                        ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                        : 'bg-emerald-500/20 text-emerald-300'
+                    }`}
+                  >
+                    Zero Customer Fee
+                  </span>
                 </div>
 
-                <div className="text-[11px] text-gray-300 font-medium">
-                  <strong>How to pay:</strong> M-Pesa &gt; Lipa na M-Pesa &gt; Buy Goods &gt; Enter Till: <strong className="text-emerald-300 font-mono">{currentStore.paymentConfig?.tillNumber || 'N/A'}</strong>
+                <div
+                  className={`flex items-center justify-between rounded-lg px-3 py-2 mb-2 ${
+                    isWhite
+                      ? 'bg-gray-50 border border-gray-200'
+                      : 'bg-black/50 border border-emerald-400/25'
+                  }`}
+                >
+                  <div>
+                    <span className="text-[10px] uppercase font-bold text-gray-500 block">Buy Goods Till No:</span>
+                    <span
+                      className={`font-mono text-xl sm:text-2xl font-black tracking-wider ${
+                        isWhite ? 'text-gray-900' : 'text-emerald-300'
+                      }`}
+                    >
+                      {currentStore.paymentConfig?.tillNumber || 'NOT SET'}
+                    </span>
+                  </div>
+
+                  {currentStore.paymentConfig?.tillNumber && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        handleCopyText(
+                          currentStore.paymentConfig?.tillNumber || '',
+                          'till',
+                          'Till Number'
+                        )
+                      }
+                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-md bg-[#0a9f35] hover:bg-[#087e2a] text-white font-bold text-xs cursor-pointer transition-colors"
+                    >
+                      {copiedKey === 'till' ? (
+                        <>
+                          <Check className="w-3.5 h-3.5" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>Copy Till</span>
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+
+                <div className={`text-[11px] ${isWhite ? 'text-gray-600' : 'text-gray-300'}`}>
+                  <strong>How to pay:</strong> M-Pesa &gt; Lipa na M-Pesa &gt; Buy Goods &gt; Till: <strong className={`font-mono ${isWhite ? 'text-gray-900' : 'text-emerald-300'}`}>{currentStore.paymentConfig?.tillNumber || 'N/A'}</strong>
                 </div>
               </div>
             )}
 
             {/* OPTION 2: M-PESA PAYBILL NUMBER */}
             {(currentStore.paymentConfig?.type === 'paybill' || currentStore.paymentConfig?.type === 'both') && (
-              <div className="bg-black/30 border border-white/15 rounded-xl p-3.5 flex flex-col justify-between">
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <span className="text-xs font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
-                      <CreditCard className="w-4 h-4 text-sky-400" />
-                      <span>Paybill Service</span>
-                    </span>
-                    <span className="text-[10px] font-extrabold uppercase bg-sky-500/20 text-sky-300 px-2 py-0.5 rounded">
-                      Business & Account
-                    </span>
+              <div
+                className={`rounded-lg p-3 border transition-colors ${
+                  isWhite
+                    ? 'bg-white border-gray-200 shadow-2xs'
+                    : 'bg-black/40 border-white/10'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2 mb-2">
+                  <span
+                    className={`text-xs font-bold uppercase tracking-wider flex items-center gap-1.5 ${
+                      isWhite ? 'text-sky-800' : 'text-sky-300'
+                    }`}
+                  >
+                    <CreditCard className={`w-3.5 h-3.5 ${isWhite ? 'text-sky-600' : 'text-sky-400'}`} />
+                    <span>Paybill Service</span>
+                  </span>
+                  <span
+                    className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded ${
+                      isWhite
+                        ? 'bg-sky-50 text-sky-700 border border-sky-200'
+                        : 'bg-sky-500/20 text-sky-300'
+                    }`}
+                  >
+                    Business &amp; Account
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-2">
+                  <div
+                    className={`flex items-center justify-between rounded-lg px-3 py-1.5 ${
+                      isWhite
+                        ? 'bg-gray-50 border border-gray-200'
+                        : 'bg-black/50 border border-sky-400/25'
+                    }`}
+                  >
+                    <div>
+                      <span className="text-[9px] uppercase font-bold text-gray-500 block">Business No:</span>
+                      <span
+                        className={`font-mono text-lg font-black tracking-wider ${
+                          isWhite ? 'text-gray-900' : 'text-sky-300'
+                        }`}
+                      >
+                        {currentStore.paymentConfig?.paybillNumber || 'NOT SET'}
+                      </span>
+                    </div>
+                    {currentStore.paymentConfig?.paybillNumber && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText(
+                            currentStore.paymentConfig?.paybillNumber || '',
+                            'paybill',
+                            'Paybill'
+                          )
+                        }
+                        className="p-1.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer"
+                        title="Copy Paybill"
+                      >
+                        {copiedKey === 'paybill' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-2">
-                    <div className="flex items-center justify-between bg-black/40 border border-sky-400/30 rounded-xl px-3 py-2">
-                      <div>
-                        <span className="text-[9px] uppercase font-bold text-gray-400 block">Business No:</span>
-                        <span className="font-mono text-xl font-black text-sky-300 tracking-wider">
-                          {currentStore.paymentConfig?.paybillNumber || 'NOT SET'}
-                        </span>
-                      </div>
-                      {currentStore.paymentConfig?.paybillNumber && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleCopyText(
-                              currentStore.paymentConfig?.paybillNumber || '',
-                              'paybill',
-                              'Paybill'
-                            )
-                          }
-                          className="p-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer"
-                          title="Copy Paybill"
-                        >
-                          {copiedKey === 'paybill' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        </button>
-                      )}
+                  <div
+                    className={`flex items-center justify-between rounded-lg px-3 py-1.5 ${
+                      isWhite
+                        ? 'bg-gray-50 border border-gray-200'
+                        : 'bg-black/50 border border-sky-400/25'
+                    }`}
+                  >
+                    <div className="min-w-0 pr-1">
+                      <span className="text-[9px] uppercase font-bold text-gray-500 block">Account No:</span>
+                      <span
+                        className={`font-mono text-sm sm:text-base font-black tracking-wide truncate block ${
+                          isWhite ? 'text-gray-900' : 'text-white'
+                        }`}
+                      >
+                        {currentStore.paymentConfig?.accountNumber || 'NOT SET'}
+                      </span>
                     </div>
-
-                    <div className="flex items-center justify-between bg-black/40 border border-sky-400/30 rounded-xl px-3 py-2">
-                      <div>
-                        <span className="text-[9px] uppercase font-bold text-gray-400 block">Account No:</span>
-                        <span className="font-mono text-xl font-black text-white tracking-wider">
-                          {currentStore.paymentConfig?.accountNumber || 'NOT SET'}
-                        </span>
-                      </div>
-                      {currentStore.paymentConfig?.accountNumber && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleCopyText(
-                              currentStore.paymentConfig?.accountNumber || '',
-                              'account',
-                              'Account'
-                            )
-                          }
-                          className="p-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer"
-                          title="Copy Account Number"
-                        >
-                          {copiedKey === 'account' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                        </button>
-                      )}
-                    </div>
+                    {currentStore.paymentConfig?.accountNumber && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopyText(
+                            currentStore.paymentConfig?.accountNumber || '',
+                            'account',
+                            'Account'
+                          )
+                        }
+                        className="p-1.5 rounded-md bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer shrink-0"
+                        title="Copy Account Number"
+                      >
+                        {copiedKey === 'account' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                <div className="text-[11px] text-gray-300 font-medium">
-                  <strong>How to pay:</strong> M-Pesa &gt; Paybill &gt; Business No: <strong className="text-sky-300 font-mono">{currentStore.paymentConfig?.paybillNumber || 'N/A'}</strong> &gt; Account: <strong className="text-white font-mono">{currentStore.paymentConfig?.accountNumber || 'N/A'}</strong>
+                <div className={`text-[11px] ${isWhite ? 'text-gray-600' : 'text-gray-300'}`}>
+                  <strong>How to pay:</strong> M-Pesa &gt; Paybill &gt; Business: <strong className={`font-mono ${isWhite ? 'text-gray-900' : 'text-sky-300'}`}>{currentStore.paymentConfig?.paybillNumber || 'N/A'}</strong> &gt; Account: <strong className={`font-mono ${isWhite ? 'text-gray-900' : 'text-white'}`}>{currentStore.paymentConfig?.accountNumber || 'N/A'}</strong>
                 </div>
               </div>
             )}
@@ -1871,30 +1975,34 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
 
         {/* Store Owner Quick Sales Stats */}
         {(canViewTransactions || isStoreAdmin) && (
-          <div className="mt-3 pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs tabular-nums">
-            <div className="flex flex-wrap items-center gap-4 text-emerald-200">
-              <span className="flex items-center gap-1 font-bold">
-                <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
+          <div
+            className={`mt-3 pt-3 border-t flex flex-wrap items-center justify-between gap-3 text-xs tabular-nums ${
+              isWhite ? 'border-gray-200 text-gray-600' : 'border-white/10 text-emerald-200'
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-4">
+              <span className={`flex items-center gap-1 font-bold ${isWhite ? 'text-emerald-700' : 'text-emerald-300'}`}>
+                <TrendingUp className="w-3.5 h-3.5" />
                 <span>Store Administrator Dashboard:</span>
               </span>
               <span>
-                Today's Sales: <strong className="text-white">KSh {todaySales.toLocaleString()}</strong>
+                Today's Sales: <strong className={isWhite ? 'text-gray-900' : 'text-white'}>KSh {todaySales.toLocaleString()}</strong>
               </span>
               <span>
-                Total Sales: <strong className="text-white">KSh {totalSales.toLocaleString()}</strong>
+                Total Sales: <strong className={isWhite ? 'text-gray-900' : 'text-white'}>KSh {totalSales.toLocaleString()}</strong>
               </span>
               <span>
-                Orders: <strong className="text-white">{storeOrders.length}</strong>
+                Orders: <strong className={isWhite ? 'text-gray-900' : 'text-white'}>{storeOrders.length}</strong>
               </span>
               <span>
                 Commission Tier:{' '}
-                <strong className={isPaidSubscriptionPlan ? 'text-emerald-300' : 'text-amber-300'}>
+                <strong className={isPaidSubscriptionPlan ? (isWhite ? 'text-emerald-700 font-extrabold' : 'text-emerald-300') : 'text-amber-500'}>
                   {commissionSharePercent}% ({isPaidSubscriptionPlan ? 'Full · Paid Plan' : 'Half · Free KSh 0'})
                 </strong>
               </span>
             </div>
 
-            <div className="text-[11px] text-gray-300">
+            <div className={`text-[11px] ${isWhite ? 'text-gray-500' : 'text-gray-300'}`}>
               Completed sales automatically credit {commissionSharePercent}% of Super Admin product commission to your wallet.
             </div>
           </div>
@@ -1903,8 +2011,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
 
       {/* Notice when Store starts completely blank */}
       {storeBundles.length === 0 && !isExpired && (
-        <div className="bg-emerald-950/90 border-t border-emerald-900/60 py-2.5 px-4 text-center text-xs text-emerald-200 flex items-center justify-center gap-2">
-          <Package className="w-4 h-4 text-emerald-400" />
+        <div className={`${isWhite ? 'bg-emerald-50 border-t border-emerald-100 text-emerald-800' : 'bg-emerald-950/90 border-t border-emerald-900/60 text-emerald-200'} py-2.5 px-4 text-center text-xs flex items-center justify-center gap-2`}>
+          <Package className={`w-4 h-4 ${isWhite ? 'text-emerald-600' : 'text-emerald-400'}`} />
           <span>
             {currentStore.name} is currently blank with zero active offers.
             {canManageBundles ? ' Click "Add Product" above to add your own packages and set your own prices!' : ' Please check back soon as the store owner adds offers!'}

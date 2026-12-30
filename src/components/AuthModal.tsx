@@ -467,7 +467,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           contactPhone: storePhone.trim(),
           verified: true,
           active: true,
-          theme: 'emerald',
+          theme: 'white',
           paymentConfig: {
             type: paymentType,
             paybillNumber: paymentType === 'paybill' || paymentType === 'both' ? paybillNumber.trim() : undefined,
@@ -1570,7 +1570,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
           contactPhone: storePhone.trim(),
           verified: true,
           active: true,
-          theme: 'emerald',
+          theme: 'white',
           paymentConfig: {
             type: paymentType,
             paybillNumber: paymentType === 'paybill' || paymentType === 'both' ? paybillNumber.trim() : undefined,
