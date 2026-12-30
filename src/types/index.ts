@@ -357,7 +357,8 @@ export interface StoreSubscription {
 }
 
 export type StoreThemeId =
-  | 'emerald'      // Safaricom Green (Default)
+  | 'white'        // Clean White (Default)
+  | 'emerald'      // Safaricom Green
   | 'sapphire'     // Ocean / Royal Sapphire Blue
   | 'crimson'      // Airtel Red / Sunset Crimson
   | 'obsidian'     // Cyber Dark / Midnight Obsidian

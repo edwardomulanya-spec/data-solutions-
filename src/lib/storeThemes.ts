@@ -42,6 +42,36 @@ export interface StoreThemeConfig {
 }
 
 export const STORE_THEMES: Record<StoreThemeId, StoreThemeConfig> = {
+  white: {
+    id: 'white',
+    name: 'Clean White',
+    badge: 'Default Clean',
+    tagline: 'Clean minimalist white styling',
+    description: 'Clean minimalist white and light gray styling by default, fully customizable.',
+    primaryColor: '#0f172a',
+    primaryHover: '#000000',
+    accentColor: '#0a9f35',
+    gradientPreview: 'linear-gradient(135deg, #ffffff 0%, #f8fafc 100%)',
+    bannerGradient: 'bg-white',
+    bannerBorder: 'border-gray-200 shadow-sm',
+    bannerBadgeBg: 'bg-gray-100',
+    bannerBadgeText: 'text-gray-800',
+    bannerBadgeBorder: 'border-gray-300',
+    buttonBgClass: 'bg-[#0a9f35]',
+    buttonHoverClass: 'hover:bg-[#087e2a]',
+    buttonHex: '#0a9f35',
+    buttonHoverHex: '#087e2a',
+    buttonTextHex: '#ffffff',
+    secondaryHoverBorder: 'hover:border-gray-400',
+    secondaryHoverText: 'hover:text-gray-900',
+    activePillClass: 'bg-[#0a9f35] text-white shadow-xs',
+    cardHoverBorder: 'hover:border-gray-300',
+    footerBoxBg: 'bg-gray-50/80',
+    footerBoxBorder: 'border-gray-200',
+    iconBoxBg: 'bg-gray-100',
+    iconBoxBorder: 'border-gray-200',
+    iconBoxColor: 'text-gray-900',
+  },
   emerald: {
     id: 'emerald',
     name: 'Emerald Forest',
@@ -257,7 +287,7 @@ export const STORE_THEMES: Record<StoreThemeId, StoreThemeConfig> = {
 export const STORE_THEME_LIST: StoreThemeConfig[] = Object.values(STORE_THEMES);
 
 export function getStoreTheme(themeId?: string | null): StoreThemeConfig {
-  if (!themeId) return STORE_THEMES.emerald;
+  if (!themeId) return STORE_THEMES.white;
   const key = themeId.toLowerCase() as StoreThemeId;
-  return STORE_THEMES[key] || STORE_THEMES.emerald;
+  return STORE_THEMES[key] || STORE_THEMES.white;
 }

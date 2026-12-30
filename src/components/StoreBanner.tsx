@@ -1723,8 +1723,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
         </div>
 
         {/* ================= PROMINENT CUSTOMER PAYMENT DETAILS SECTION ================= */}
-        {/* Clearly visible to all visiting customers with high-contrast font, bold badges, and 1-click copy */}
-        <div className="mt-4 bg-black/40 backdrop-blur-md rounded-2xl p-4 sm:p-5 border border-white/20 shadow-xl">
+        <div className="mt-4 bg-white/10 backdrop-blur-md rounded-xl p-4 sm:p-5 border border-white/20 shadow-md">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-white/15 pb-3 mb-3">
             <div className="flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -1732,41 +1731,34 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                 Official Store Payment Instructions & Checkout Numbers
               </h3>
             </div>
-            <span className="text-[11px] text-emerald-300 font-bold bg-emerald-950/60 border border-emerald-400/30 px-3 py-1 rounded-full self-start sm:self-auto">
+            <span className="text-[11px] text-emerald-300 font-bold bg-black/40 border border-emerald-400/30 px-3 py-1 rounded-full self-start sm:self-auto">
               Lipa na M-Pesa Authorized
             </span>
           </div>
 
           <div
-            className={`grid gap-3.5 ${
+            className={`grid gap-3 ${
               currentStore.paymentConfig?.type === 'both' ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-1'
             }`}
           >
             {/* OPTION 1: BUY GOODS TILL NUMBER */}
             {(currentStore.paymentConfig?.type === 'till' || currentStore.paymentConfig?.type === 'both') && (
-              <div className="bg-emerald-950/70 border-2 border-emerald-400/50 rounded-xl p-3.5 sm:p-4 flex flex-col justify-between shadow-md">
+              <div className="bg-black/30 border border-white/15 rounded-xl p-3.5 flex flex-col justify-between">
                 <div>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <span className="text-[11px] font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-xs font-black uppercase tracking-wider text-emerald-300 flex items-center gap-1.5">
                       <CreditCard className="w-4 h-4 text-emerald-400" />
-                      <span>Option: Lipa na M-Pesa Buy Goods Till</span>
+                      <span>Buy Goods Till Number</span>
                     </span>
-                    <span className="text-[10px] font-extrabold uppercase bg-emerald-400/20 text-emerald-300 px-2 py-0.5 rounded">
+                    <span className="text-[10px] font-extrabold uppercase bg-emerald-500/20 text-emerald-300 px-2 py-0.5 rounded">
                       Zero Customer Fee
                     </span>
                   </div>
 
-                  <div className="text-xs text-gray-300 mb-2">
-                    Pay directly to this store's till number using your M-Pesa SIM tool or Safaricom App:
-                  </div>
-
-                  <div className="flex items-center justify-between bg-black/50 border border-emerald-400/40 rounded-xl px-4 py-2.5">
-                    <div>
-                      <span className="text-[10px] uppercase font-bold text-gray-400 block">Buy Goods Till No:</span>
-                      <span className="font-mono text-2xl sm:text-3xl font-black text-emerald-300 tracking-wider">
-                        {currentStore.paymentConfig?.tillNumber || 'NOT SET'}
-                      </span>
-                    </div>
+                  <div className="flex items-center justify-between bg-black/40 border border-emerald-400/30 rounded-xl px-4 py-2.5 mb-2">
+                    <span className="font-mono text-2xl sm:text-3xl font-black text-emerald-300 tracking-wider">
+                      {currentStore.paymentConfig?.tillNumber || 'NOT SET'}
+                    </span>
 
                     {currentStore.paymentConfig?.tillNumber && (
                       <button
@@ -1778,7 +1770,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                             'Till Number'
                           )
                         }
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition-colors cursor-pointer shadow-sm"
+                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition-colors cursor-pointer"
                       >
                         {copiedKey === 'till' ? (
                           <>
@@ -1796,35 +1788,31 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                   </div>
                 </div>
 
-                <div className="text-[11px] text-gray-300 mt-2.5 font-medium">
-                  <strong>How to pay:</strong> 1. M-Pesa &gt; 2. Lipa na M-Pesa &gt; 3. Buy Goods and Services &gt; 4. Enter Till: <strong className="text-emerald-300 font-mono">{currentStore.paymentConfig?.tillNumber || 'N/A'}</strong>
+                <div className="text-[11px] text-gray-300 font-medium">
+                  <strong>How to pay:</strong> M-Pesa &gt; Lipa na M-Pesa &gt; Buy Goods &gt; Enter Till: <strong className="text-emerald-300 font-mono">{currentStore.paymentConfig?.tillNumber || 'N/A'}</strong>
                 </div>
               </div>
             )}
 
             {/* OPTION 2: M-PESA PAYBILL NUMBER */}
             {(currentStore.paymentConfig?.type === 'paybill' || currentStore.paymentConfig?.type === 'both') && (
-              <div className="bg-sky-950/70 border-2 border-sky-400/50 rounded-xl p-3.5 sm:p-4 flex flex-col justify-between shadow-md">
+              <div className="bg-black/30 border border-white/15 rounded-xl p-3.5 flex flex-col justify-between">
                 <div>
-                  <div className="flex items-center justify-between gap-2 mb-1.5">
-                    <span className="text-[11px] font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="text-xs font-black uppercase tracking-wider text-sky-300 flex items-center gap-1.5">
                       <CreditCard className="w-4 h-4 text-sky-400" />
-                      <span>Option: Lipa na M-Pesa Paybill</span>
+                      <span>Paybill Service</span>
                     </span>
-                    <span className="text-[10px] font-extrabold uppercase bg-sky-400/20 text-sky-300 px-2 py-0.5 rounded">
-                      Paybill Service
+                    <span className="text-[10px] font-extrabold uppercase bg-sky-500/20 text-sky-300 px-2 py-0.5 rounded">
+                      Business & Account
                     </span>
                   </div>
 
-                  <div className="text-xs text-gray-300 mb-2">
-                    Pay via Business Number & Account Number on your M-Pesa SIM menu or M-Pesa App:
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                    <div className="flex items-center justify-between bg-black/50 border border-sky-400/40 rounded-xl px-3 py-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-2">
+                    <div className="flex items-center justify-between bg-black/40 border border-sky-400/30 rounded-xl px-3 py-2">
                       <div>
-                        <span className="text-[10px] uppercase font-bold text-gray-400 block">Business No (Paybill):</span>
-                        <span className="font-mono text-xl sm:text-2xl font-black text-sky-300 tracking-wider">
+                        <span className="text-[9px] uppercase font-bold text-gray-400 block">Business No:</span>
+                        <span className="font-mono text-xl font-black text-sky-300 tracking-wider">
                           {currentStore.paymentConfig?.paybillNumber || 'NOT SET'}
                         </span>
                       </div>
@@ -1841,15 +1829,15 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                           className="p-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer"
                           title="Copy Paybill"
                         >
-                          {copiedKey === 'paybill' ? <Check className="w-3.5 h-3.5 text-white" /> : <Copy className="w-3.5 h-3.5 text-white" />}
+                          {copiedKey === 'paybill' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                         </button>
                       )}
                     </div>
 
-                    <div className="flex items-center justify-between bg-black/50 border border-sky-400/40 rounded-xl px-3 py-2">
+                    <div className="flex items-center justify-between bg-black/40 border border-sky-400/30 rounded-xl px-3 py-2">
                       <div>
-                        <span className="text-[10px] uppercase font-bold text-gray-400 block">Account Number:</span>
-                        <span className="font-mono text-xl sm:text-2xl font-black text-white tracking-wider">
+                        <span className="text-[9px] uppercase font-bold text-gray-400 block">Account No:</span>
+                        <span className="font-mono text-xl font-black text-white tracking-wider">
                           {currentStore.paymentConfig?.accountNumber || 'NOT SET'}
                         </span>
                       </div>
@@ -1866,15 +1854,15 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                           className="p-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-xs cursor-pointer"
                           title="Copy Account Number"
                         >
-                          {copiedKey === 'account' ? <Check className="w-3.5 h-3.5 text-white" /> : <Copy className="w-3.5 h-3.5 text-white" />}
+                          {copiedKey === 'account' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                         </button>
                       )}
                     </div>
                   </div>
                 </div>
 
-                <div className="text-[11px] text-gray-300 mt-2.5 font-medium">
-                  <strong>How to pay:</strong> 1. M-Pesa &gt; 2. Lipa na M-Pesa &gt; 3. Paybill &gt; 4. Business No: <strong className="text-sky-300 font-mono">{currentStore.paymentConfig?.paybillNumber || 'N/A'}</strong> &gt; 5. Account No: <strong className="text-white font-mono">{currentStore.paymentConfig?.accountNumber || 'N/A'}</strong>
+                <div className="text-[11px] text-gray-300 font-medium">
+                  <strong>How to pay:</strong> M-Pesa &gt; Paybill &gt; Business No: <strong className="text-sky-300 font-mono">{currentStore.paymentConfig?.paybillNumber || 'N/A'}</strong> &gt; Account: <strong className="text-white font-mono">{currentStore.paymentConfig?.accountNumber || 'N/A'}</strong>
                 </div>
               </div>
             )}
