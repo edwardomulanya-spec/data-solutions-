@@ -209,7 +209,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     return () => clearInterval(interval);
   }, [orderStage, createdOrderId]);
 
-  // Real-time Payment Status Polling (Callback-Authoritative: Backend/SQLite -> Frontend)
+  // Real-time Payment Status Polling (Callback-Authoritative: Backend/Firestore -> Frontend)
   useEffect(() => {
     if ((orderStage !== 'stk_waiting' && orderStage !== 'manual_pending') || !createdOrderId) return;
 
@@ -445,7 +445,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     setIsSubmitting(true);
 
     try {
-      // 1. Create order in SQLite
+      // 1. Create order in Firebase Firestore
       const orderId = await createOrder({
         customerType: user ? 'registered' : 'guest',
         userId: user?.uid || null,

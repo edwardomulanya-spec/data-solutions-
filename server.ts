@@ -3,7 +3,6 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { handleApiV1Request, runDailySalesReportSweepIfDue, runPendingPaymentExpirySweep } from './src/server/mpesaCore.js';
-import { ensureSqliteReady } from './src/server/sqliteDb.js';
 import { buildSecurityHeaders } from './src/server/inputSanitizer.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -60,16 +59,9 @@ async function startServer() {
   app.listen(port, host, () => {
     console.log(`Server listening on http://${host}:${port}`);
 
-    // Ensure SQLite driver (better-sqlite3, node:sqlite on Node 22-26, or sql.js) is ready before initial sweep
-    ensureSqliteReady()
-      .then((ready) => {
-        if (ready) {
-          runPendingPaymentExpirySweep();
-        }
-      })
-      .catch((err: unknown) => {
-        console.warn('[Initial Payment Expiry Sweep]:', err);
-      });
+    void runPendingPaymentExpirySweep().catch((err: unknown) => {
+      console.warn('[Initial Payment Expiry Sweep]:', err);
+    });
     const paymentExpiryTimer = setInterval(() => {
       try {
         runPendingPaymentExpirySweep();

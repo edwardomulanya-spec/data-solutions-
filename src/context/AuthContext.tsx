@@ -18,9 +18,7 @@ import {
 import { auth, googleProvider, handleFirestoreError, OperationType, cleanFirestoreData } from '../lib/firebase';
 import {
   apiDeleteDoc,
-  apiFetchMySession,
   apiGetDoc,
-  apiLoginWithSqliteFallback,
   apiQueryCollection,
   apiSetDoc,
   apiSyncCurrentUser,
@@ -30,11 +28,6 @@ import {
   apiInitiateLoginOtp,
   apiVerifyLoginOtp,
   apiResetPasswordWithOtp,
-  apiCheckIdentityAvailability,
-  apiRegisterSqliteUser,
-  clearBackendSessionToken,
-  getBackendSessionToken,
-  setBackendSessionToken,
   SERVER_TIMESTAMP_SENTINEL,
 } from '../lib/backendApi';
 import { validateHarshPassword } from '../lib/passwordPolicy';
@@ -204,17 +197,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     return null;
   };
 
-  const buildLocalSessionUser = (p: UserProfile, token: string): User => {
-    return {
-      uid: p.uid,
-      email: p.email,
-      displayName: p.displayName,
-      photoURL: p.photoURL || null,
-      emailVerified: true,
-      providerData: [{ providerId: (p as any).authProvider || 'password' }],
-      getIdToken: async () => getBackendSessionToken() || token,
-    } as unknown as User;
-  };
+  // Firebase Authentication manages session tokens natively
 
   const provisionFreshUserProfile = async (
     fbUser: User,
@@ -290,13 +273,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         storeSlug: opts.storeSlug || matchedStore?.slug || null,
         storeNumber: opts.storeNumber || matchedStore?.storeNumber || null,
         statusOverride: initialStatus,
-        password: opts.password,
       });
       if (syncRes?.user) {
         resolvedProfile = syncRes.user;
       }
     } catch (syncErr) {
-      console.warn('Immediate SQLite user & credential sync notice:', syncErr);
+      console.warn('Firestore user profile sync notice:', syncErr);
     }
 
     setUserProfile(resolvedProfile);
@@ -360,7 +342,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           await pendingProvisionPromiseRef.current;
         } catch (_) {}
         if (!currentUser || !auth.currentUser || auth.currentUser.uid !== currentUser.uid) {
-          if (!auth.currentUser && !getBackendSessionToken()) {
+          if (!auth.currentUser) {
             activeUidRef.current = null;
             setUser(null);
             setUserProfile(null);
@@ -370,35 +352,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
-      // If Firebase Auth emits null due to quota limits/token failure, fall back to verified SQLite session token
       if (!currentUser) {
-        const storedToken = getBackendSessionToken();
-        if (storedToken) {
-          try {
-            const sessionRes = await apiFetchMySession();
-            if (isDisposed) return;
-            if (sessionRes?.user) {
-              const p = sessionRes.user;
-              activeUidRef.current = p.uid;
-              setUser(buildLocalSessionUser(p, storedToken));
-              setUserProfile(p);
-              setLoading(false);
-              notifyAuthChanged();
-              profileTimer = setInterval(async () => {
-                if (isDisposed || auth.currentUser || !getBackendSessionToken()) return;
-                try {
-                  const snap = await apiGetDoc<UserProfile>('users', p.uid);
-                  if (!isDisposed && snap.exists && snap.data) setUserProfile(snap.data);
-                } catch {}
-              }, 20000);
-              return;
-            }
-          } catch (sessErr: any) {
-            if (sessErr?.status === 401 || sessErr?.status === 403 || sessErr?.code === 'ACCOUNT_DELETED') {
-              clearBackendSessionToken();
-            }
-          }
-        }
         activeUidRef.current = null;
         setUser(null);
         setUserProfile(null);
@@ -483,7 +437,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             }
           } catch (regUserErr: any) {
             if (regUserErr?.status === 403 || regUserErr?.code === 'ACCOUNT_DELETED') {
-              clearBackendSessionToken();
               await signOut(auth);
               activeUidRef.current = null;
               setUser(null);
@@ -491,7 +444,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
               setLoading(false);
               return;
             }
-            console.warn('Regular user SQLite sync notice:', regUserErr);
+            console.warn('User profile sync notice:', regUserErr);
           }
         }
 
@@ -515,7 +468,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 displayName: currentUser.displayName,
               }).catch((err: any) => {
                 if (err?.status === 403 || err?.code === 'ACCOUNT_DELETED') {
-                  clearBackendSessionToken();
                   setUserProfile(null);
                   signOut(auth).catch(() => {});
                 }
@@ -681,62 +633,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
 
         const authTargetEmail = resolved.authEmail || cleanInput;
-        let cred;
-        try {
-          cred = await signInWithEmailAndPassword(auth, authTargetEmail, pass);
-        } catch (fbErr: any) {
-          const fbCode = String(fbErr?.code || '');
-          const canUseSqliteFallback =
-            fbCode === 'auth/quota-exceeded' ||
-            fbCode === 'auth/too-many-requests' ||
-            fbCode === 'auth/network-request-failed' ||
-            fbCode === 'auth/internal-error' ||
-            fbCode === 'auth/unauthorized-domain' ||
-            fbCode === 'auth/operation-not-allowed' ||
-            fbCode === 'auth/user-not-found' ||
-            fbCode === 'auth/invalid-credential' ||
-            fbCode === 'auth/wrong-password';
-
-          if (!canUseSqliteFallback) {
-            throw fbErr;
-          }
-
-          try {
-            const sqliteLogin = await apiLoginWithSqliteFallback(cleanInput, pass, fbCode);
-            if (sqliteLogin?.user && sqliteLogin?.sessionToken) {
-              const localUser = buildLocalSessionUser(sqliteLogin.user, sqliteLogin.sessionToken);
-              activeUidRef.current = sqliteLogin.user.uid;
-              setUser(localUser);
-              setUserProfile(sqliteLogin.user);
-              setLoading(false);
-              return localUser;
-            }
-          } catch (sqliteErr: any) {
-            const sCode = String(sqliteErr?.code || '');
-            const sMsg = String(sqliteErr?.message || '');
-            if (
-              sCode === 'EMAIL_OVERWRITTEN' ||
-              sMsg.includes('EMAIL_OVERWRITTEN') ||
-              sCode === 'ACCOUNT_DELETED' ||
-              sCode === 'ACCOUNT_SUSPENDED' ||
-              sCode === 'ACCOUNT_REJECTED' ||
-              sCode === 'USER_DISABLED' ||
-              sCode === 'TOO_MANY_ATTEMPTS'
-            ) {
-              throw sqliteErr;
-            }
-            if (sCode === 'ACCOUNT_NOT_FOUND_OR_DELETED') {
-              throw new Error('ACCOUNT_NOT_FOUND_OR_DELETED: No account exists for this email yet. Please create a new account.');
-            }
-            if (sCode === 'NO_SQLITE_CREDENTIAL' && fbCode === 'auth/unauthorized-domain') {
-              throw fbErr;
-            }
-            if (sCode === 'INVALID_CREDENTIALS') {
-              throw new Error('Invalid email or password. Please verify your credentials and try again.');
-            }
-          }
-          throw fbErr;
-        }
+        const cred = await signInWithEmailAndPassword(auth, authTargetEmail, pass);
 
         const isSuper = isSuperAdminIdentity(cred.user);
 
@@ -762,7 +659,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             await apiSyncCurrentUser({
               email: cleanInput,
               displayName: cred.user.displayName,
-              password: pass,
             }).catch(() => {});
           }
         } else if (userSnap.data) {
@@ -833,12 +729,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             phone: uData.phone || null,
           });
 
-          // Immediately save user profile + salted password verifier into SQLite so future logins work even if Firebase quota/network fails
           const syncRes = await apiSyncCurrentUser({
             email: uData.email || cleanInput,
             displayName: uData.displayName || cred.user.displayName,
             phone: uData.phone || null,
-            password: pass,
           }).catch(() => null);
           if (syncRes?.user) {
             setUserProfile(syncRes.user);
@@ -989,7 +883,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             email: existingData?.email || cleanEmail,
             displayName: existingData?.displayName || name,
             phone: existingData?.phone || cleanPhone || null,
-            password: pass,
           }).catch(() => {});
           return signInCred.user;
         }
@@ -1034,28 +927,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
           const cMsg = String(createErr?.message || createErr);
           if (cCode !== 'auth/email-already-in-use' && !cMsg.includes('email-already-in-use')) {
             throw createErr;
-          }
-
-          // If this email was deleted or replaced in SQLite (available in backend), register cleanly via OTP-verified SQLite signup
-          if (verificationToken) {
-            const availRes = await apiCheckIdentityAvailability({ email: cleanEmail }).catch(() => null);
-            if (availRes?.emailAvailable) {
-              const regRes = await apiRegisterSqliteUser({
-                email: cleanEmail,
-                password: pass,
-                displayName: name || cleanEmail.split('@')[0],
-                phone: cleanPhone,
-                accountIntent: accountIntent || 'customer',
-                verificationToken,
-              });
-              const localUser = buildLocalSessionUser(regRes.user, regRes.sessionToken);
-              activeUidRef.current = regRes.user.uid;
-              setUser(localUser);
-              setUserProfile(regRes.user);
-              setLoading(false);
-              notifyAuthChanged();
-              return localUser;
-            }
           }
 
           const resolved = await resolveLoginEmailLookup(cleanEmail);
@@ -1117,7 +988,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             email: existingData?.email || cleanEmail,
             displayName: existingData?.displayName || name,
             phone: existingData?.phone || cleanPhone || null,
-            password: pass,
           }).catch(() => {});
           return signInCred.user;
         }
@@ -1340,13 +1210,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     try {
       await updatePassword(activeUser, newPassword);
-      await apiSyncCurrentUser({ password: newPassword }).catch(() => {});
+      await apiSyncCurrentUser({}).catch(() => {});
     } catch (updErr: any) {
       if (updErr?.code === 'auth/requires-recent-login') {
         if (!hasPasswordProvider) {
           await reauthenticateWithPopup(activeUser, googleProvider);
           await updatePassword(activeUser, newPassword);
-          await apiSyncCurrentUser({ password: newPassword }).catch(() => {});
+          await apiSyncCurrentUser({}).catch(() => {});
           return;
         }
         throw new Error('Please verify your current password and try again.');
@@ -1467,28 +1337,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const verifyLoginOtp = async (challengeToken: string, code: string): Promise<UserProfile> => {
     const res = await apiVerifyLoginOtp({ challengeToken, code });
-    if (res?.sessionToken) {
-      setBackendSessionToken(res.sessionToken);
-    }
     const profile = res.user;
-    const savedPass = pendingLoginPasswordRef.current;
     pendingLoginPasswordRef.current = null;
     pendingOtpGateRef.current = false;
-
-    if (savedPass) {
-      await apiSyncCurrentUser({
-        email: profile.email,
-        displayName: profile.displayName,
-        phone: profile.phone || null,
-        password: savedPass,
-      }).catch(() => {});
-    }
 
     activeUidRef.current = profile.uid;
     if (auth.currentUser && auth.currentUser.uid === profile.uid) {
       setUser(auth.currentUser);
-    } else {
-      setUser(buildLocalSessionUser(profile, res.sessionToken));
     }
     setUserProfile(profile);
     setLoading(false);
@@ -1544,7 +1399,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const logout = async () => {
     pendingOtpGateRef.current = false;
     pendingLoginPasswordRef.current = null;
-    clearBackendSessionToken();
     activeUidRef.current = null;
     await signOut(auth).catch(() => {});
     setUser(null);

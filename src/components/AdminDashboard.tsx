@@ -950,10 +950,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
       'instalipa_airtime_url=https://api.instalipa.co.ke/api/v1/airtime/purchase',
       'instalipa_env=production',
       '',
-      '# === shared daraja, sqlite & hosting settings ===',
+      '# === shared daraja, firebase & hosting settings ===',
       'mpesa_env=production',
       'mpesa_callback_url=https://your-domain.com/api/v1/payments/callback',
-      'sqlite_data_path=dat_sqlite3',
+      'firebase_database_id=ai-studio-0daa8f1c-c522-4f0c-8a84-1ae044b207ae',
       'firebase_project_id=gen-lang-client-0570892458',
       'vite_api_base_url=',
       'api_origin=',
@@ -2196,7 +2196,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   Vidziko Centralized Admin Hub
                 </h2>
                 <span className="text-[10px] font-extrabold uppercase bg-emerald-500 text-white px-2 py-0.5 rounded-md">
-                  SQLite Primary
+                  Firebase Primary
                 </span>
               </div>
               <p className="text-xs text-gray-400">
@@ -3076,9 +3076,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       try {
                         const res = await apiAdminSyncFirebaseUsers();
                         await refreshAdminData();
-                        onShowToast(res.message || 'Firebase Auth users synced into SQLite.');
+                        onShowToast(res.message || 'Firebase Auth users synced with Firestore.');
                       } catch (err: any) {
-                        onShowToast(err?.message || 'Could not sync Firebase Auth users into SQLite.');
+                        onShowToast(err?.message || 'Could not sync Firebase Auth users with Firestore.');
                       } finally {
                         setSyncingFirebaseUsers(false);
                       }
@@ -5960,7 +5960,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       </span>
                     </div>
                     <p className="text-xs text-gray-600 mt-1 max-w-3xl">
-                      The server reads Safaricom Daraja Till/Paybill credentials and SQLite config (<code className="font-mono bg-gray-100 px-1 rounded">sqlite_data_path=dat_sqlite3</code>) from Hosting Environment Variables (<code className="font-mono bg-gray-100 px-1 rounded">process.env</code> across Vercel, Cloudflare, Render, Railway, Fly, or VPS) to dispatch STK Push prompts via <code className="font-mono bg-gray-100 px-1 rounded">/api/v1/payments/stk-push</code>.
+                      The server reads Safaricom Daraja Till/Paybill credentials and Firebase configuration from Hosting Environment Variables (<code className="font-mono bg-gray-100 px-1 rounded">process.env</code> across Vercel, Cloudflare, Render, Railway, Fly, or VPS) to dispatch STK Push prompts via <code className="font-mono bg-gray-100 px-1 rounded">/api/v1/payments/stk-push</code>.
                     </p>
                   </div>
 
@@ -6087,7 +6087,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                                   ? 'paybill (gift/sub/airtime)'
                                   : item.group === 'instalipa'
                                   ? 'instalipa airtime'
-                                  : 'shared / sqlite'}
+                                  : 'shared / firebase'}
                               </span>
                             </td>
                             <td className="py-2.5 px-3.5 align-middle whitespace-nowrap">
@@ -6369,15 +6369,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                 </div>
               )}
 
-              {/* SQLITE PAYMENT LEDGER & MANUAL RECONCILIATION */}
+              {/* FIRESTORE PAYMENT LEDGER & MANUAL RECONCILIATION */}
               <div className="bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden">
                 <div className="p-5 border-b border-gray-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gray-50/60">
                   <div>
                     <h4 className="text-sm sm:text-base font-extrabold text-gray-900">
-                      SQLite Payment Transactions &amp; Callback Ledger ({adminPayments.length})
+                      Firestore Payment Transactions &amp; Callback Ledger ({adminPayments.length})
                     </h4>
                     <p className="text-xs text-gray-500">
-                      Authoritative payment records persisted in SQLite. Manual Paybill/Till references remain pending until Safaricom callback or verified reconciliation.
+                      Authoritative payment records persisted in Firebase Firestore. Manual Paybill/Till references remain pending until Safaricom callback or verified reconciliation.
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -6427,7 +6427,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       {adminPayments.length === 0 ? (
                         <tr>
                           <td colSpan={6} className="py-6 text-center text-gray-400">
-                            No payment transactions recorded in SQLite yet.
+                            No payment transactions recorded in Firestore yet.
                           </td>
                         </tr>
                       ) : (
@@ -6836,14 +6836,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   <div className="flex items-center justify-between">
                     <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
                       <ShieldCheck className="w-4 h-4 text-[#0a9f35]" />
-                      <span>Backend Gateway &amp; SQLite Database Health</span>
+                      <span>Backend Gateway &amp; Firebase Firestore Health</span>
                     </h4>
                     <span className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${
                       healthStatus?.databaseConnected
                         ? 'bg-emerald-100 text-emerald-800'
                         : 'bg-amber-100 text-amber-800'
                     }`}>
-                      {healthStatus ? (healthStatus.databaseConnected ? 'SQLite Connected' : 'Gateway Partial') : (loadingHealth ? 'Checking...' : 'Standby')}
+                      {healthStatus ? (healthStatus.databaseConnected ? 'Firestore Connected' : 'Gateway Partial') : (loadingHealth ? 'Checking...' : 'Standby')}
                     </span>
                   </div>
 
@@ -6867,16 +6867,16 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                 <div className="bg-white p-6 rounded-2xl border border-gray-200 space-y-3 shadow-xs">
                   <h4 className="font-bold text-gray-900 text-sm flex items-center gap-2">
                     <RotateCcw className="w-4 h-4 text-emerald-600" />
-                    <span>SQLite Seeding &amp; Recovery</span>
+                    <span>Firestore Seeding &amp; Recovery</span>
                   </h4>
                   <p className="text-xs text-gray-500">
-                    Ensure roles, site settings, promo codes, and starter telecom bundles exist in SQLite (skips bundle creation if offers already exist).
+                    Ensure roles, site settings, promo codes, and starter telecom bundles exist in Firestore (skips bundle creation if offers already exist).
                   </p>
                   <button
                     type="button"
                     onClick={async () => {
                       await seedDefaultData();
-                      onShowToast('SQLite database synced with starter offers, roles, and settings!');
+                      onShowToast('Firestore database synced with starter offers, roles, and settings!');
                     }}
                     className="px-4 py-2 rounded-xl bg-gray-900 hover:bg-black text-white font-bold text-xs cursor-pointer"
                   >
@@ -6885,11 +6885,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                 </div>
               </div>
 
-              {/* Recent Admin Activity Logs from SQLite */}
+              {/* Recent Admin Activity Logs from Firestore */}
               <div className="bg-white p-6 rounded-2xl border border-gray-200 space-y-3 shadow-xs">
                 <div className="flex items-center justify-between">
                   <h4 className="font-bold text-gray-900 text-sm">
-                    Recent Admin Activity Logs (SQLite Audit Trail)
+                    Recent Admin Activity Logs (Firestore Audit Trail)
                   </h4>
                   <span className="text-[11px] font-bold text-gray-400">{adminActivities.length} events</span>
                 </div>

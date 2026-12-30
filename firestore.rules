@@ -13,7 +13,7 @@ service cloud.firestore {
     }
 
     function isValidId(id) {
-      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_-]+$');
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_.:-]+$') && !id.matches('.*\\.\\..*');
     }
 
     function incoming() {
@@ -289,7 +289,21 @@ service cloud.firestore {
         && (!('processedBy' in data) || data.processedBy == null || (data.processedBy is string && data.processedBy.size() <= 128));
     }
 
-    // Bundles: Public read, Admin or Store Owner write (add, remove, edit)
+    function isValidNotification(data) {
+      return data.keys().hasAll(['uid', 'title', 'message', 'read'])
+        && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
+        && data.title is string && data.title.size() <= 150
+        && data.message is string && data.message.size() <= 1000
+        && data.read is bool;
+    }
+
+    // Startup & health connectivity probe document (exact doc get only)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Bundles & Offers: Public read, Admin or Store Owner write
     match /bundles/{bundleId} {
       allow get, list: if true;
       allow create, update: if isValidId(bundleId) && isValidBundle(incoming()) && (
@@ -302,50 +316,102 @@ service cloud.firestore {
       );
     }
 
+    match /offers/{offerId} {
+      allow get, list: if true;
+      allow create, update: if isValidId(offerId) && isValidBundle(incoming()) && (
+        isAdmin() ||
+        (isSignedIn() && incoming().storeOwnerUid == request.auth.uid)
+      );
+      allow delete: if isValidId(offerId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.storeOwnerUid == request.auth.uid)
+      );
+    }
+
     // Stores: Public read (for storefront links), store owner and admin write, admin can delete
     match /stores/{storeId} {
       allow get, list: if true;
-      allow create: if isSignedIn() && isValidId(storeId);
+      allow create: if isSignedIn() && isValidId(storeId) && (isAdmin() || incoming().ownerUid == request.auth.uid);
       allow update: if isValidId(storeId) && (
         isAdmin() ||
-        (isSignedIn() && resource.data.ownerUid == request.auth.uid) ||
-        incoming().diff(existing()).affectedKeys().hasOnly(['verified', 'verifiedAt', 'active', 'subscription', 'catalogUrl', 'catalogFileName', 'catalogFileType', 'whatsappNumber', 'whatsappGroupLink', 'lastNotificationEmailResentAt', 'theme', 'name', 'contactEmail', 'contactPhone', 'paymentConfig', 'updatedAt'])
+        (isSignedIn() && existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+          'name', 'theme', 'catalogUrl', 'catalogFileName', 'catalogFileType',
+          'whatsappNumber', 'whatsappGroupLink', 'contactEmail', 'contactPhone',
+          'paymentConfig', 'lastNotificationEmailResentAt', 'updatedAt'
+        ]))
       );
       allow delete: if isAdmin() && isValidId(storeId);
     }
 
-    // Orders: Guest or user can create, anyone can read single order by ID to track checkout, Admin and store owners can list & manage
+    // Orders: Guest or user can create, single get by ID to track checkout, owner/admin list & update
     match /orders/{orderId} {
       allow get: if isValidId(orderId);
-      allow list: if isSignedIn();
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
       allow create: if isValidId(orderId) && isValidOrder(incoming());
       allow update: if isValidId(orderId) && isValidOrder(incoming()) && (
         isAdmin() ||
-        incoming().status in ['pending', 'processing', 'completed', 'failed', 'insufficient_funds', 'cancelled']
+        (isSignedIn() && resource.data.userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'paymentStatus', 'fulfilmentStatus', 'failureMessage', 'updatedAt'
+        ]))
       );
-      allow delete: if isValidId(orderId) && (
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    // Payments: Admin manages; owner can read own payment records
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create, update, delete: if isAdmin() && isValidId(paymentId);
+    }
+
+    // Store Subscriptions: Admin manages; store owner can read own store subscription records
+    match /store_subscriptions/{subId} {
+      allow get: if isValidId(subId) && (isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
+      allow create, update, delete: if isAdmin() && isValidId(subId);
+    }
+
+    // Notifications: Owner reads/marks read/deletes own notifications; Admin creates/reads all
+    match /notifications/{notifId} {
+      allow get: if isValidId(notifId) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
+      allow create: if isValidId(notifId) && isValidNotification(incoming()) && (
+        isAdmin() || (isSignedIn() && incoming().uid == request.auth.uid)
+      );
+      allow update: if isValidId(notifId) && (
         isAdmin() ||
-        (
-          (
-            resource.data.status in ['pending', 'cancelled', 'failed', 'insufficient_funds'] ||
-            orderId.matches('^STK-.*')
-          ) &&
-          'checkoutRequestId' in resource.data &&
-          resource.data.checkoutRequestId is string &&
-          exists(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)) &&
-          get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.callbackConfirmed == true &&
-          get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.status == 'completed' &&
-          'mpesaRef' in get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data &&
-          get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.mpesaRef is string &&
-          get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.mpesaRef != orderId &&
-          exists(/databases/$(database)/documents/orders/$(get(/databases/$(database)/documents/payment_callbacks/$(resource.data.checkoutRequestId)).data.mpesaRef))
-        )
+        (isSignedIn() && existing().uid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['read', 'readAt', 'updatedAt']))
       );
+      allow delete: if isValidId(notifId) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
+    }
+
+    // Voucher Codes: Exact get for validation, Admin full management
+    match /voucher_codes/{voucherId} {
+      allow get: if isValidId(voucherId);
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(voucherId);
+    }
+
+    // Audit & Delivery Logs: Admin only, append-only
+    match /admin_activity_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId);
+      allow update, delete: if false;
+    }
+
+    match /order_status_history/{entryId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(entryId);
+      allow update, delete: if false;
+    }
+
+    match /email_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if isAdmin() && isValidId(logId);
+      allow update, delete: if false;
     }
 
     // Users: Owner can read own profile; Admin can read and list all.
-    // Create allowed upon registration.
-    // Update: User can edit basic profile; Admin can update status, role, referral code and permissions.
     match /users/{userId} {
       allow get: if isValidId(userId) && (isAdmin() || (isSignedIn() && request.auth.uid == userId));
       allow list: if isAdmin();
@@ -373,7 +439,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(userId);
     }
 
-    // Referral Codes: Public read so visitors can validate codes; Admin full management (generate, edit, remove)
+    // Referral Codes: Public read so visitors can validate codes; Admin full management
     match /referral_codes/{codeId} {
       allow get, list: if true;
       allow create, update: if isAdmin() && isValidId(codeId) && isValidReferralCode(incoming());
@@ -386,7 +452,7 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin() && isValidId(settingId);
     }
 
-    // Custom Roles Definition: Public or Auth read, Admin write
+    // Custom Roles Definition: Public read, Admin write
     match /roles/{roleId} {
       allow get, list: if true;
       allow create, update, delete: if isAdmin() && isValidId(roleId);
@@ -410,8 +476,7 @@ service cloud.firestore {
       );
     }
 
-    // Reviews & Ratings: Public can read non-hidden reviews; Admin can read all (including hidden).
-    // Anyone can create a review (default hidden: false). Admin can toggle hide or delete. User can delete own review.
+    // Reviews & Ratings: Public can read non-hidden reviews; Admin can read all
     match /reviews/{reviewId} {
       allow get: if isValidId(reviewId) && (isAdmin() || resource.data.hidden == false);
       allow list: if isAdmin() || resource.data.hidden == false;
@@ -447,8 +512,7 @@ service cloud.firestore {
       allow write: if isAdmin() && isValidId(planId);
     }
 
-    // Account Lookups (Hashed email/phone uniqueness index & updated login resolution)
-    // list is globally denied to prevent enumeration; get is allowed by exact deterministic SHA-256 doc ID.
+    // Account Lookups (Hashed email/phone uniqueness index & login resolution)
     match /account_lookups/{lookupId} {
       allow get: if isValidId(lookupId);
       allow list: if false;
@@ -466,7 +530,7 @@ service cloud.firestore {
       );
     }
 
-    // Account Change Requests: Signed-in users can submit, self-verify/apply, and read their own requests; Admin reviews and syncs changes
+    // Account Change Requests
     match /account_change_requests/{requestId} {
       allow get: if isValidId(requestId) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
@@ -484,7 +548,7 @@ service cloud.firestore {
       );
     }
 
-    // Payment Callbacks: Keyed by Daraja CheckoutRequestID for stateless callback persistence
+    // Payment Callbacks: Keyed by Daraja CheckoutRequestID
     match /payment_callbacks/{checkoutId} {
       allow get: if isValidId(checkoutId);
       allow list: if isAdmin();
@@ -505,7 +569,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(checkoutId);
     }
 
-    // Store Owner Wallets: Owner can view own wallet; Admin can manage & credit weekly commissions
+    // Store Owner Wallets: Owner can view own wallet; Admin manages & credits
     match /store_wallets/{walletId} {
       allow get: if isValidId(walletId) && (isAdmin() || (isSignedIn() && request.auth.uid == walletId));
       allow list: if isAdmin();
@@ -513,7 +577,7 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(walletId);
     }
 
-    // Store Owner Wallet Transactions: Owner can read own history and request withdrawal >= KSh 10 against balance; Admin processes & credits
+    // Store Owner Wallet Transactions
     match /wallet_transactions/{txId} {
       allow get: if isValidId(txId) && (isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);

@@ -34,7 +34,7 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
           status: 'frontend-only',
           hostingRuntime: 'cloudflare-pages',
           message:
-            'Cloudflare Pages SPA is active. Set api_origin (or vite_api_base_url) to connect the Node/SQLite backend API.',
+            'Cloudflare Pages SPA is active. Set api_origin (or vite_api_base_url) to connect the Node/Firebase backend API.',
         }),
         {
           status: 200,
@@ -48,7 +48,7 @@ export async function onRequest(context: PagesFunctionContext): Promise<Response
         success: false,
         error: 'BackendOriginNotConfigured',
         message:
-          'Cloudflare Pages proxy requires api_origin or backend_api_url pointing to your Node/Vercel SQLite backend.',
+          'Cloudflare Pages proxy requires api_origin or backend_api_url pointing to your Node/Vercel Firebase backend.',
       }),
       {
         status: 503,

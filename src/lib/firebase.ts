@@ -1,11 +1,21 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
+import { doc, getDocFromServer, initializeFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import { apiCheckHealth } from './backendApi';
 
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
+
+// Explicitly target the provisioned Firestore database ID from firebase-applet-config.json
+// Use long polling so iframe/proxied environments do not stall on WebChannel streams.
+export const db = initializeFirestore(
+  app,
+  {
+    experimentalForceLongPolling: true,
+  },
+  firebaseConfig.firestoreDatabaseId
+);
 
 export enum OperationType {
   CREATE = 'create',
@@ -28,7 +38,9 @@ export interface FirestoreErrorInfo {
     tenantId?: string | null;
     providerInfo?: {
       providerId?: string | null;
+      displayName?: string | null;
       email?: string | null;
+      photoUrl?: string | null;
     }[];
   };
 }
@@ -37,7 +49,7 @@ export function isTransientNetworkFailure(error: unknown): boolean {
   const msg = error instanceof Error ? error.message : String(error || '');
   return (
     error instanceof TypeError ||
-    /failed to fetch|networkerror|load failed|network request failed|aborted/i.test(msg)
+    /failed to fetch|networkerror|load failed|network request failed|aborted|unavailable|offline/i.test(msg)
   );
 }
 
@@ -53,23 +65,20 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
       providerInfo:
         auth.currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
+          displayName: provider.displayName,
           email: provider.email,
+          photoUrl: provider.photoURL,
         })) || [],
     },
     operationType,
     path,
   };
-  if (isTransientNetworkFailure(error)) {
-    console.warn('Transient Network Notice: ', JSON.stringify(errInfo));
-  } else {
-    console.error('Database Gateway Error: ', JSON.stringify(errInfo));
-  }
-  throw error instanceof Error ? error : new Error(errInfo.error || 'Database operation failed');
+  console.error('Firestore Error: ', JSON.stringify(errInfo));
+  throw new Error(JSON.stringify(errInfo));
 }
 
 /**
- * Recursively cleans any undefined values from an object before sending
- * through the backend gateway to SQLite.
+ * Recursively removes undefined values from objects before persisting to Cloud Firestore.
  */
 export function cleanFirestoreData<T extends Record<string, any>>(obj: T): T {
   if (obj === null || typeof obj !== 'object') {
@@ -86,6 +95,11 @@ export function cleanFirestoreData<T extends Record<string, any>>(obj: T): T {
     return obj;
   }
 
+  // Preserve Firestore FieldValue sentinels (e.g. serverTimestamp(), increment(), deleteField())
+  if (typeof (obj as any)._methodName === 'string') {
+    return obj;
+  }
+
   const result: Record<string, any> = {};
   for (const [key, value] of Object.entries(obj)) {
     if (value !== undefined) {
@@ -94,7 +108,8 @@ export function cleanFirestoreData<T extends Record<string, any>>(obj: T): T {
         typeof value === 'object' &&
         !(value instanceof Date) &&
         typeof (value as any).toMillis !== 'function' &&
-        (value as any).__serverTimestamp !== true
+        (value as any).__serverTimestamp !== true &&
+        typeof (value as any)._methodName !== 'string'
       ) {
         result[key] = cleanFirestoreData(value);
       } else {
@@ -105,6 +120,16 @@ export function cleanFirestoreData<T extends Record<string, any>>(obj: T): T {
   return result as T;
 }
 
-export async function testConnection() {
-  return apiCheckHealth();
+export async function testConnection(): Promise<boolean> {
+  try {
+    await getDocFromServer(doc(db, 'test', 'connection'));
+    return true;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('the client is offline')) {
+      console.error('Please check your Firebase configuration.');
+    }
+    return false;
+  }
 }
+
+void testConnection();

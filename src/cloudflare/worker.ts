@@ -34,7 +34,7 @@ async function handleApiRequest(request: Request, env: CloudflareEnv, url: URL):
           status: 'frontend-only',
           hostingRuntime: 'cloudflare-workers',
           message:
-            'Cloudflare deployment is active. Set api_origin (or backend_api_url) to connect the Node/SQLite backend API.',
+            'Cloudflare deployment is active. Set api_origin (or backend_api_url) to connect the Node/Firebase backend API.',
         }),
         {
           status: 200,
@@ -48,7 +48,7 @@ async function handleApiRequest(request: Request, env: CloudflareEnv, url: URL):
         success: false,
         error: 'BackendOriginNotConfigured',
         message:
-          'Cloudflare API proxy requires api_origin or backend_api_url pointing to your Node/Vercel SQLite backend.',
+          'Cloudflare API proxy requires api_origin or backend_api_url pointing to your Node/Vercel Firebase backend.',
       }),
       {
         status: 503,

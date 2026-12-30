@@ -688,6 +688,109 @@
         "processedBy": { "type": "string", "maxLength": 128 }
       },
       "required": ["uid", "type", "amount", "status"]
+    },
+    "Payment": {
+      "title": "Payment",
+      "description": "Recorded M-Pesa STK Push or manual Paybill/Till payment attempt linked to an order.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "paymentMethod": { "type": "string", "maxLength": 50 },
+        "payerPhone": { "type": "string", "maxLength": 25 },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "maxLength": 40 },
+        "checkoutRequestId": { "type": "string", "maxLength": 128 },
+        "mpesaCode": { "type": "string", "maxLength": 64 },
+        "paybillOrTill": { "type": "string", "maxLength": 32 },
+        "accountReference": { "type": "string", "maxLength": 64 },
+        "failureReason": { "type": "string", "maxLength": 256 },
+        "expiredAfter2Hours": { "type": "boolean" }
+      },
+      "required": ["amount", "status"]
+    },
+    "StoreSubscription": {
+      "title": "StoreSubscription",
+      "description": "Immutable ledger of store owner subscription plan activations and expiration windows.",
+      "type": "object",
+      "properties": {
+        "storeId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "planId": { "type": "string", "maxLength": 64 },
+        "planName": { "type": "string", "maxLength": 100 },
+        "amount": { "type": "number" },
+        "durationDays": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "expired", "superseded"] },
+        "mpesaReceipt": { "type": "string", "maxLength": 64 },
+        "activatedAt": { "type": "string", "maxLength": 64 },
+        "expiresAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["storeId", "planId", "status"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app notification entry delivered to a specific user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 150 },
+        "message": { "type": "string", "maxLength": 1000 },
+        "type": { "type": "string", "enum": ["success", "info", "warning", "error"] },
+        "category": { "type": "string", "maxLength": 64 },
+        "read": { "type": "boolean" }
+      },
+      "required": ["uid", "title", "message", "read"]
+    },
+    "VoucherCode": {
+      "title": "VoucherCode",
+      "description": "Redeemable discount or airtime voucher managed by administrators.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 64 },
+        "active": { "type": "boolean" },
+        "amount": { "type": "number" }
+      },
+      "required": ["code", "active"]
+    },
+    "AdminActivityLog": {
+      "title": "AdminActivityLog",
+      "description": "Audit trail of administrative actions.",
+      "type": "object",
+      "properties": {
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "maxLength": 100 },
+        "targetType": { "type": "string", "maxLength": 64 },
+        "targetId": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["action"]
+    },
+    "OrderStatusHistory": {
+      "title": "OrderStatusHistory",
+      "description": "Timeline of order payment and fulfilment transitions.",
+      "type": "object",
+      "properties": {
+        "orderId": { "type": "string", "maxLength": 128 },
+        "previousStatus": { "type": "string", "maxLength": 40 },
+        "newStatus": { "type": "string", "maxLength": 40 },
+        "paymentStatus": { "type": "string", "maxLength": 40 },
+        "fulfilmentStatus": { "type": "string", "maxLength": 40 },
+        "note": { "type": "string", "maxLength": 300 }
+      },
+      "required": ["orderId", "newStatus"]
+    },
+    "EmailLog": {
+      "title": "EmailLog",
+      "description": "Server-recorded transactional email delivery log.",
+      "type": "object",
+      "properties": {
+        "recipientEmail": { "type": "string", "maxLength": 128 },
+        "subject": { "type": "string", "maxLength": 200 },
+        "status": { "type": "string", "maxLength": 40 },
+        "category": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["recipientEmail", "subject", "status"]
     }
   },
   "firestore": {
@@ -761,6 +864,42 @@
     "/wallet_transactions/{txId}": {
       "schema": { "$ref": "#/entities/WalletTransaction" },
       "description": "Store owner weekly commission credits and M-Pesa withdrawal requests"
+    },
+    "/offers/{offerId}": {
+      "schema": { "$ref": "#/entities/Bundle" },
+      "description": "Telecom offers catalog mirroring bundles"
+    },
+    "/payments/{paymentId}": {
+      "schema": { "$ref": "#/entities/Payment" },
+      "description": "M-Pesa payment records linked to orders"
+    },
+    "/store_subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/StoreSubscription" },
+      "description": "Store owner subscription activation ledger"
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "User in-app notifications"
+    },
+    "/voucher_codes/{voucherId}": {
+      "schema": { "$ref": "#/entities/VoucherCode" },
+      "description": "Admin-managed voucher codes"
+    },
+    "/admin_activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AdminActivityLog" },
+      "description": "Administrative action audit logs"
+    },
+    "/order_status_history/{entryId}": {
+      "schema": { "$ref": "#/entities/OrderStatusHistory" },
+      "description": "Order payment and fulfilment status transition log"
+    },
+    "/email_logs/{logId}": {
+      "schema": { "$ref": "#/entities/EmailLog" },
+      "description": "Transactional email delivery log"
+    },
+    "/test/connection": {
+      "schema": { "type": "object", "properties": { "ok": { "type": "boolean" } } },
+      "description": "Public read-only health probe document"
     }
   }
 }

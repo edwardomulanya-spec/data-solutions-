@@ -8,7 +8,6 @@ import {
   apiGetMyNotifications,
   apiMarkAllNotificationsRead,
   apiMarkNotificationRead,
-  getBackendSessionToken,
 } from '../lib/backendApi';
 import type { NotificationCardTheme, SystemNotificationRecord } from '../types';
 
@@ -329,7 +328,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
   );
 
   const refreshInbox = useCallback(async () => {
-    const hasSession = Boolean(getBackendSessionToken() || auth.currentUser);
+    const hasSession = Boolean(auth.currentUser);
     if (!hasSession) {
       setInboxNotifications([]);
       setUnreadCount(0);
@@ -477,7 +476,7 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
     };
     window.addEventListener('vidziko:auth-changed', handleAuthChanged);
     const interval = setInterval(() => {
-      if (getBackendSessionToken() || auth.currentUser) {
+      if (auth.currentUser) {
         refreshInbox();
       }
     }, 45000);

@@ -1,4 +1,27 @@
-import { auth } from './firebase';
+import {
+  addDoc,
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  serverTimestamp,
+  setDoc,
+  updateDoc,
+  where,
+  type QueryConstraint,
+} from 'firebase/firestore';
+import {
+  auth,
+  cleanFirestoreData,
+  db,
+  handleFirestoreError,
+  isTransientNetworkFailure,
+  OperationType,
+} from './firebase';
 
 export const SERVER_TIMESTAMP_SENTINEL = { __serverTimestamp: true } as const;
 
@@ -14,8 +37,6 @@ export interface BackendQueryOptions {
   orderByDir?: 'asc' | 'desc';
   limitCount?: number;
 }
-
-const SESSION_TOKEN_STORAGE_KEY = 'vidziko_sqlite_session_token';
 
 const CONFIGURED_API_BASE = (() => {
   try {
@@ -33,31 +54,17 @@ export function resolveApiUrl(pathOrUrl: string): string {
   return CONFIGURED_API_BASE ? `${CONFIGURED_API_BASE}${cleanPath}` : cleanPath;
 }
 
+// Keep no-op stubs solely so any caller expecting session helpers stays strictly on Firebase Auth
 export function getBackendSessionToken(): string | null {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return null;
-    const raw = window.localStorage.getItem(SESSION_TOKEN_STORAGE_KEY);
-    return raw && raw.startsWith('vzk1.') ? raw : null;
-  } catch {
-    return null;
-  }
+  return null;
 }
 
-export function setBackendSessionToken(token: string | null | undefined): void {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    if (token && token.startsWith('vzk1.')) {
-      window.localStorage.setItem(SESSION_TOKEN_STORAGE_KEY, token);
-    } else {
-      window.localStorage.removeItem(SESSION_TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    // Ignore storage errors in restricted iframes
-  }
+export function setBackendSessionToken(_token: string | null | undefined): void {
+  // Firebase Auth manages session persistence natively
 }
 
 export function clearBackendSessionToken(): void {
-  setBackendSessionToken(null);
+  // Firebase Auth manages signOut natively
 }
 
 export async function getBackendAuthHeaders(includeToken = true): Promise<Record<string, string>> {
@@ -66,30 +73,36 @@ export async function getBackendAuthHeaders(includeToken = true): Promise<Record
   };
   if (!includeToken) return headers;
 
-  const sqliteSessionToken = getBackendSessionToken();
-  if (sqliteSessionToken) {
-    headers['X-Session-Token'] = sqliteSessionToken;
-  }
-
   if (auth.currentUser) {
     try {
       const token = await auth.currentUser.getIdToken();
       if (token) {
         headers['Authorization'] = `Bearer ${token}`;
-        return headers;
       }
     } catch {
-      // Fallback seamlessly to SQLite session token if Firebase token refresh/quota fails
+      // Let caller/server respond with 401 if auth token cannot be refreshed
     }
-  }
-
-  if (sqliteSessionToken) {
-    headers['Authorization'] = `Bearer ${sqliteSessionToken}`;
   }
   return headers;
 }
 
 const getAuthHeaders = getBackendAuthHeaders;
+
+function materializeTimestamps(obj: any): any {
+  if (obj === null || obj === undefined) return obj;
+  if (Array.isArray(obj)) return obj.map(materializeTimestamps);
+  if (typeof obj === 'object') {
+    if (obj.__serverTimestamp === true) return serverTimestamp();
+    if (typeof obj._methodName === 'string') return obj;
+    if (obj instanceof Date || typeof obj.toMillis === 'function') return obj;
+    const out: Record<string, any> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (v !== undefined) out[k] = materializeTimestamps(v);
+    }
+    return out;
+  }
+  return obj;
+}
 
 function isTransientNetworkError(err: unknown): boolean {
   const msg = err instanceof Error ? err.message : String(err || '');
@@ -169,11 +182,33 @@ export async function apiGetDoc<T = Record<string, any>>(
   docId: string,
   includeAuthToken = true
 ): Promise<{ exists: boolean; id: string; data: T | null }> {
-  return requestJson<{ exists: boolean; id: string; data: T | null }>(
-    `/api/v1/db/doc/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
-    { method: 'GET' },
-    includeAuthToken
-  );
+  try {
+    const snap = await getDoc(doc(db, collectionName, docId));
+    if (!snap.exists()) {
+      return { exists: false, id: docId, data: null };
+    }
+    return { exists: true, id: snap.id, data: snap.data() as T };
+  } catch (error) {
+    if (isTransientNetworkFailure(error)) {
+      try {
+        const res = await requestJson<{ exists?: boolean; id?: string; data?: T | null }>(
+          `/api/v1/db/doc/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
+          { method: 'GET' },
+          includeAuthToken && Boolean(auth.currentUser)
+        );
+        return {
+          exists: Boolean(res?.exists),
+          id: res?.id || docId,
+          data: (res?.data ?? null) as T | null,
+        };
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.GET, `${collectionName}/${docId}`);
+        return { exists: false, id: docId, data: null };
+      }
+    }
+    handleFirestoreError(error, OperationType.GET, `${collectionName}/${docId}`);
+    return { exists: false, id: docId, data: null };
+  }
 }
 
 export async function apiQueryCollection<T = Record<string, any>>(
@@ -181,18 +216,46 @@ export async function apiQueryCollection<T = Record<string, any>>(
   options: BackendQueryOptions = {},
   includeAuthToken = true
 ): Promise<Array<{ id: string; data: T }>> {
-  const res = await requestJson<{ docs: Array<{ id: string; data: T }> }>(
-    '/api/v1/db/query',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        collection: collectionName,
-        ...options,
-      }),
-    },
-    includeAuthToken
-  );
-  return Array.isArray(res.docs) ? res.docs : [];
+  try {
+    const constraints: QueryConstraint[] = [];
+    if (Array.isArray(options.filters)) {
+      for (const f of options.filters) {
+        constraints.push(where(f.field, f.op, f.value));
+      }
+    }
+    if (options.orderByField) {
+      constraints.push(orderBy(options.orderByField, options.orderByDir || 'asc'));
+    }
+    constraints.push(limit(Math.max(1, Math.min(300, Number(options.limitCount || 200)))));
+    const q = query(collection(db, collectionName), ...constraints);
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => ({ id: d.id, data: d.data() as T }));
+  } catch (error) {
+    if (isTransientNetworkFailure(error)) {
+      try {
+        const res = await requestJson<{ docs?: Array<{ id: string; data: T }> }>(
+          '/api/v1/db/query',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              collection: collectionName,
+              filters: options.filters,
+              orderByField: options.orderByField,
+              orderByDir: options.orderByDir,
+              limitCount: options.limitCount,
+            }),
+          },
+          includeAuthToken && Boolean(auth.currentUser)
+        );
+        return Array.isArray(res?.docs) ? res.docs : [];
+      } catch (fallbackErr) {
+        handleFirestoreError(fallbackErr, OperationType.LIST, collectionName);
+        return [];
+      }
+    }
+    handleFirestoreError(error, OperationType.LIST, collectionName);
+    return [];
+  }
 }
 
 export async function apiSetDoc(
@@ -200,61 +263,61 @@ export async function apiSetDoc(
   docId: string,
   data: Record<string, any>,
   merge = false,
-  includeAuthToken = true
+  _includeAuthToken = true
 ): Promise<{ id: string }> {
-  return requestJson<{ id: string }>(
-    `/api/v1/db/doc/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
-    {
-      method: 'PUT',
-      body: JSON.stringify({ data, merge }),
-    },
-    includeAuthToken
-  );
+  try {
+    const cleaned = materializeTimestamps(cleanFirestoreData(data));
+    await setDoc(doc(db, collectionName, docId), cleaned, merge ? { merge: true } : {});
+    return { id: docId };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `${collectionName}/${docId}`);
+    return { id: docId };
+  }
 }
 
 export async function apiAddDoc(
   collectionName: string,
   data: Record<string, any>,
-  includeAuthToken = true
+  _includeAuthToken = true
 ): Promise<{ id: string }> {
-  return requestJson<{ id: string }>(
-    `/api/v1/db/doc/${encodeURIComponent(collectionName)}`,
-    {
-      method: 'POST',
-      body: JSON.stringify({ data }),
-    },
-    includeAuthToken
-  );
+  try {
+    const cleaned = materializeTimestamps(cleanFirestoreData(data));
+    const ref = await addDoc(collection(db, collectionName), cleaned);
+    return { id: ref.id };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, collectionName);
+    return { id: '' };
+  }
 }
 
 export async function apiUpdateDoc(
   collectionName: string,
   docId: string,
   data: Record<string, any>,
-  includeAuthToken = true
+  _includeAuthToken = true
 ): Promise<{ id: string }> {
-  return requestJson<{ id: string }>(
-    `/api/v1/db/doc/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify({ data }),
-    },
-    includeAuthToken
-  );
+  try {
+    const cleaned = materializeTimestamps(cleanFirestoreData(data));
+    await updateDoc(doc(db, collectionName, docId), cleaned);
+    return { id: docId };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `${collectionName}/${docId}`);
+    return { id: docId };
+  }
 }
 
 export async function apiDeleteDoc(
   collectionName: string,
   docId: string,
-  includeAuthToken = true
+  _includeAuthToken = true
 ): Promise<{ id: string }> {
-  return requestJson<{ id: string }>(
-    `/api/v1/db/doc/${encodeURIComponent(collectionName)}/${encodeURIComponent(docId)}`,
-    {
-      method: 'DELETE',
-    },
-    includeAuthToken
-  );
+  try {
+    await deleteDoc(doc(db, collectionName, docId));
+    return { id: docId };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `${collectionName}/${docId}`);
+    return { id: docId };
+  }
 }
 
 export async function apiCreateOrder(orderData: Record<string, any>): Promise<string> {
@@ -535,9 +598,8 @@ export async function apiSyncCurrentUser(payload: {
   storeSlug?: string | null;
   storeNumber?: string | null;
   statusOverride?: string;
-  password?: string;
 } = {}): Promise<{ success: boolean; created: boolean; user: import('../types').UserProfile; sessionToken?: string }> {
-  const res = await requestJson<{
+  return requestJson<{
     success: boolean;
     created: boolean;
     user: import('../types').UserProfile;
@@ -550,43 +612,6 @@ export async function apiSyncCurrentUser(payload: {
     },
     true
   );
-  if (res?.sessionToken) {
-    setBackendSessionToken(res.sessionToken);
-  }
-  return res;
-}
-
-export async function apiLoginWithSqliteFallback(
-  email: string,
-  password: string,
-  clientFirebaseCode?: string
-): Promise<{
-  success: boolean;
-  authSource: 'sqlite' | 'firebase_synced_sqlite';
-  user: import('../types').UserProfile;
-  sessionToken: string;
-}> {
-  const res = await requestJson<{
-    success: boolean;
-    authSource: 'sqlite' | 'firebase_synced_sqlite';
-    user: import('../types').UserProfile;
-    sessionToken: string;
-  }>(
-    '/api/v1/auth/login',
-    {
-      method: 'POST',
-      body: JSON.stringify({
-        email: email.trim().toLowerCase(),
-        password,
-        ...(clientFirebaseCode ? { clientFirebaseCode } : {}),
-      }),
-    },
-    false
-  );
-  if (res?.sessionToken) {
-    setBackendSessionToken(res.sessionToken);
-  }
-  return res;
 }
 
 export async function apiFetchMySession(): Promise<{
@@ -595,16 +620,12 @@ export async function apiFetchMySession(): Promise<{
   user: import('../types').UserProfile;
   sessionToken?: string;
 }> {
-  const res = await requestJson<{
+  return requestJson<{
     success: boolean;
     created: boolean;
     user: import('../types').UserProfile;
     sessionToken?: string;
   }>('/api/v1/users/me', { method: 'GET' }, true);
-  if (res?.sessionToken) {
-    setBackendSessionToken(res.sessionToken);
-  }
-  return res;
 }
 
 export async function apiUpdateCurrentUser(updates: {
@@ -1206,40 +1227,8 @@ export async function apiCheckIdentityAvailability(payload: {
       method: 'POST',
       body: JSON.stringify(payload),
     },
-    Boolean(getBackendSessionToken() || auth.currentUser)
+    Boolean(auth.currentUser)
   );
-}
-
-export async function apiRegisterSqliteUser(payload: {
-  email: string;
-  password: string;
-  displayName: string;
-  phone?: string | null;
-  accountIntent?: 'store_owner' | 'agent' | 'customer';
-  verificationToken: string;
-}): Promise<{
-  success: boolean;
-  uid: string;
-  user: import('../types').UserProfile;
-  sessionToken: string;
-}> {
-  const res = await requestJson<{
-    success: boolean;
-    uid: string;
-    user: import('../types').UserProfile;
-    sessionToken: string;
-  }>(
-    '/api/v1/auth/register-sqlite',
-    {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    },
-    false
-  );
-  if (res?.sessionToken) {
-    setBackendSessionToken(res.sessionToken);
-  }
-  return res;
 }
 
 export async function apiRequestContactChangeOtp(

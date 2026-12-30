@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
-import { getSqliteDb } from './sqliteDb.js';
+import { fsSetDoc, isoToTimestampObj } from './firestoreRest.js';
 import { escapeHtml } from '../lib/securityUtils.js';
 
 export const SYSTEM_SENDER_EMAIL = 'bingwadatasolutions@gmail.com';
@@ -9,8 +9,31 @@ export const SYSTEM_SMTP_PORT = 465;
 export const SYSTEM_SMTP_SECURE = true;
 export const SYSTEM_FROM_NAME = 'Bingwa Data Solutions';
 export const OFFICIAL_EMAIL_BUTTON_URL = 'https://vidzikodatahub.co.ke';
-const DEFAULT_SYSTEM_GMAIL_APP_PASSWORD = normalizeGmailAppPassword('ovvy sror ggse ozwz');
 export const SMTP_CONFIG_DOC_ID = '_smtp_mail_config';
+
+let cachedRuntimeSmtpSecretKey: Buffer | null = null;
+let runtimeSmtpPasswordOverride: string | null = null;
+
+interface InMemoryOtpRecord {
+  id: string;
+  email: string;
+  purpose: OtpPurpose;
+  uid: string | null;
+  codeHash: string;
+  salt: string;
+  attempts: number;
+  maxAttempts: number;
+  expiresAtMs: number;
+  verifiedAtIso: string | null;
+  consumedAtIso: string | null;
+  createdAtMs: number;
+}
+
+const EMAIL_OTP_STORE = new Map<string, InMemoryOtpRecord>();
+
+export function setRuntimeSmtpPasswordOverride(plainPass: string | null): void {
+  runtimeSmtpPasswordOverride = plainPass ? normalizeGmailAppPassword(plainPass) : null;
+}
 
 export type OtpPurpose =
   | 'signup_verify'
@@ -93,33 +116,10 @@ function getSmtpCipherKey(): Buffer {
   if (envSecret && envSecret.length >= 16) {
     return crypto.createHash('sha256').update(`vidziko-smtp-key:${envSecret}`).digest();
   }
-  try {
-    const db = getSqliteDb();
-    const row = db
-      .prepare("SELECT data_json FROM api_keys WHERE id = '_sqlite_session_secret'")
-      .get() as { data_json?: string } | undefined;
-    if (row?.data_json) {
-      const parsed = JSON.parse(row.data_json);
-      if (typeof parsed?.secret === 'string' && parsed.secret.length >= 32) {
-        return crypto.createHash('sha256').update(`vidziko-smtp-key:${parsed.secret}`).digest();
-      }
-    }
-    const generated = crypto.randomBytes(48).toString('hex');
-    const nowIso = new Date().toISOString();
-    db.prepare(`
-      INSERT OR REPLACE INTO api_keys (id, updated_by, created_at, updated_at, data_json)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(
-      '_sqlite_session_secret',
-      'system',
-      nowIso,
-      nowIso,
-      JSON.stringify({ keyId: '_sqlite_session_secret', secret: generated, updatedAt: nowIso })
-    );
-    return crypto.createHash('sha256').update(`vidziko-smtp-key:${generated}`).digest();
-  } catch {
-    return crypto.createHash('sha256').update('vidziko-smtp-fallback-local-key').digest();
+  if (!cachedRuntimeSmtpSecretKey) {
+    cachedRuntimeSmtpSecretKey = crypto.randomBytes(32);
   }
+  return cachedRuntimeSmtpSecretKey;
 }
 
 export function encryptGmailAppPassword(plainAppPassword: string): string {
@@ -158,7 +158,7 @@ export function resolveSmtpConfig(): SmtpRuntimeConfig {
   const envPass = normalizeGmailAppPassword(
     readEnvAnyCase(['smtp_pass', 'smtp_password', 'gmail_app_password', 'app_password', 'mail_pass'])
   );
-  const resolvedPass = envPass || DEFAULT_SYSTEM_GMAIL_APP_PASSWORD;
+  const resolvedPass = runtimeSmtpPasswordOverride || envPass || '';
 
   return {
     host: SYSTEM_SMTP_HOST,
@@ -169,7 +169,7 @@ export function resolveSmtpConfig(): SmtpRuntimeConfig {
     fromEmail: SYSTEM_SENDER_EMAIL,
     fromName: SYSTEM_FROM_NAME,
     enabled: Boolean(resolvedPass),
-    source: envPass ? 'env' : 'database',
+    source: runtimeSmtpPasswordOverride ? 'database' : envPass ? 'env' : 'none',
     updatedBy: 'system',
     updatedAt: null,
   };
@@ -200,37 +200,20 @@ function logEmailAttempt(params: {
   messageId?: string | null;
   errorMessage?: string | null;
 }) {
-  try {
-    const db = getSqliteDb();
-    const id = `EML-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
-    const nowIso = new Date().toISOString();
-    const payload = {
-      id,
-      recipientEmail: params.recipientEmail,
-      subject: params.subject,
-      category: params.category,
-      status: params.status,
-      messageId: params.messageId || null,
-      errorMessage: params.errorMessage || null,
-      createdAt: nowIso,
-    };
-    db.prepare(`
-      INSERT INTO email_logs (id, recipient_email, subject, category, status, message_id, error_message, created_at, data_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(
-      id,
-      params.recipientEmail,
-      params.subject,
-      params.category,
-      params.status,
-      params.messageId || null,
-      params.errorMessage || null,
-      nowIso,
-      JSON.stringify(payload)
-    );
-  } catch (err) {
-    console.warn('[Email Log Warning]:', err);
-  }
+  const id = `EML-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const nowIso = new Date().toISOString();
+  void fsSetDoc('email_logs', id, {
+    id,
+    recipientEmail: params.recipientEmail,
+    subject: params.subject,
+    category: params.category,
+    status: params.status,
+    messageId: params.messageId || null,
+    errorMessage: params.errorMessage || null,
+    createdAt: isoToTimestampObj(nowIso),
+  }).catch(() => {
+    // Non-fatal logging failure
+  });
 }
 
 export async function sendSystemEmail(params: {
@@ -620,7 +603,6 @@ export async function dispatchUserNotificationAndEmail(params: {
   attachments?: EmailAttachmentPayload[];
   metadata?: Record<string, any>;
 }): Promise<{ notificationId: string; emailSent: boolean; emailError?: string }> {
-  const db = getSqliteDb();
   const notifId = `NTF-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const nowIso = new Date().toISOString();
   const theme: NotificationCardTheme =
@@ -675,14 +657,11 @@ export async function dispatchUserNotificationAndEmail(params: {
     emailSent,
     isRead: false,
     metadata: params.metadata || null,
-    createdAt: nowIso,
+    createdAt: isoToTimestampObj(nowIso),
   };
 
   try {
-    db.prepare(`
-      INSERT INTO notifications (id, user_id, title, message, type, is_read, created_at, data_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(notifId, params.uid || null, params.title, params.message, params.type, 0, nowIso, JSON.stringify(doc));
+    await fsSetDoc('notifications', notifId, doc, true);
   } catch (err) {
     console.warn('[Notification Persist Warning]:', err);
   }
@@ -692,6 +671,15 @@ export async function dispatchUserNotificationAndEmail(params: {
 
 function hashOtpCode(code: string, saltHex: string): string {
   return crypto.scryptSync(code, saltHex, 32).toString('hex');
+}
+
+function pruneExpiredOtps(): void {
+  const cutoff = Date.now() - 30 * 60 * 1000;
+  for (const [id, rec] of EMAIL_OTP_STORE.entries()) {
+    if (rec.createdAtMs < cutoff && rec.expiresAtMs < Date.now()) {
+      EMAIL_OTP_STORE.delete(id);
+    }
+  }
 }
 
 export async function createAndSendEmailOtp(params: {
@@ -709,15 +697,16 @@ export async function createAndSendEmailOtp(params: {
     return { ok: false, status: 400, code: 'INVALID_EMAIL', message: 'Please provide a valid email address.' };
   }
 
-  const db = getSqliteDb();
-  const tenMinsAgoIso = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-  const recentCountRow = db
-    .prepare(
-      'SELECT COUNT(*) AS c FROM email_otps WHERE LOWER(email) = ? AND purpose = ? AND created_at >= ?'
-    )
-    .get(cleanEmail, params.purpose, tenMinsAgoIso) as { c: number };
+  pruneExpiredOtps();
+  const tenMinsAgoMs = Date.now() - 10 * 60 * 1000;
+  let recentCount = 0;
+  for (const rec of EMAIL_OTP_STORE.values()) {
+    if (rec.email === cleanEmail && rec.purpose === params.purpose && rec.createdAtMs >= tenMinsAgoMs) {
+      recentCount += 1;
+    }
+  }
 
-  if ((recentCountRow?.c || 0) >= 5) {
+  if (recentCount >= 5) {
     return {
       ok: false,
       status: 429,
@@ -730,11 +719,10 @@ export async function createAndSendEmailOtp(params: {
   const salt = crypto.randomBytes(16).toString('hex');
   const codeHash = hashOtpCode(code, salt);
   const ttlMins = Math.max(5, Math.min(30, Number(params.ttlMinutes || 10)));
-  const nowIso = new Date().toISOString();
-  const expiresAtIso = new Date(Date.now() + ttlMins * 60 * 1000).toISOString();
-  const otpId = `OTP-${Date.now()}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+  const nowMs = Date.now();
+  const expiresAtMs = nowMs + ttlMins * 60 * 1000;
+  const otpId = `OTP-${nowMs}-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
 
-  // Send OTP email first via bingwadatasolutions@gmail.com
   const rendered = buildOtpEmailHtml({
     code,
     purpose: params.purpose,
@@ -762,31 +750,28 @@ export async function createAndSendEmailOtp(params: {
     };
   }
 
-  // Invalidate older unconsumed OTPs for same email + purpose
-  db.prepare(
-    'UPDATE email_otps SET consumed_at = ? WHERE LOWER(email) = ? AND purpose = ? AND consumed_at IS NULL'
-  ).run(nowIso, cleanEmail, params.purpose);
+  const nowIso = new Date(nowMs).toISOString();
+  for (const rec of EMAIL_OTP_STORE.values()) {
+    if (rec.email === cleanEmail && rec.purpose === params.purpose && !rec.consumedAtIso) {
+      rec.consumedAtIso = nowIso;
+    }
+  }
 
-  db.prepare(`
-    INSERT INTO email_otps (id, email, purpose, uid, code_hash, salt, attempts, max_attempts, expires_at, verified_at, consumed_at, created_at, data_json)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(
-    otpId,
-    cleanEmail,
-    params.purpose,
-    params.uid || null,
+  EMAIL_OTP_STORE.set(otpId, {
+    id: otpId,
+    email: cleanEmail,
+    purpose: params.purpose,
+    uid: params.uid || null,
     codeHash,
     salt,
-    0,
-    5,
-    expiresAtIso,
-    null,
-    null,
-    nowIso,
-    JSON.stringify({ id: otpId, email: cleanEmail, purpose: params.purpose, uid: params.uid || null, createdAt: nowIso })
-  );
+    attempts: 0,
+    maxAttempts: 5,
+    expiresAtMs,
+    verifiedAtIso: null,
+    consumedAtIso: null,
+    createdAtMs: nowMs,
+  });
 
-  // Also record a sanitized notification card (never include the 6-digit code in DB notifications)
   if (params.uid) {
     await dispatchUserNotificationAndEmail({
       uid: params.uid,
@@ -840,28 +825,14 @@ export function verifyEmailOtpCode(params: {
     };
   }
 
-  const db = getSqliteDb();
-  const row = db
-    .prepare(`
-      SELECT id, email, uid, code_hash, salt, attempts, max_attempts, expires_at, consumed_at
-      FROM email_otps
-      WHERE LOWER(email) = ? AND purpose = ? AND consumed_at IS NULL
-      ORDER BY created_at DESC
-      LIMIT 1
-    `)
-    .get(cleanEmail, params.purpose) as
-    | {
-        id: string;
-        email: string;
-        uid: string | null;
-        code_hash: string;
-        salt: string;
-        attempts: number;
-        max_attempts: number;
-        expires_at: string;
-        consumed_at: string | null;
+  let row: InMemoryOtpRecord | undefined;
+  for (const rec of EMAIL_OTP_STORE.values()) {
+    if (rec.email === cleanEmail && rec.purpose === params.purpose && !rec.consumedAtIso) {
+      if (!row || rec.createdAtMs > row.createdAtMs) {
+        row = rec;
       }
-    | undefined;
+    }
+  }
 
   if (!row) {
     return {
@@ -872,10 +843,8 @@ export function verifyEmailOtpCode(params: {
     };
   }
 
-  const nowMs = Date.now();
-  const expMs = Date.parse(row.expires_at);
-  if (!Number.isFinite(expMs) || expMs <= nowMs) {
-    db.prepare('UPDATE email_otps SET consumed_at = ? WHERE id = ?').run(new Date().toISOString(), row.id);
+  if (row.expiresAtMs <= Date.now()) {
+    row.consumedAtIso = new Date().toISOString();
     return {
       ok: false,
       status: 400,
@@ -884,7 +853,7 @@ export function verifyEmailOtpCode(params: {
     };
   }
 
-  if (row.attempts >= row.max_attempts) {
+  if (row.attempts >= row.maxAttempts) {
     return {
       ok: false,
       status: 429,
@@ -893,15 +862,14 @@ export function verifyEmailOtpCode(params: {
     };
   }
 
-  const expectedBuf = Buffer.from(row.code_hash, 'hex');
+  const expectedBuf = Buffer.from(row.codeHash, 'hex');
   const candidateBuf = Buffer.from(hashOtpCode(cleanCode, row.salt), 'hex');
   const isMatch =
     expectedBuf.length === candidateBuf.length && crypto.timingSafeEqual(expectedBuf, candidateBuf);
 
   if (!isMatch) {
-    const nextAttempts = row.attempts + 1;
-    db.prepare('UPDATE email_otps SET attempts = ? WHERE id = ?').run(nextAttempts, row.id);
-    const remaining = Math.max(0, row.max_attempts - nextAttempts);
+    row.attempts += 1;
+    const remaining = Math.max(0, row.maxAttempts - row.attempts);
     return {
       ok: false,
       status: 400,
@@ -914,10 +882,9 @@ export function verifyEmailOtpCode(params: {
   }
 
   const nowIso = new Date().toISOString();
+  row.verifiedAtIso = nowIso;
   if (params.consume !== false) {
-    db.prepare('UPDATE email_otps SET verified_at = ?, consumed_at = ? WHERE id = ?').run(nowIso, nowIso, row.id);
-  } else {
-    db.prepare('UPDATE email_otps SET verified_at = ? WHERE id = ?').run(nowIso, row.id);
+    row.consumedAtIso = nowIso;
   }
 
   return {

@@ -29,39 +29,21 @@ import {
   expireStalePendingPayments,
   checkGlobalEmailConflict,
   checkGlobalPhoneConflict,
+  runWithRequestAuth,
+  fsTestConnection,
+  getFirestoreRestConfig,
   type CallerContext,
-} from './sqliteGateway.js';
-import {
-  DEFAULT_SQLITE_DATA_KEY,
-  SQLITE_DATA_ENV_KEY,
-  ensureSqliteReady,
-  getActiveSqliteDriverName,
-  getLastSqliteInitError,
-  getSqliteDataKey,
-  getSqliteDb,
-  getSqliteDbPath,
-  isSqliteConnected,
-} from './sqliteDb.js';
+} from './firestoreGateway.js';
 import {
   isSuperAdminTokenUser,
-  issueLocalSessionToken,
-  upsertUserCredentialInSqlite,
-  upsertAccountLookupInSqlite,
-  verifySqliteLoginCredentials,
-  verifyWithFirebaseIdentityToolkit,
-  checkFirebaseUserByEmailIfConfigured,
-  syncFirebaseAuthUsersToSqlite,
-  removeUserCredentialFromSqlite,
-  updateUserCredentialEmailInSqlite,
-  revokeAccountLookupInSqlite,
-  deleteAccountLookupFromSqlite,
+  upsertAccountLookup,
+  deleteAccountLookup,
   deleteAllAccountLookupsForUid,
-  updateFirebaseEmailIfConfigured,
-  deleteFirebaseUserIfConfigured,
-  normalizeSqlitePhone,
+  verifyWithFirebaseIdentityToolkit,
+  normalizePhoneNumber,
   issueSignedActionToken,
   verifySignedActionToken,
-  updateFirebasePasswordIfConfigured,
+  updateFirebasePasswordViaIdToken,
 } from './authVerifier.js';
 import {
   SYSTEM_SENDER_EMAIL,
@@ -145,19 +127,18 @@ function cleanupExpiredInMemoryPaymentSessions(nowMs = Date.now()): void {
   }
 }
 
-export function runPendingPaymentExpirySweep(): number {
-  const count = expireStalePendingPayments();
+export async function runPendingPaymentExpirySweep(): Promise<number> {
+  const count = await expireStalePendingPayments().catch(() => 0);
   cleanupExpiredInMemoryPaymentSessions();
   return count;
 }
 
-function checkPaymentWindowExpiredAfter2Hours(params: {
+async function checkPaymentWindowExpiredAfter2Hours(params: {
   orderId?: string | null;
   checkoutRequestId?: string | null;
   paymentId?: string | null;
-}): { expired: boolean; alreadyCompleted: boolean; createdAtMs: number | null } {
+}): Promise<{ expired: boolean; alreadyCompleted: boolean; createdAtMs: number | null }> {
   const nowMs = Date.now();
-  const db = getSqliteDb();
   const cleanOrderId = String(params.orderId || '').trim();
   const cleanCheckoutId = String(params.checkoutRequestId || '').trim();
   const cleanPaymentId = String(params.paymentId || '').trim();
@@ -175,58 +156,58 @@ function checkPaymentWindowExpiredAfter2Hours(params: {
 
   try {
     if (cleanPaymentId) {
-      const pRow = db
-        .prepare('SELECT status, created_at, data_json FROM payments WHERE id = ? LIMIT 1')
-        .get(cleanPaymentId) as { status?: string; created_at?: string; data_json?: string } | undefined;
-      if (pRow) {
-        const pData = pRow.data_json ? JSON.parse(pRow.data_json) : {};
-        if (String(pRow.status || pData.status || '').toUpperCase() === 'SUCCESSFUL') alreadyCompleted = true;
+      const pSnap = await dbGetDoc('payments', cleanPaymentId, null, { system: true }).catch(() => null);
+      if (pSnap?.exists && pSnap.data) {
+        const pData = pSnap.data;
+        if (String(pData.status || '').toUpperCase() === 'SUCCESSFUL') alreadyCompleted = true;
         if (pData.expiredAfter2Hours) alreadyExpiredFlag = true;
-        trackCreated(pData.createdAt, pRow.created_at);
+        trackCreated(pData.createdAt);
       }
     }
     if (cleanCheckoutId) {
-      const pByCk = db
-        .prepare('SELECT status, created_at, data_json FROM payments WHERE checkout_request_id = ? LIMIT 1')
-        .get(cleanCheckoutId) as { status?: string; created_at?: string; data_json?: string } | undefined;
-      if (pByCk) {
-        const pData = pByCk.data_json ? JSON.parse(pByCk.data_json) : {};
-        if (String(pByCk.status || pData.status || '').toUpperCase() === 'SUCCESSFUL') alreadyCompleted = true;
+      const pByCk = await dbQueryCollection(
+        'payments',
+        { filters: [{ field: 'checkoutRequestId', op: '==', value: cleanCheckoutId }], limitCount: 1 },
+        null,
+        { system: true }
+      ).catch(() => []);
+      if (pByCk.length > 0) {
+        const pData = pByCk[0].data || {};
+        if (String(pData.status || '').toUpperCase() === 'SUCCESSFUL') alreadyCompleted = true;
         if (pData.expiredAfter2Hours) alreadyExpiredFlag = true;
-        trackCreated(pData.createdAt, pByCk.created_at);
+        trackCreated(pData.createdAt);
       }
-      const cbRow = db
-        .prepare('SELECT status, callback_confirmed, created_at, data_json FROM payment_callbacks WHERE checkout_request_id = ? LIMIT 1')
-        .get(cleanCheckoutId) as { status?: string; callback_confirmed?: number; created_at?: string; data_json?: string } | undefined;
-      if (cbRow) {
-        const cbData = cbRow.data_json ? JSON.parse(cbRow.data_json) : {};
-        if (cbRow.callback_confirmed && String(cbRow.status || cbData.status || '').toLowerCase() === 'completed') {
+      const cbSnap = await dbGetDoc('payment_callbacks', cleanCheckoutId, null, { system: true }).catch(() => null);
+      if (cbSnap?.exists && cbSnap.data) {
+        const cbData = cbSnap.data;
+        if (cbData.callbackConfirmed && String(cbData.status || '').toLowerCase() === 'completed') {
           alreadyCompleted = true;
         }
         if (cbData.expiredAfter2Hours) alreadyExpiredFlag = true;
-        trackCreated(cbData.createdAt, cbRow.created_at);
+        trackCreated(cbData.createdAt);
       }
     }
     if (cleanOrderId) {
-      const pByOrd = db
-        .prepare('SELECT status, created_at, data_json FROM payments WHERE order_id = ? ORDER BY created_at ASC LIMIT 1')
-        .get(cleanOrderId) as { status?: string; created_at?: string; data_json?: string } | undefined;
-      if (pByOrd) {
-        const pData = pByOrd.data_json ? JSON.parse(pByOrd.data_json) : {};
-        if (String(pByOrd.status || pData.status || '').toUpperCase() === 'SUCCESSFUL') alreadyCompleted = true;
+      const pByOrd = await dbQueryCollection(
+        'payments',
+        { filters: [{ field: 'orderId', op: '==', value: cleanOrderId }], limitCount: 5 },
+        null,
+        { system: true }
+      ).catch(() => []);
+      for (const row of pByOrd) {
+        const pData = row.data || {};
+        if (String(pData.status || '').toUpperCase() === 'SUCCESSFUL') alreadyCompleted = true;
         if (pData.expiredAfter2Hours) alreadyExpiredFlag = true;
-        trackCreated(pData.createdAt, pByOrd.created_at);
+        trackCreated(pData.createdAt);
       }
-      const ordRow = db
-        .prepare('SELECT status, callback_confirmed, created_at, data_json FROM orders WHERE id = ? LIMIT 1')
-        .get(cleanOrderId) as { status?: string; callback_confirmed?: number; created_at?: string; data_json?: string } | undefined;
-      if (ordRow) {
-        const oData = ordRow.data_json ? JSON.parse(ordRow.data_json) : {};
-        if (ordRow.callback_confirmed && String(ordRow.status || oData.status || '').toLowerCase() === 'completed') {
+      const ordSnap = await dbGetDoc('orders', cleanOrderId, null, { system: true }).catch(() => null);
+      if (ordSnap?.exists && ordSnap.data) {
+        const oData = ordSnap.data;
+        if (oData.callbackConfirmed && String(oData.status || '').toLowerCase() === 'completed') {
           alreadyCompleted = true;
         }
         if (oData.expiredAfter2Hours) alreadyExpiredFlag = true;
-        trackCreated(oData.createdAt, ordRow.created_at);
+        trackCreated(oData.createdAt);
       }
     }
   } catch {
@@ -383,7 +364,7 @@ async function ensureUserProfileForAuth(params: {
         { system: true }
       ).catch(() => {});
     }
-    upsertAccountLookupInSqlite({
+    await upsertAccountLookup({
       uid: params.uid,
       email: createdProfile.email,
       authEmail: createdProfile.authEmail,
@@ -412,7 +393,7 @@ async function ensureUserProfileForAuth(params: {
   await dbSetDoc('users', params.uid, updates, true, null, { system: true });
   const refreshed = await dbGetDoc('users', params.uid, null, { system: true });
   const finalProfile = refreshed.data || { ...existing, ...updates };
-  upsertAccountLookupInSqlite({
+  await upsertAccountLookup({
     uid: params.uid,
     email: finalProfile.email || params.email,
     authEmail: finalProfile.authEmail || params.authEmail || params.email,
@@ -673,37 +654,37 @@ interface DecryptedStoreMpesaConfig {
   updatedBy: string | null;
 }
 
+let cachedStoreMpesaCipherSecret: string | null = null;
+const STORE_MPESA_CONFIG_CACHE = new Map<string, { data: Record<string, any> | null; updatedAt?: string | null; updatedBy?: string | null }>();
+
 function getStoreMpesaCipherKey(): Buffer {
   const envSecret = envStrAny(['session_secret', 'smtp_encryption_secret']);
   if (envSecret && envSecret.length >= 16) {
     return crypto.createHash('sha256').update(`vidziko-store-mpesa-key:${envSecret}`).digest();
   }
+  if (!cachedStoreMpesaCipherSecret) {
+    cachedStoreMpesaCipherSecret = crypto.randomBytes(48).toString('hex');
+  }
+  return crypto.createHash('sha256').update(`vidziko-store-mpesa-key:${cachedStoreMpesaCipherSecret}`).digest();
+}
+
+async function hydrateStoreMpesaConfig(storeId?: string | null): Promise<void> {
+  const cleanStoreId = String(storeId || '').trim();
+  if (!cleanStoreId || cleanStoreId === 'main') return;
   try {
-    const db = getSqliteDb();
-    const row = db
-      .prepare("SELECT data_json FROM api_keys WHERE id = '_sqlite_session_secret' LIMIT 1")
-      .get() as { data_json?: string } | undefined;
-    if (row?.data_json) {
-      const parsed = JSON.parse(row.data_json);
-      if (typeof parsed?.secret === 'string' && parsed.secret.length >= 32) {
-        return crypto.createHash('sha256').update(`vidziko-store-mpesa-key:${parsed.secret}`).digest();
-      }
+    const docId = `${STORE_MPESA_CONFIG_DOC_PREFIX}${cleanStoreId}`;
+    const snap = await dbGetDoc('api_keys', docId, null, { system: true }).catch(() => null);
+    if (snap?.exists && snap.data) {
+      STORE_MPESA_CONFIG_CACHE.set(cleanStoreId, {
+        data: snap.data,
+        updatedAt: snap.data.updatedAt || null,
+        updatedBy: snap.data.updatedBy || null,
+      });
+    } else {
+      STORE_MPESA_CONFIG_CACHE.set(cleanStoreId, { data: null });
     }
-    const generated = crypto.randomBytes(48).toString('hex');
-    const nowIso = new Date().toISOString();
-    db.prepare(`
-      INSERT OR REPLACE INTO api_keys (id, updated_by, created_at, updated_at, data_json)
-      VALUES (?, ?, ?, ?, ?)
-    `).run(
-      '_sqlite_session_secret',
-      'system',
-      nowIso,
-      nowIso,
-      JSON.stringify({ keyId: '_sqlite_session_secret', secret: generated, updatedAt: nowIso })
-    );
-    return crypto.createHash('sha256').update(`vidziko-store-mpesa-key:${generated}`).digest();
   } catch {
-    return crypto.createHash('sha256').update(`vidziko-store-mpesa-key:${getSqliteDataKey()}`).digest();
+    // Keep existing cache entry on transient read error
   }
 }
 
@@ -769,13 +750,9 @@ function getRawStoreMpesaConfig(storeId: string): DecryptedStoreMpesaConfig {
   if (!cleanStoreId || cleanStoreId === 'main') return empty;
 
   try {
-    const db = getSqliteDb();
-    const docId = `${STORE_MPESA_CONFIG_DOC_PREFIX}${cleanStoreId}`;
-    const row = db
-      .prepare('SELECT updated_by, updated_at, data_json FROM api_keys WHERE id = ? LIMIT 1')
-      .get(docId) as { updated_by?: string; updated_at?: string; data_json?: string } | undefined;
-    if (!row?.data_json) return empty;
-    const parsed = JSON.parse(row.data_json);
+    const cached = STORE_MPESA_CONFIG_CACHE.get(cleanStoreId);
+    const parsed = cached?.data;
+    if (!parsed) return empty;
     const credentialMode: StoreCredentialMode =
       parsed.credentialMode === 'till'
         ? 'till'
@@ -826,8 +803,8 @@ function getRawStoreMpesaConfig(storeId: string): DecryptedStoreMpesaConfig {
       till: tl,
       paybillConfigured,
       tillConfigured,
-      updatedAt: parsed.updatedAt || row.updated_at || null,
-      updatedBy: parsed.updatedBy || row.updated_by || null,
+      updatedAt: parsed.updatedAt || cached?.updatedAt || null,
+      updatedBy: parsed.updatedBy || cached?.updatedBy || null,
     };
   } catch {
     return empty;
@@ -1298,12 +1275,12 @@ export function getVercelEnvKeyDescriptors(): VercelEnvKeyDescriptor[] {
       description: 'Instalipa environment: "sandbox" or "production".',
     },
     {
-      key: SQLITE_DATA_ENV_KEY,
-      aliases: [SQLITE_DATA_ENV_KEY, 'sqlite_db_path'],
+      key: 'firebase_database_id',
+      aliases: ['firebase_database_id', 'firestore_database_id', 'vite_firestore_database_id'],
       group: 'shared',
       required: false,
       isSecret: false,
-      description: `Primary SQLite database storage key (set value to ${DEFAULT_SQLITE_DATA_KEY}).`,
+      description: 'Cloud Firestore Database ID (defaults to firebase-applet-config.json firestoreDatabaseId).',
     },
     {
       key: 'firebase_project_id',
@@ -1311,7 +1288,7 @@ export function getVercelEnvKeyDescriptors(): VercelEnvKeyDescriptor[] {
       group: 'shared',
       required: false,
       isSecret: false,
-      description: 'Firebase Authentication project ID (auth-only verification).',
+      description: 'Firebase project ID for Authentication and Cloud Firestore.',
     },
     {
       key: 'firebase_api_key',
@@ -1319,15 +1296,7 @@ export function getVercelEnvKeyDescriptors(): VercelEnvKeyDescriptor[] {
       group: 'shared',
       required: false,
       isSecret: true,
-      description: 'Firebase Web API Key (optional override for IdentityToolkit server fallback).',
-    },
-    {
-      key: 'firebase_service_account_json',
-      aliases: ['firebase_service_account_json', 'google_application_credentials_json'],
-      group: 'shared',
-      required: false,
-      isSecret: true,
-      description: 'Optional Firebase Admin SDK service account JSON/base64 for user sync & auth updates.',
+      description: 'Firebase Web API Key (defaults to firebase-applet-config.json apiKey).',
     },
     {
       key: 'session_secret',
@@ -1335,7 +1304,7 @@ export function getVercelEnvKeyDescriptors(): VercelEnvKeyDescriptor[] {
       group: 'shared',
       required: false,
       isSecret: true,
-      description: 'HMAC signing & AES-256-GCM encryption secret for SQLite sessions, OTPs, and stored credentials.',
+      description: 'HMAC signing & AES-256-GCM encryption secret for OTP action tokens and stored credentials.',
     },
     {
       key: 'smtp_pass',
@@ -1367,7 +1336,7 @@ export function getVercelEnvKeyDescriptors(): VercelEnvKeyDescriptor[] {
       group: 'shared',
       required: false,
       isSecret: false,
-      description: 'Upstream Node/SQLite backend URL for Cloudflare Pages proxy.',
+      description: 'Upstream Node/Firebase backend URL for Cloudflare Pages proxy.',
     },
     {
       key: 'cors_allowed_origins',
@@ -1379,11 +1348,14 @@ export function getVercelEnvKeyDescriptors(): VercelEnvKeyDescriptor[] {
     },
   ];
 
+  const fsCfg = getFirestoreRestConfig();
   return defs.map(({ aliases, ...def }) => {
     const raw = envStrAny(aliases);
     const effectiveRaw =
-      def.key === SQLITE_DATA_ENV_KEY
-        ? (raw || DEFAULT_SQLITE_DATA_KEY).toLowerCase()
+      def.key === 'firebase_database_id'
+        ? raw || fsCfg.databaseId || ''
+        : def.key === 'firebase_project_id'
+        ? raw || fsCfg.projectId || ''
         : def.key === 'short_code'
         ? raw || DEFAULT_PAYBILL_NUMBER
         : def.key === 'till_short_code'
@@ -1428,32 +1400,11 @@ function extractFirebaseBearerToken(req: IncomingMessage): string | null {
       return trimmed;
     }
   }
-  return extractSessionTokenHeader(req);
-}
-
-function extractSessionTokenHeader(req: IncomingMessage): string | null {
-  const raw = req.headers['x-session-token'];
-  if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('vzk1.') && trimmed.split('.').length === 3) {
-    return trimmed;
-  }
   return null;
 }
 
 async function resolveWorkingAuthToken(req: IncomingMessage): Promise<string | null> {
-  const primary = extractFirebaseBearerToken(req);
-  const fallback = extractSessionTokenHeader(req);
-  if (!primary) return fallback;
-  if (primary.startsWith('vzk1.') || !fallback || fallback === primary) {
-    return primary;
-  }
-  try {
-    await verifyFirebaseIdToken(primary);
-    return primary;
-  } catch {
-    return fallback;
-  }
+  return extractFirebaseBearerToken(req);
 }
 
 async function verifySuperAdminRequest(firebaseToken: string | null) {
@@ -1788,20 +1739,26 @@ async function safeUpdateOrderInDb(
   await dbUpdateDoc('orders', orderId, payload, null, { system: true });
 }
 
-function findOrderIdByCheckoutRequestId(checkoutRequestId: string): string | null {
+async function findOrderIdByCheckoutRequestId(checkoutRequestId: string): Promise<string | null> {
   const clean = String(checkoutRequestId || '').trim();
   if (!clean) return null;
   try {
-    const db = getSqliteDb();
-    const orderRow = db
-      .prepare('SELECT id FROM orders WHERE checkout_request_id = ? LIMIT 1')
-      .get(clean) as { id?: string } | undefined;
-    if (orderRow?.id) return String(orderRow.id);
+    const orderMatches = await dbQueryCollection(
+      'orders',
+      { filters: [{ field: 'checkoutRequestId', op: '==', value: clean }], limitCount: 1 },
+      null,
+      { system: true }
+    );
+    if (orderMatches.length > 0) return orderMatches[0].id;
 
-    const paymentRow = db
-      .prepare('SELECT order_id FROM payments WHERE checkout_request_id = ? AND order_id IS NOT NULL ORDER BY created_at DESC LIMIT 1')
-      .get(clean) as { order_id?: string } | undefined;
-    if (paymentRow?.order_id) return String(paymentRow.order_id);
+    const paymentMatches = await dbQueryCollection(
+      'payments',
+      { filters: [{ field: 'checkoutRequestId', op: '==', value: clean }], limitCount: 5 },
+      null,
+      { system: true }
+    );
+    const withOrder = paymentMatches.find((p) => p.data?.orderId);
+    if (withOrder?.data?.orderId) return String(withOrder.data.orderId);
   } catch {
     // Ignore DB lookup fallback failure
   }
@@ -2200,51 +2157,41 @@ async function dispatchInstalipaAirtimeForOrder(params: {
   return job;
 }
 
-export function resolveStoreCommissionTier(
-  db: ReturnType<typeof getSqliteDb>,
+export async function resolveStoreCommissionTier(
   storeId: string | null | undefined,
   storeData?: Record<string, any> | null
-): {
+): Promise<{
   subscriptionPlan: string;
   subscriptionPlanName: string;
   subscriptionFee: number;
   isPaidSubscription: boolean;
   subscriptionTier: 'free' | 'paid';
   commissionSharePercent: 50 | 100;
-} {
+}> {
   let effectiveStore = storeData || null;
   if (!effectiveStore && storeId) {
-    const row = db.prepare('SELECT data_json FROM stores WHERE id = ? LIMIT 1').get(String(storeId)) as
-      | { data_json?: string }
-      | undefined;
-    if (row?.data_json) {
-      try {
-        effectiveStore = JSON.parse(row.data_json);
-      } catch {
-        effectiveStore = null;
-      }
-    }
+    const snap = await dbGetDoc('stores', String(storeId), null, { system: true }).catch(() => null);
+    if (snap?.exists && snap.data) effectiveStore = snap.data;
   }
 
   const sub = effectiveStore?.subscription || {};
   let planId = String(sub.plan || sub.planId || '').trim();
   let planName = String(sub.planName || '').trim();
 
-  // Check active or latest store_subscriptions ledger row as authoritative registration/renewal record
-  let ledgerRow: { plan_id?: string; plan_name?: string; amount?: number } | undefined;
+  let ledgerRow: Record<string, any> | null = null;
   if (storeId) {
-    ledgerRow = db
-      .prepare("SELECT plan_id, plan_name, amount FROM store_subscriptions WHERE store_id = ? AND status = 'active' ORDER BY created_at DESC LIMIT 1")
-      .get(String(storeId)) as any;
-    if (!ledgerRow) {
-      ledgerRow = db
-        .prepare('SELECT plan_id, plan_name, amount FROM store_subscriptions WHERE store_id = ? ORDER BY created_at DESC LIMIT 1')
-        .get(String(storeId)) as any;
-    }
+    const subs = await dbQueryCollection(
+      'store_subscriptions',
+      { filters: [{ field: 'storeId', op: '==', value: String(storeId) }], limitCount: 10 },
+      null,
+      { system: true }
+    ).catch(() => []);
+    subs.sort((a, b) => parsePaymentTimestampMs(b.data?.createdAt) - parsePaymentTimestampMs(a.data?.createdAt));
+    ledgerRow = subs.find((s) => s.data?.status === 'active')?.data || subs[0]?.data || null;
   }
 
-  if (!planId && ledgerRow?.plan_id) planId = String(ledgerRow.plan_id);
-  if (!planName && ledgerRow?.plan_name) planName = String(ledgerRow.plan_name);
+  if (!planId && ledgerRow?.planId) planId = String(ledgerRow.planId);
+  if (!planName && ledgerRow?.planName) planName = String(ledgerRow.planName);
 
   let rawFee: unknown =
     sub.monthlyFee ??
@@ -2254,12 +2201,10 @@ export function resolveStoreCommissionTier(
 
   if (rawFee === undefined || rawFee === null || Number.isNaN(Number(rawFee))) {
     if (planId) {
-      const planRow = db
-        .prepare('SELECT price, name FROM subscription_plans WHERE id = ? LIMIT 1')
-        .get(planId) as { price?: number; name?: string } | undefined;
-      if (planRow && planRow.price !== undefined && planRow.price !== null) {
-        rawFee = Number(planRow.price);
-        if (!planName && planRow.name) planName = String(planRow.name);
+      const planSnap = await dbGetDoc('subscription_plans', planId, null, { system: true }).catch(() => null);
+      if (planSnap?.exists && planSnap.data?.price !== undefined && planSnap.data?.price !== null) {
+        rawFee = Number(planSnap.data.price);
+        if (!planName && planSnap.data.name) planName = String(planSnap.data.name);
       }
     }
   }
@@ -2279,13 +2224,13 @@ export function resolveStoreCommissionTier(
   };
 }
 
-export function creditStoreSaleCommissionOnce(orderData: Record<string, any>, orderId: string): {
+export async function creditStoreSaleCommissionOnce(orderData: Record<string, any>, orderId: string): Promise<{
   credited: boolean;
   amount: number;
   baseCommission: number;
   sharePercent: 50 | 100;
   tier: 'free' | 'paid';
-} | null {
+} | null> {
   const status = String(orderData?.status || '').toLowerCase();
   const category = String(orderData?.category || '').toLowerCase();
   const storeId = orderData?.storeId ? String(orderData.storeId).trim() : '';
@@ -2294,71 +2239,56 @@ export function creditStoreSaleCommissionOnce(orderData: Record<string, any>, or
     return null;
   }
 
-  return withDbTransaction(() => {
-    const db = getSqliteDb();
-    const orderRow = db
-      .prepare('SELECT data_json, bundle_name, offer_id, store_id, quantity FROM orders WHERE id = ? LIMIT 1')
-      .get(orderId) as
-      | { data_json?: string; bundle_name?: string; offer_id?: string; store_id?: string; quantity?: number }
-      | undefined;
-    if (!orderRow?.data_json) return null;
-
-    let currentOrder: Record<string, any> = {};
-    try {
-      currentOrder = JSON.parse(orderRow.data_json);
-    } catch {
-      currentOrder = { ...orderData };
-    }
+  return withDbTransaction(async () => {
+    const orderSnap = await dbGetDoc('orders', orderId, null, { system: true }).catch(() => null);
+    if (!orderSnap?.exists || !orderSnap.data) return null;
+    const currentOrder = orderSnap.data;
 
     if (currentOrder.commissionCredited === true) {
       return null;
     }
 
     const txId = `WCR-ORD-${crypto.createHash('sha1').update(String(orderId)).digest('hex').slice(0, 12).toUpperCase()}`;
-    const existingTx = db.prepare('SELECT id FROM wallet_transactions WHERE id = ? LIMIT 1').get(txId) as { id?: string } | undefined;
-    if (existingTx?.id) {
+    const existingTx = await dbGetDoc('wallet_transactions', txId, null, { system: true }).catch(() => null);
+    if (existingTx?.exists) {
       return null;
     }
 
-    const effectiveStoreId = String(currentOrder.storeId || orderRow.store_id || storeId);
-    const storeRow = db
-      .prepare('SELECT id, data_json, owner_uid FROM stores WHERE id = ? LIMIT 1')
-      .get(effectiveStoreId) as { id?: string; data_json?: string; owner_uid?: string } | undefined;
-    if (!storeRow?.data_json) return null;
+    const effectiveStoreId = String(currentOrder.storeId || storeId);
+    const storeSnap = await dbGetDoc('stores', effectiveStoreId, null, { system: true }).catch(() => null);
+    if (!storeSnap?.exists || !storeSnap.data) return null;
+    const storeData = storeSnap.data;
 
-    let storeData: Record<string, any> = {};
-    try {
-      storeData = JSON.parse(storeRow.data_json);
-    } catch {
-      return null;
-    }
-
-    const ownerUid = String(storeData.ownerUid || storeRow.owner_uid || '').trim();
+    const ownerUid = String(storeData.ownerUid || '').trim();
     if (!ownerUid) return null;
 
-    const tier = resolveStoreCommissionTier(db, effectiveStoreId, storeData);
+    const tier = await resolveStoreCommissionTier(effectiveStoreId, storeData);
 
-    const offerId = String(currentOrder.bundleId || orderRow.offer_id || '').trim();
-    const bundleName = String(currentOrder.bundleName || orderRow.bundle_name || '').trim();
-    let offerRow: { id?: string; commission?: number; data_json?: string } | undefined;
+    const offerId = String(currentOrder.bundleId || '').trim();
+    const bundleName = String(currentOrder.bundleName || '').trim();
+    let offerData: Record<string, any> | null = null;
+    let resolvedOfferId = offerId || null;
+
     if (offerId) {
-      offerRow = db.prepare('SELECT id, commission, data_json FROM offers WHERE id = ? LIMIT 1').get(offerId) as any;
+      const oSnap = await dbGetDoc('bundles', offerId, null, { system: true }).catch(() => null);
+      if (oSnap?.exists && oSnap.data) offerData = oSnap.data;
     }
-    if (!offerRow && bundleName) {
-      offerRow = db
-        .prepare('SELECT id, commission, data_json FROM offers WHERE store_id = ? AND LOWER(name) = LOWER(?) LIMIT 1')
-        .get(effectiveStoreId, bundleName) as any;
+    if (!offerData && bundleName) {
+      const storeOffers = await dbQueryCollection(
+        'bundles',
+        { filters: [{ field: 'storeId', op: '==', value: effectiveStoreId }], limitCount: 100 },
+        null,
+        { system: true }
+      ).catch(() => []);
+      const match = storeOffers.find((o) => String(o.data?.name || '').toLowerCase() === bundleName.toLowerCase());
+      if (match) {
+        offerData = match.data;
+        resolvedOfferId = match.id;
+      }
     }
 
-    let offerCommission = Number(offerRow?.commission ?? 0);
-    if ((!Number.isFinite(offerCommission) || offerCommission === 0) && offerRow?.data_json) {
-      try {
-        const oData = JSON.parse(offerRow.data_json);
-        offerCommission = Number(oData?.commission ?? 0);
-      } catch {}
-    }
-
-    const qty = Math.max(1, Math.round(Number(currentOrder.quantity || orderRow.quantity || 1) || 1));
+    const offerCommission = Number(offerData?.commission ?? 0);
+    const qty = Math.max(1, Math.round(Number(currentOrder.quantity || 1) || 1));
     const unitCommission = Math.max(0, Math.round((Number(offerCommission) || 0) * 100) / 100);
     const totalBaseCommission = Math.round(unitCommission * qty * 100) / 100;
     const earnedCommission = Math.round(totalBaseCommission * (tier.commissionSharePercent / 100) * 100) / 100;
@@ -2367,14 +2297,17 @@ export function creditStoreSaleCommissionOnce(orderData: Record<string, any>, or
     const nowTs = isoToTimestampObj(nowIso);
 
     if (earnedCommission > 0) {
-      const existingWalletRow = db
-        .prepare('SELECT data_json, created_at FROM store_wallets WHERE uid = ?')
-        .get(ownerUid) as { data_json?: string; created_at?: string } | undefined;
-      const prevWallet = existingWalletRow?.data_json ? JSON.parse(existingWalletRow.data_json) : {};
-      const pendingRows = db
-        .prepare("SELECT amount FROM wallet_transactions WHERE uid = ? AND type = 'withdrawal_request' AND status = 'pending'")
-        .all(ownerUid) as Array<{ amount: number }>;
-      const pendingWithdrawal = pendingRows.reduce((s, r) => s + Number(r.amount || 0), 0);
+      const walletSnap = await dbGetDoc('store_wallets', ownerUid, null, { system: true }).catch(() => null);
+      const prevWallet = walletSnap?.exists && walletSnap.data ? walletSnap.data : {};
+      const userTxs = await dbQueryCollection(
+        'wallet_transactions',
+        { filters: [{ field: 'uid', op: '==', value: ownerUid }], limitCount: 200 },
+        null,
+        { system: true }
+      ).catch(() => []);
+      const pendingWithdrawal = userTxs
+        .filter((t) => t.data?.type === 'withdrawal_request' && t.data?.status === 'pending')
+        .reduce((s, r) => s + Number(r.data?.amount || 0), 0);
 
       const nextBalance = Math.round((Number(prevWallet.balance || 0) + earnedCommission) * 100) / 100;
       const nextTotalCredited = Math.round((Number(prevWallet.totalCredited || 0) + earnedCommission) * 100) / 100;
@@ -2395,8 +2328,9 @@ export function creditStoreSaleCommissionOnce(orderData: Record<string, any>, or
         amount: earnedCommission,
         status: 'completed',
         orderId,
-        offerId: offerRow?.id || offerId || null,
+        offerId: resolvedOfferId,
         offerName: bundleName || null,
+        mpesaReceipt: currentOrder.mpesaRef || orderId,
         baseCommission: totalBaseCommission,
         commissionSharePercent: tier.commissionSharePercent,
         subscriptionTier: tier.subscriptionTier,
@@ -2405,26 +2339,7 @@ export function creditStoreSaleCommissionOnce(orderData: Record<string, any>, or
         createdAt: nowTs,
         updatedAt: nowTs,
       };
-
-      db.prepare(`
-        INSERT INTO wallet_transactions
-        (id, uid, store_id, type, amount, status, phone, mpesa_receipt, week_label, note, created_at, updated_at, data_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        txId,
-        ownerUid,
-        effectiveStoreId,
-        'commission_credit',
-        earnedCommission,
-        'completed',
-        null,
-        currentOrder.mpesaRef || orderId,
-        null,
-        note,
-        nowIso,
-        nowIso,
-        JSON.stringify(txDoc)
-      );
+      await dbSetDoc('wallet_transactions', txId, txDoc, false, null, { system: true });
 
       const nextWallet = {
         ...prevWallet,
@@ -2449,44 +2364,23 @@ export function creditStoreSaleCommissionOnce(orderData: Record<string, any>, or
         createdAt: prevWallet.createdAt || nowTs,
         updatedAt: nowTs,
       };
-
-      db.prepare(`
-        INSERT OR REPLACE INTO store_wallets
-        (uid, store_id, store_name, store_slug, owner_email, owner_name, phone, balance, total_credited, total_withdrawn, pending_withdrawal, available_balance, created_at, updated_at, data_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(
-        ownerUid,
-        nextWallet.storeId,
-        nextWallet.storeName,
-        nextWallet.storeSlug,
-        nextWallet.ownerEmail,
-        nextWallet.ownerName,
-        nextWallet.phone,
-        nextBalance,
-        nextTotalCredited,
-        nextWallet.totalWithdrawn,
-        pendingWithdrawal,
-        nextAvailable,
-        existingWalletRow?.created_at || nowIso,
-        nowIso,
-        JSON.stringify(nextWallet)
-      );
+      await dbSetDoc('store_wallets', ownerUid, nextWallet, true, null, { system: true });
     }
 
-    const updatedOrder = {
-      ...currentOrder,
-      commissionBaseAmount: totalBaseCommission,
-      commissionSharePercent: tier.commissionSharePercent,
-      commissionAmount: earnedCommission,
-      commissionTier: tier.subscriptionTier,
-      commissionCredited: earnedCommission > 0,
-      commissionCreditedAt: earnedCommission > 0 ? nowIso : null,
-      updatedAt: nowTs,
-    };
-    db.prepare('UPDATE orders SET data_json = ?, updated_at = ? WHERE id = ?').run(
-      JSON.stringify(updatedOrder),
-      nowIso,
-      orderId
+    await dbUpdateDoc(
+      'orders',
+      orderId,
+      {
+        commissionBaseAmount: totalBaseCommission,
+        commissionSharePercent: tier.commissionSharePercent,
+        commissionAmount: earnedCommission,
+        commissionTier: tier.subscriptionTier,
+        commissionCredited: earnedCommission > 0,
+        commissionCreditedAt: earnedCommission > 0 ? nowIso : null,
+        updatedAt: nowTs,
+      },
+      null,
+      { system: true }
     );
 
     return {
@@ -2500,10 +2394,10 @@ export function creditStoreSaleCommissionOnce(orderData: Record<string, any>, or
 }
 
 async function applyConfirmedOrderMetricsOnce(orderData: Record<string, any>, orderId: string): Promise<void> {
-  let commissionOutcome: ReturnType<typeof creditStoreSaleCommissionOnce> = null;
+  let commissionOutcome: Awaited<ReturnType<typeof creditStoreSaleCommissionOnce>> = null;
   if (orderData.commissionCredited !== true) {
     try {
-      commissionOutcome = creditStoreSaleCommissionOnce(orderData, orderId);
+      commissionOutcome = await creditStoreSaleCommissionOnce(orderData, orderId);
     } catch {
       // Non-fatal fallback; order completion remains durable
     }
@@ -2701,19 +2595,32 @@ async function promoteOrderToMpesaReceipt(
     updatedAt: { __serverTimestamp: true },
   };
 
-  // Atomically persist order promotion, payment ledger, callback mapping, and history inside a SQLite transaction
-  withDbTransaction(() => {
-    const db = getSqliteDb();
-    if (cleanSourceId && cleanSourceId !== canonicalId) {
-      db.prepare('DELETE FROM orders WHERE id = ?').run(cleanSourceId);
-      db.prepare('UPDATE payments SET order_id = ? WHERE order_id = ?').run(canonicalId, cleanSourceId);
-      db.prepare('UPDATE order_status_history SET order_id = ? WHERE order_id = ?').run(canonicalId, cleanSourceId);
+  // Persist order promotion, payment ledger, callback mapping, and history in Cloud Firestore
+  if (cleanSourceId && cleanSourceId !== canonicalId) {
+    await dbDeleteDoc('orders', cleanSourceId, null, { system: true }).catch(() => {});
+    const oldPayments = await dbQueryCollection(
+      'payments',
+      { filters: [{ field: 'orderId', op: '==', value: cleanSourceId }], limitCount: 10 },
+      null,
+      { system: true }
+    ).catch(() => []);
+    for (const p of oldPayments) {
+      await dbUpdateDoc('payments', p.id, { orderId: canonicalId }, null, { system: true }).catch(() => {});
     }
-  });
+    const oldHist = await dbQueryCollection(
+      'order_status_history',
+      { filters: [{ field: 'orderId', op: '==', value: cleanSourceId }], limitCount: 20 },
+      null,
+      { system: true }
+    ).catch(() => []);
+    for (const h of oldHist) {
+      await dbUpdateDoc('order_status_history', h.id, { orderId: canonicalId }, null, { system: true }).catch(() => {});
+    }
+  }
 
   await dbSetDoc('orders', canonicalId, promotedPayload, true, null, { system: true });
 
-  upsertPaymentRecord({
+  await upsertPaymentRecord({
     orderId: canonicalId,
     userId: promotedPayload.userId,
     paymentMethod: promotedPayload.paymentMethodType === 'paybill' ? 'mpesa_paybill_stk' : 'mpesa_till_stk',
@@ -2730,7 +2637,7 @@ async function promoteOrderToMpesaReceipt(
     verifiedAt: new Date().toISOString(),
   });
 
-  recordOrderStatusHistory({
+  await recordOrderStatusHistory({
     orderId: canonicalId,
     previousStatus: baseDoc.status || 'pending',
     newStatus: 'completed',
@@ -2744,27 +2651,39 @@ async function promoteOrderToMpesaReceipt(
   // Automatically record & activate store subscription if this completed payment is for a store subscription
   if (resolvedCategory.toLowerCase() === 'subscription') {
     try {
-      const db = getSqliteDb();
       let targetStoreId = promotedPayload.storeId ? String(promotedPayload.storeId).trim() : '';
       if (!targetStoreId && promotedPayload.userId) {
-        const ownedRow = db
-          .prepare('SELECT id FROM stores WHERE owner_uid = ? ORDER BY created_at DESC LIMIT 1')
-          .get(String(promotedPayload.userId)) as { id?: string } | undefined;
-        if (ownedRow?.id) targetStoreId = ownedRow.id;
+        const ownedStores = await dbQueryCollection(
+          'stores',
+          { filters: [{ field: 'ownerUid', op: '==', value: String(promotedPayload.userId) }], limitCount: 1 },
+          null,
+          { system: true }
+        ).catch(() => []);
+        if (ownedStores.length > 0) targetStoreId = ownedStores[0].id;
       }
       if (targetStoreId) {
         let planId = 'starter';
         let planName = promotedPayload.bundleName || 'Store Subscription';
         let durationDays = Number(baseDoc.durationDays || 30);
-        const planRow = promotedPayload.bundleId
-          ? (db.prepare('SELECT id, name, duration_days FROM subscription_plans WHERE id = ?').get(String(promotedPayload.bundleId)) as any)
-          : (db.prepare('SELECT id, name, duration_days FROM subscription_plans WHERE price = ? AND active = 1 LIMIT 1').get(Number(promotedPayload.amount)) as any);
-        if (planRow) {
-          planId = String(planRow.id);
-          planName = String(planRow.name || planName);
-          durationDays = Number(planRow.duration_days || durationDays || 30);
+        if (promotedPayload.bundleId) {
+          const planSnap = await dbGetDoc('subscription_plans', String(promotedPayload.bundleId), null, { system: true }).catch(() => null);
+          if (planSnap?.exists && planSnap.data) {
+            planId = planSnap.id;
+            planName = String(planSnap.data.name || planName);
+            durationDays = Number(planSnap.data.durationDays || durationDays || 30);
+          }
+        } else {
+          const plans = await dbQueryCollection('subscription_plans', {}, null, { system: true }).catch(() => []);
+          const matchedPlan = plans.find(
+            (p) => p.data?.active !== false && Number(p.data?.price) === Number(promotedPayload.amount)
+          );
+          if (matchedPlan) {
+            planId = matchedPlan.id;
+            planName = String(matchedPlan.data.name || planName);
+            durationDays = Number(matchedPlan.data.durationDays || durationDays || 30);
+          }
         }
-        const activated = recordStoreSubscriptionActivation({
+        const activated = await recordStoreSubscriptionActivation({
           storeId: targetStoreId,
           planId,
           planName,
@@ -2996,7 +2915,7 @@ async function computeAuthoritativeOrderPricing(params: {
   const cleanBundleId = params.bundleId ? String(params.bundleId).trim() : '';
 
   if (cleanBundleId) {
-    // Check active offer in SQLite offers table
+    // Check active offer in Cloud Firestore bundles collection
     const offerSnap = await dbGetDoc('bundles', cleanBundleId, null, { system: true }).catch(() => null);
     if (offerSnap?.exists && offerSnap.data) {
       if (offerSnap.data.active === false) {
@@ -3099,39 +3018,24 @@ async function sendDailySalesAndCommissionReportForUser(params: {
     walletAvailable: number;
   };
 }> {
-  await ensureSqliteReady();
-  const db = getSqliteDb();
   const { dateStr, startIso, endIso } = getNairobiDayUtcBounds(params.dateStr || getNairobiDateStr());
+  const startMs = Date.parse(startIso);
+  const endMs = Date.parse(endIso);
 
-  const userRow = db
-    .prepare('SELECT uid, email, display_name, data_json FROM users WHERE uid = ? LIMIT 1')
-    .get(params.targetUid) as
-    | { uid: string; email: string; display_name: string; data_json: string }
-    | undefined;
-
-  let userData: Record<string, any> = {};
-  if (userRow?.data_json) {
-    try {
-      userData = JSON.parse(userRow.data_json);
-    } catch {}
-  }
-
-  const storeRows = db
-    .prepare(
-      'SELECT id, slug, name, owner_uid, owner_email, contact_email, data_json FROM stores WHERE owner_uid = ? OR LOWER(owner_email) = LOWER(?)'
-    )
-    .all(params.targetUid, userRow?.email || '') as Array<{
-    id: string;
-    slug: string;
-    name: string;
-    owner_uid: string;
-    owner_email: string;
-    contact_email: string | null;
-    data_json: string;
-  }>;
+  const [userSnap, allStores] = await Promise.all([
+    dbGetDoc('users', params.targetUid, null, { system: true }).catch(() => null),
+    dbQueryCollection('stores', {}, null, { system: true }).catch(() => []),
+  ]);
+  const userData = userSnap?.data || {};
+  const userEmailLower = String(userData.email || '').trim().toLowerCase();
+  const storeRows = allStores.filter(
+    (s) =>
+      s.data?.ownerUid === params.targetUid ||
+      (userEmailLower && String(s.data?.ownerEmail || '').trim().toLowerCase() === userEmailLower)
+  );
 
   const recipientEmail = String(
-    userRow?.email || storeRows[0]?.owner_email || storeRows[0]?.contact_email || ''
+    userData.email || storeRows[0]?.data?.ownerEmail || storeRows[0]?.data?.contactEmail || ''
   )
     .trim()
     .toLowerCase();
@@ -3148,12 +3052,19 @@ async function sendDailySalesAndCommissionReportForUser(params: {
   }
 
   if (!params.force) {
-    const alreadySent = db
-      .prepare(
-        "SELECT id FROM email_logs WHERE category = 'daily_sales_report' AND LOWER(recipient_email) = LOWER(?) AND status = 'sent' AND subject LIKE ? LIMIT 1"
-      )
-      .get(recipientEmail, `%(${dateStr})%`) as { id?: string } | undefined;
-    if (alreadySent?.id) {
+    const logs = await dbQueryCollection(
+      'email_logs',
+      { filters: [{ field: 'recipientEmail', op: '==', value: recipientEmail }], limitCount: 30 },
+      null,
+      { system: true }
+    ).catch(() => []);
+    const alreadySent = logs.find(
+      (l) =>
+        l.data?.category === 'daily_sales_report' &&
+        l.data?.status === 'sent' &&
+        String(l.data?.subject || '').includes(`(${dateStr})`)
+    );
+    if (alreadySent) {
       return {
         emailSent: false,
         skipped: true,
@@ -3165,147 +3076,92 @@ async function sendDailySalesAndCommissionReportForUser(params: {
     }
   }
 
-  const walletRow = db
-    .prepare('SELECT available_balance, data_json FROM store_wallets WHERE uid = ? LIMIT 1')
-    .get(params.targetUid) as { available_balance?: number; data_json?: string } | undefined;
-  let walletData: Record<string, any> = {};
-  if (walletRow?.data_json) {
-    try {
-      walletData = JSON.parse(walletRow.data_json);
-    } catch {}
-  }
-  const walletAvailable = Number(walletData.availableBalance ?? walletRow?.available_balance ?? 0);
+  const walletSnap = await dbGetDoc('store_wallets', params.targetUid, null, { system: true }).catch(() => null);
+  const walletData = walletSnap?.data || {};
+  const walletAvailable = Number(walletData.availableBalance ?? 0);
 
-  // Build map of credited commission transactions for this user in the target day
-  const txRows = db
-    .prepare(
-      "SELECT id, amount, data_json FROM wallet_transactions WHERE uid = ? AND type = 'commission_credit' AND created_at >= ? AND created_at < ?"
-    )
-    .all(params.targetUid, startIso, endIso) as Array<{ id: string; amount: number; data_json: string }>;
+  const userTxs = await dbQueryCollection(
+    'wallet_transactions',
+    { filters: [{ field: 'uid', op: '==', value: params.targetUid }], limitCount: 200 },
+    null,
+    { system: true }
+  ).catch(() => []);
 
   const txCommissionByOrderId = new Map<string, number>();
   let fallbackTxCommissionTotal = 0;
-  for (const tx of txRows) {
-    try {
-      const parsed = JSON.parse(tx.data_json || '{}');
-      const ordId = parsed?.orderId ? String(parsed.orderId) : '';
-      const amt = Number(tx.amount ?? parsed?.amount ?? 0);
-      if (ordId) {
-        txCommissionByOrderId.set(ordId, (txCommissionByOrderId.get(ordId) || 0) + amt);
-      } else {
-        fallbackTxCommissionTotal += amt;
-      }
-    } catch {
-      fallbackTxCommissionTotal += Number(tx.amount || 0);
+  for (const tx of userTxs) {
+    if (tx.data?.type !== 'commission_credit') continue;
+    const ms = parsePaymentTimestampMs(tx.data?.createdAt);
+    if (ms < startMs || ms >= endMs) continue;
+    const ordId = tx.data?.orderId ? String(tx.data.orderId) : '';
+    const amt = Number(tx.data?.amount ?? 0);
+    if (ordId) {
+      txCommissionByOrderId.set(ordId, (txCommissionByOrderId.get(ordId) || 0) + amt);
+    } else {
+      fallbackTxCommissionTotal += amt;
     }
   }
 
   const storeMap = new Map<string, { name: string; sharePercent: number }>();
   for (const sr of storeRows) {
-    let stData: Record<string, any> = {};
-    try {
-      stData = JSON.parse(sr.data_json || '{}');
-    } catch {}
-    const tier = resolveStoreCommissionTier(db, sr.id, stData);
-    storeMap.set(sr.id, { name: sr.name || stData.name || 'Storefront', sharePercent: tier.commissionSharePercent });
+    const tier = await resolveStoreCommissionTier(sr.id, sr.data);
+    storeMap.set(sr.id, { name: String(sr.data?.name || 'Storefront'), sharePercent: tier.commissionSharePercent });
   }
 
-  const orderRows: Array<{
-    id: string;
-    store_id: string | null;
-    offer_id: string | null;
-    bundle_name: string;
-    quantity: number;
-    amount: number;
-    recipient_phone: string;
-    mpesa_ref: string | null;
-    created_at: string;
-    data_json: string;
-  }> = [];
-
-  if (storeRows.length > 0) {
-    const placeholders = storeRows.map(() => '?').join(',');
-    const fetched = db
-      .prepare(
-        `SELECT id, store_id, offer_id, bundle_name, quantity, amount, recipient_phone, mpesa_ref, created_at, data_json
-         FROM orders
-         WHERE store_id IN (${placeholders})
-           AND LOWER(status) = 'completed'
-           AND LOWER(category) != 'subscription'
-           AND created_at >= ?
-           AND created_at < ?
-         ORDER BY created_at DESC`
-      )
-      .all(...storeRows.map((s) => s.id), startIso, endIso) as typeof orderRows;
-    orderRows.push(...fetched);
-  } else {
-    const fetched = db
-      .prepare(
-        `SELECT id, store_id, offer_id, bundle_name, quantity, amount, recipient_phone, mpesa_ref, created_at, data_json
-         FROM orders
-         WHERE user_id = ?
-           AND LOWER(status) = 'completed'
-           AND LOWER(category) != 'subscription'
-           AND created_at >= ?
-           AND created_at < ?
-         ORDER BY created_at DESC`
-      )
-      .all(params.targetUid, startIso, endIso) as typeof orderRows;
-    orderRows.push(...fetched);
-  }
+  const storeIdSet = new Set(storeRows.map((s) => s.id));
+  const allOrders = await dbQueryCollection('orders', { limitCount: 500 }, null, { system: true }).catch(() => []);
+  const matchingOrders = allOrders
+    .filter((ord) => {
+      const d = ord.data || {};
+      if (String(d.status || '').toLowerCase() !== 'completed') return false;
+      if (String(d.category || '').toLowerCase() === 'subscription') return false;
+      const ms = parsePaymentTimestampMs(d.createdAt);
+      if (ms < startMs || ms >= endMs) return false;
+      return storeIdSet.size > 0 ? storeIdSet.has(String(d.storeId || '')) : d.userId === params.targetUid;
+    })
+    .sort((a, b) => parsePaymentTimestampMs(b.data?.createdAt) - parsePaymentTimestampMs(a.data?.createdAt));
 
   let totalSalesAmount = 0;
   let totalCommissionEarned = 0;
   const lineItems: DailySalesReportLineItem[] = [];
 
-  for (const ord of orderRows) {
-    let ordData: Record<string, any> = {};
-    try {
-      ordData = JSON.parse(ord.data_json || '{}');
-    } catch {}
-    const sid = String(ord.store_id || ordData.storeId || '');
+  for (const ord of matchingOrders) {
+    const ordData = ord.data || {};
+    const sid = String(ordData.storeId || '');
     const storeMeta = storeMap.get(sid);
     const sharePercent = storeMeta?.sharePercent ?? Number(walletData.commissionSharePercent ?? 50);
 
     let comm = txCommissionByOrderId.get(ord.id);
     if (comm === undefined) {
       let offerComm = 0;
-      if (ord.offer_id) {
-        const oRow = db.prepare('SELECT commission FROM offers WHERE id = ? LIMIT 1').get(ord.offer_id) as
-          | { commission?: number }
-          | undefined;
-        offerComm = Number(oRow?.commission ?? 0);
+      if (ordData.bundleId) {
+        const oSnap = await dbGetDoc('bundles', String(ordData.bundleId), null, { system: true }).catch(() => null);
+        offerComm = Number(oSnap?.data?.commission ?? 0);
       }
-      if (!offerComm && ord.bundle_name && sid) {
-        const oRow = db
-          .prepare('SELECT commission FROM offers WHERE store_id = ? AND LOWER(name) = LOWER(?) LIMIT 1')
-          .get(sid, ord.bundle_name) as { commission?: number } | undefined;
-        offerComm = Number(oRow?.commission ?? 0);
-      }
-      const qty = Math.max(1, Number(ord.quantity || ordData.quantity || 1));
+      const qty = Math.max(1, Number(ordData.quantity || 1));
       comm = Math.round(offerComm * qty * (sharePercent / 100) * 100) / 100;
     }
 
-    const saleAmt = Number(ord.amount || ordData.amount || 0);
+    const saleAmt = Number(ordData.amount || 0);
     totalSalesAmount += saleAmt;
     totalCommissionEarned += comm;
 
-    const eatDate = new Date(new Date(ord.created_at).getTime() + 3 * 60 * 60 * 1000);
+    const eatDate = new Date(parsePaymentTimestampMs(ordData.createdAt) + 3 * 60 * 60 * 1000);
     const timeLabel = `${String(eatDate.getUTCHours()).padStart(2, '0')}:${String(eatDate.getUTCMinutes()).padStart(2, '0')} EAT`;
 
     lineItems.push({
       orderId: ord.id,
       timeLabel,
       storeName: storeMeta?.name || String(ordData.storeName || 'Main Store'),
-      bundleName: ord.bundle_name || String(ordData.bundleName || 'Bundle'),
-      buyerPhoneMasked: maskPhoneNumber(ord.recipient_phone || ordData.recipientPhone || '') || 'N/A',
+      bundleName: String(ordData.bundleName || 'Bundle'),
+      buyerPhoneMasked: maskPhoneNumber(ordData.recipientPhone || '') || 'N/A',
       saleAmount: saleAmt,
       commissionAmount: comm,
-      mpesaRef: String(ord.mpesa_ref || ordData.mpesaRef || ord.id.slice(0, 10)),
+      mpesaRef: String(ordData.mpesaRef || ord.id.slice(0, 10)),
     });
   }
 
-  if (fallbackTxCommissionTotal > 0 && orderRows.length === 0) {
+  if (fallbackTxCommissionTotal > 0 && matchingOrders.length === 0) {
     totalCommissionEarned += fallbackTxCommissionTotal;
   }
 
@@ -3316,15 +3172,15 @@ async function sendDailySalesAndCommissionReportForUser(params: {
 
   const portalUrl = 'https://vidzikodatahub.co.ke';
   const recipientName = String(
-    userRow?.display_name || userData?.displayName || storeRows[0]?.name || recipientEmail.split('@')[0]
+    userData.displayName || storeRows[0]?.data?.name || recipientEmail.split('@')[0]
   );
 
   const rendered = buildDailySalesReportEmailHtml({
     recipientName,
     recipientEmail,
     reportDate: dateStr,
-    storeNames: storeRows.map((s) => s.name),
-    totalOrders: orderRows.length,
+    storeNames: storeRows.map((s) => String(s.data?.name || 'Storefront')),
+    totalOrders: matchingOrders.length,
     totalSalesAmount: Math.round(totalSalesAmount * 100) / 100,
     totalCommissionEarned: Math.round(totalCommissionEarned * 100) / 100,
     walletAvailable: Math.round(walletAvailable * 100) / 100,
@@ -3348,15 +3204,15 @@ async function sendDailySalesAndCommissionReportForUser(params: {
       sendEmail: false,
       title: `Daily Sales & Commission Report (${dateStr})`,
       message: emailRes.ok
-        ? `Your daily report (${orderRows.length} sales, KSh ${totalSalesAmount.toLocaleString()} gross, +KSh ${totalCommissionEarned.toLocaleString()} commission) was emailed from ${SYSTEM_SENDER_EMAIL} to ${maskEmailAddress(recipientEmail)}.`
-        : `Daily summary prepared (${orderRows.length} sales, +KSh ${totalCommissionEarned.toLocaleString()} commission). Email note: ${emailRes.error || 'SMTP disabled'}.`,
+        ? `Your daily report (${matchingOrders.length} sales, KSh ${totalSalesAmount.toLocaleString()} gross, +KSh ${totalCommissionEarned.toLocaleString()} commission) was emailed from ${SYSTEM_SENDER_EMAIL} to ${maskEmailAddress(recipientEmail)}.`
+        : `Daily summary prepared (${matchingOrders.length} sales, +KSh ${totalCommissionEarned.toLocaleString()} commission). Email note: ${emailRes.error || 'SMTP disabled'}.`,
       type: emailRes.ok ? 'success' : 'warning',
       category: 'daily_sales_report',
       badge: 'DAILY SALES REPORT',
       cardTheme: emailRes.ok ? 'emerald' : 'amber',
       details: [
         { label: 'Report Date', value: dateStr },
-        { label: 'Completed Sales', value: `${orderRows.length} order(s) (KSh ${totalSalesAmount.toLocaleString()})` },
+        { label: 'Completed Sales', value: `${matchingOrders.length} order(s) (KSh ${totalSalesAmount.toLocaleString()})` },
         { label: 'Commission Earned', value: `+KSh ${totalCommissionEarned.toLocaleString()}` },
         { label: 'Wallet Available', value: `KSh ${walletAvailable.toLocaleString()}` },
       ],
@@ -3371,7 +3227,7 @@ async function sendDailySalesAndCommissionReportForUser(params: {
       ? `Daily sales & commission report for ${dateStr} emailed from ${SYSTEM_SENDER_EMAIL} to ${maskEmailAddress(recipientEmail)}.`
       : emailRes.error || `Could not send daily report from ${SYSTEM_SENDER_EMAIL}.`,
     summary: {
-      totalOrders: orderRows.length,
+      totalOrders: matchingOrders.length,
       totalSalesAmount: Math.round(totalSalesAmount * 100) / 100,
       totalCommissionEarned: Math.round(totalCommissionEarned * 100) / 100,
       walletAvailable: Math.round(walletAvailable * 100) / 100,
@@ -3391,25 +3247,28 @@ export async function runDailySalesReportSweepIfDue(force = false): Promise<{
     return { triggered: false, reason: 'before_20_eat', reportDate, sentCount: 0, skippedCount: 0 };
   }
 
-  await ensureSqliteReady();
   const smtpCfg = resolveSmtpConfig();
   if (!smtpCfg.enabled || !smtpCfg.pass) {
     return { triggered: false, reason: 'smtp_not_configured', reportDate, sentCount: 0, skippedCount: 0 };
   }
 
-  const db = getSqliteDb();
-  const ownerRows = db
-    .prepare('SELECT DISTINCT owner_uid FROM stores WHERE active = 1 AND owner_uid IS NOT NULL')
-    .all() as Array<{ owner_uid: string }>;
+  const activeStores = await dbQueryCollection(
+    'stores',
+    { filters: [{ field: 'active', op: '==', value: true }], limitCount: 200 },
+    null,
+    { system: true }
+  ).catch(() => []);
+  const ownerUids = Array.from(
+    new Set(activeStores.map((s) => String(s.data?.ownerUid || '').trim()).filter(Boolean))
+  );
 
   let sentCount = 0;
   let skippedCount = 0;
 
-  for (const row of ownerRows) {
-    if (!row.owner_uid) continue;
+  for (const ownerUid of ownerUids) {
     try {
       const res = await sendDailySalesAndCommissionReportForUser({
-        targetUid: row.owner_uid,
+        targetUid: ownerUid,
         dateStr: reportDate,
         force,
         sendInAppNotification: true,
@@ -3476,18 +3335,17 @@ export async function handleApiV1Request(
   const send = (statusCode: number, data: any) => sendJson(res, statusCode, data, req);
 
   try {
-    const sqliteReady = await ensureSqliteReady();
-    if (sqliteReady) {
-      runThrottledServerlessMaintenance();
-    }
     const firebaseToken = await resolveWorkingAuthToken(req);
+    return await runWithRequestAuth({ bearerToken: firebaseToken }, async () => {
+    runThrottledServerlessMaintenance();
 
-    // 1. Health check & System Status (verifies SQLite + Firebase Auth Only setup)
+    // 1. Health check & System Status (verifies Cloud Firestore + Firebase Auth setup)
     if (pathname === '/api/v1/health' || pathname === '/api/health') {
       const safeCfg = getSafePublicConfig(hostHeader);
-      const dbConnected = sqliteReady && isSqliteConnected();
-      const dbDriver = getActiveSqliteDriverName();
-      const sqliteError = dbConnected ? null : getLastSqliteInitError() || 'SQLite connection check failed.';
+      const fsCheck = await fsTestConnection();
+      const fsCfg = getFirestoreRestConfig();
+      const dbConnected = Boolean(fsCheck);
+      const dbError = dbConnected ? null : 'Cloud Firestore connection check failed.';
       const hostingRuntime = process.env.VERCEL
         ? 'vercel'
         : process.env.CF_PAGES
@@ -3500,27 +3358,24 @@ export async function handleApiV1Request(
         ? 'fly'
         : 'node-server';
       if (!dbConnected) {
-        console.error('[API /health] Database connectivity failed:', sqliteError);
+        console.error('[API /health] Firestore connectivity failed:', dbError);
       }
       return send(dbConnected ? 200 : 503, {
         ok: dbConnected,
         success: dbConnected,
         status: dbConnected ? 'operational' : 'degraded',
         system: 'Vidziko Bundles Solutions API',
-        version: '2.0.0',
-        architecture: 'express-sqlite-firebase-auth',
+        version: '3.0.0',
+        architecture: 'express-firebase-firestore',
         nodeVersion: process.version,
         hostingRuntime,
         vercelRegion: process.env.VERCEL_REGION || null,
-        databaseEngine: 'sqlite',
-        databaseDriver: dbDriver,
-        databaseEnvKey: SQLITE_DATA_ENV_KEY,
-        databaseKeyValue: getSqliteDataKey(),
-        databaseFile: path.basename(getSqliteDbPath()),
+        databaseEngine: 'firebase-firestore',
+        firebaseProjectId: fsCfg.projectId,
+        firestoreDatabaseId: fsCfg.databaseId,
         databaseConnected: dbConnected,
-        ...(sqliteError ? { error: 'DatabaseConnectionError', message: sqliteError } : {}),
+        ...(dbError ? { error: 'DatabaseConnectionError', message: dbError } : {}),
         authenticationProvider: 'firebase-auth-only',
-        localSessionSupported: true,
         strictSubscriptionsEnabled: true,
         timestamp: new Date().toISOString(),
         supportedNetworks: ['Safaricom', 'Airtel', 'Telkom', 'Equitel', 'JTL'],
@@ -3530,7 +3385,7 @@ export async function handleApiV1Request(
           storeSubscription: { mode: 'paybill', paybillNumber: safeCfg.paybillNumber, transactionType: 'CustomerPayBillOnline', configured: safeCfg.paybillConfigured },
           buyAirtime: { mode: 'paybill', paybillNumber: safeCfg.paybillNumber, accountReference: 'Airtime', transactionType: 'CustomerPayBillOnline', configured: safeCfg.paybillConfigured },
         },
-        authMethods: ['Bearer Firebase ID Token (Authorization)', 'SQLite Session Token (X-Session-Token / Bearer vzk1.*)'],
+        authMethods: ['Bearer Firebase ID Token (Authorization)'],
         endpoints: [
           'GET /api/health',
           'GET /api/v1/health',
@@ -3567,7 +3422,6 @@ export async function handleApiV1Request(
           'POST /api/v1/auth/otp/send',
           'POST /api/v1/auth/otp/verify',
           'POST /api/v1/identity/check-availability',
-          'POST /api/v1/auth/register-sqlite',
           'POST /api/v1/auth/login-initiate',
           'POST /api/v1/auth/login-verify',
           'POST /api/v1/auth/forgot-password/reset',
@@ -3600,13 +3454,10 @@ export async function handleApiV1Request(
       const excludeStoreId =
         body?.excludeStoreId && caller?.signedIn ? String(body.excludeStoreId).trim() : null;
 
-      const db = getSqliteDb();
-      const emailRes = email
-        ? checkGlobalEmailConflict(db, email, { excludeUid, excludeStoreId })
-        : { conflict: false };
-      const phoneRes = phone
-        ? checkGlobalPhoneConflict(db, phone, { excludeUid, excludeStoreId })
-        : { conflict: false };
+      const [emailRes, phoneRes] = await Promise.all([
+        email ? checkGlobalEmailConflict(email, { excludeUid, excludeStoreId }) : Promise.resolve({ conflict: false, reason: null }),
+        phone ? checkGlobalPhoneConflict(phone, { excludeUid, excludeStoreId }) : Promise.resolve({ conflict: false, reason: null }),
+      ]);
 
       return send(200, {
         success: true,
@@ -3619,142 +3470,7 @@ export async function handleApiV1Request(
       });
     }
 
-    // 1-register-sqlite. Complete OTP-Verified Signup Directly in SQLite (Supports Reusable Freed Emails)
-    if (pathname === '/api/v1/auth/register-sqlite' && req.method === 'POST') {
-      const body = await parseBody(req);
-      const cleanEmail = String(body?.email || '').trim().toLowerCase();
-      const password = typeof body?.password === 'string' ? body.password : '';
-      const verificationToken = String(body?.verificationToken || '').trim();
-      const displayNameRaw = String(body?.displayName || '').trim();
-      const phoneRaw = String(body?.phone || '').trim();
-      const accountIntent = body?.accountIntent === 'store_owner' ? 'store_owner' : 'customer';
-
-      if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-        return send(400, { success: false, code: 'INVALID_EMAIL', message: 'Please provide a valid email address.' });
-      }
-      const claims = verifySignedActionToken(verificationToken, 'signup_verify');
-      if (!claims || String(claims.email || '').trim().toLowerCase() !== cleanEmail) {
-        return send(401, {
-          success: false,
-          code: 'OTP_VERIFICATION_REQUIRED',
-          message: 'Please verify your 6-digit email OTP code before completing registration.',
-        });
-      }
-      const pwdCheck = validateHarshPassword(password);
-      if (!pwdCheck.valid) {
-        return send(400, {
-          success: false,
-          code: 'WEAK_PASSWORD',
-          message: pwdCheck.error || 'Password does not meet security requirements.',
-        });
-      }
-
-      const db = getSqliteDb();
-      const emailConflict = checkGlobalEmailConflict(db, cleanEmail);
-      if (emailConflict.conflict) {
-        return send(409, {
-          success: false,
-          code: 'EMAIL_IN_USE',
-          message:
-            emailConflict.reason ||
-            'This email address is already registered to an active account or store.',
-        });
-      }
-      if (phoneRaw) {
-        const phoneConflict = checkGlobalPhoneConflict(db, phoneRaw);
-        if (phoneConflict.conflict) {
-          return send(409, {
-            success: false,
-            code: 'PHONE_IN_USE',
-            message:
-              phoneConflict.reason ||
-              'This phone number is already registered to another active account or store.',
-          });
-        }
-      }
-
-      const uid = `usr_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
-      const nowTs = isoToTimestampObj(new Date().toISOString());
-      const safeDisplayName = validateSafePlainText(
-        displayNameRaw || cleanEmail.split('@')[0] || 'Member',
-        'Display name',
-        { required: true, maxLength: 128 }
-      );
-      const safePhone = phoneRaw
-        ? validateSafePlainText(phoneRaw, 'Phone number', { maxLength: 30 })
-        : null;
-
-      const isSuper = isSuperAdminTokenUser({ uid, email: cleanEmail, emailVerified: true });
-      const newProfile: Record<string, any> = {
-        uid,
-        internalId: generateInternalUserId(uid),
-        email: cleanEmail,
-        authEmail: cleanEmail,
-        displayName: safeDisplayName,
-        phone: safePhone,
-        photoURL: null,
-        authProvider: 'sqlite',
-        status: 'approved',
-        role: isSuper ? 'super_admin' : accountIntent === 'store_owner' ? 'store_owner' : 'user',
-        accountIntent,
-        storeId: null,
-        storeSlug: null,
-        storeNumber: null,
-        emailVerified: true,
-        lastLoginAt: nowTs,
-        approvedAt: nowTs,
-        createdAt: nowTs,
-        updatedAt: nowTs,
-      };
-
-      await dbSetDoc('users', uid, newProfile, false, null, { system: true });
-      upsertUserCredentialInSqlite({
-        uid,
-        email: cleanEmail,
-        authEmail: cleanEmail,
-        password,
-      });
-      upsertAccountLookupInSqlite({
-        uid,
-        email: cleanEmail,
-        authEmail: cleanEmail,
-        phone: safePhone,
-      });
-
-      const sessionToken = issueLocalSessionToken({
-        uid,
-        email: cleanEmail,
-        emailVerified: true,
-        name: safeDisplayName,
-        picture: null,
-        signInProvider: 'sqlite',
-      });
-
-      await dispatchUserNotificationAndEmail({
-        uid,
-        recipientEmail: cleanEmail,
-        title: 'Welcome to Bingwa Data Solutions!',
-        message: `Your account (${safeDisplayName}) has been created and verified successfully.`,
-        type: 'success',
-        category: 'account_created',
-        badge: 'ACCOUNT READY',
-        cardTheme: 'emerald',
-        details: [
-          { label: 'Account ID', value: newProfile.internalId },
-          { label: 'Login Email', value: cleanEmail },
-          { label: 'Account Type', value: accountIntent === 'store_owner' ? 'Store Owner' : 'Customer' },
-        ],
-        ctaLabel: 'Open Account',
-        ctaUrl: OFFICIAL_EMAIL_BUTTON_URL,
-      }).catch(() => {});
-
-      return send(201, {
-        success: true,
-        uid,
-        user: newProfile,
-        sessionToken,
-      });
-    }
+    // Account registration is handled exclusively by Firebase Authentication + Firestore profiles.
 
     // 1-otp. Send 6-Digit Email OTP (Account Verification, Login Verification, Forgot Password)
     if (pathname === '/api/v1/auth/otp/send' && req.method === 'POST') {
@@ -3772,7 +3488,7 @@ export async function handleApiV1Request(
       let recipientName: string | null = body?.name ? String(body.name).trim().slice(0, 80) : null;
 
       if (rawPurpose === 'signup_verify') {
-        const emailConflict = checkGlobalEmailConflict(getSqliteDb(), cleanEmail);
+        const emailConflict = await checkGlobalEmailConflict(cleanEmail);
         if (emailConflict.conflict) {
           return send(409, {
             success: false,
@@ -3785,24 +3501,32 @@ export async function handleApiV1Request(
       }
 
       if (rawPurpose === 'password_reset') {
-        const db = getSqliteDb();
-        const userRow = db
-          .prepare('SELECT uid, email, display_name, status FROM users WHERE LOWER(email) = ? OR LOWER(auth_email) = ? LIMIT 1')
-          .get(cleanEmail, cleanEmail) as { uid?: string; display_name?: string; status?: string } | undefined;
-        if (userRow?.uid) {
-          resolvedUid = userRow.uid;
-          if (!recipientName && userRow.display_name) recipientName = userRow.display_name;
-        } else {
-          const fbCheck = await checkFirebaseUserByEmailIfConfigured(cleanEmail).catch(() => null);
-          if (fbCheck?.exists && fbCheck.uid) {
-            resolvedUid = fbCheck.uid;
-          } else {
-            return send(404, {
-              success: false,
-              code: 'ACCOUNT_NOT_FOUND',
-              message: 'No registered account was found with this email address.',
-            });
+        const usersByEmail = await dbQueryCollection(
+          'users',
+          { filters: [{ field: 'email', op: '==', value: cleanEmail }], limitCount: 1 },
+          null,
+          { system: true }
+        ).catch(() => []);
+        const usersByAuth =
+          usersByEmail.length > 0
+            ? usersByEmail
+            : await dbQueryCollection(
+                'users',
+                { filters: [{ field: 'authEmail', op: '==', value: cleanEmail }], limitCount: 1 },
+                null,
+                { system: true }
+              ).catch(() => []);
+        if (usersByAuth.length > 0) {
+          resolvedUid = usersByAuth[0].id;
+          if (!recipientName && usersByAuth[0].data?.displayName) {
+            recipientName = String(usersByAuth[0].data.displayName);
           }
+        } else {
+          return send(404, {
+            success: false,
+            code: 'ACCOUNT_NOT_FOUND',
+            message: 'No registered account was found with this email address.',
+          });
         }
       } else if (rawPurpose === 'login_verify') {
         if (!firebaseToken) {
@@ -3936,70 +3660,38 @@ export async function handleApiV1Request(
           });
         }
 
-        const sqliteCheck = verifySqliteLoginCredentials(cleanEmail, password);
-        if (sqliteCheck.ok) {
-          resolvedUid = sqliteCheck.uid;
-          resolvedEmail = sqliteCheck.email;
-          resolvedAuthEmail = sqliteCheck.authEmail;
-          clearLoginFailures(rateKey);
-        } else {
-          if (sqliteCheck.code === 'EMAIL_OVERWRITTEN') {
-            return send(403, {
+        const fbRest = await verifyWithFirebaseIdentityToolkit(cleanEmail, password);
+        if (!fbRest.ok) {
+          recordLoginFailure(rateKey);
+          if (fbRest.code === 'USER_NOT_FOUND') {
+            return send(404, {
               success: false,
-              code: 'EMAIL_OVERWRITTEN',
-              message: 'EMAIL_OVERWRITTEN: This email address has been replaced on your account. Please log in with your updated email.',
+              code: 'ACCOUNT_NOT_FOUND_OR_DELETED',
+              message: 'ACCOUNT_NOT_FOUND_OR_DELETED: No account exists for this email yet. Please create a new account.',
             });
           }
-          if (sqliteCheck.code === 'ACCOUNT_DELETED') {
-            return send(403, { success: false, code: 'ACCOUNT_DELETED', message: 'This account has been deactivated or deleted.' });
+          if (fbRest.code === 'USER_DISABLED') {
+            return send(403, { success: false, code: 'USER_DISABLED', message: 'This account has been disabled.' });
           }
-          if (sqliteCheck.code === 'ACCOUNT_SUSPENDED') {
-            return send(403, { success: false, code: 'ACCOUNT_SUSPENDED', message: 'This account has been suspended.' });
-          }
-          if (sqliteCheck.code === 'ACCOUNT_REJECTED') {
-            return send(403, { success: false, code: 'ACCOUNT_REJECTED', message: 'Access to this account has been declined.' });
-          }
-
-          const targetEmailForFb = sqliteCheck.authEmail || cleanEmail;
-          const fbRest = await verifyWithFirebaseIdentityToolkit(targetEmailForFb, password);
-          if (!fbRest.ok) {
-            recordLoginFailure(rateKey);
-            if (fbRest.code === 'USER_NOT_FOUND' && !sqliteCheck.uid) {
-              return send(404, {
-                success: false,
-                code: 'ACCOUNT_NOT_FOUND_OR_DELETED',
-                message: 'ACCOUNT_NOT_FOUND_OR_DELETED: No account exists for this email yet. Please create a new account.',
-              });
-            }
-            if (fbRest.code === 'USER_DISABLED') {
-              return send(403, { success: false, code: 'USER_DISABLED', message: 'This account has been disabled.' });
-            }
-            return send(401, {
-              success: false,
-              code: 'INVALID_CREDENTIALS',
-              message: 'Invalid email or password. Please verify your credentials and try again.',
-            });
-          }
-
-          const delCheck = await dbGetDoc('deleted_accounts', fbRest.uid, null, { system: true });
-          if (delCheck.exists && !isSuperAdminTokenUser({ uid: fbRest.uid, email: fbRest.email, emailVerified: true })) {
-            return send(403, { success: false, code: 'ACCOUNT_DELETED', message: 'This account has been deactivated or deleted.' });
-          }
-
-          resolvedUid = fbRest.uid;
-          const existingSnap = await dbGetDoc('users', resolvedUid, null, { system: true });
-          const dbEmail = existingSnap.data?.email ? String(existingSnap.data.email).trim().toLowerCase() : '';
-          resolvedEmail = dbEmail || cleanEmail;
-          resolvedAuthEmail = fbRest.email || targetEmailForFb;
-          resolvedDisplayName = fbRest.displayName;
-          upsertUserCredentialInSqlite({
-            uid: resolvedUid,
-            email: resolvedEmail,
-            authEmail: resolvedAuthEmail,
-            password,
+          return send(401, {
+            success: false,
+            code: 'INVALID_CREDENTIALS',
+            message: 'Invalid email or password. Please verify your credentials and try again.',
           });
-          clearLoginFailures(rateKey);
         }
+
+        const delCheck = await dbGetDoc('deleted_accounts', fbRest.uid, null, { system: true });
+        if (delCheck.exists && !isSuperAdminTokenUser({ uid: fbRest.uid, email: fbRest.email, emailVerified: true })) {
+          return send(403, { success: false, code: 'ACCOUNT_DELETED', message: 'This account has been deactivated or deleted.' });
+        }
+
+        resolvedUid = fbRest.uid;
+        const existingSnap = await dbGetDoc('users', resolvedUid, null, { system: true });
+        const dbEmail = existingSnap.data?.email ? String(existingSnap.data.email).trim().toLowerCase() : '';
+        resolvedEmail = dbEmail || cleanEmail;
+        resolvedAuthEmail = fbRest.email || cleanEmail;
+        resolvedDisplayName = fbRest.displayName;
+        clearLoginFailures(rateKey);
       }
 
       const profile = await ensureUserProfileForAuth({
@@ -4078,15 +3770,6 @@ export async function handleApiV1Request(
         email: String(claims.email),
       });
 
-      const sessionToken = issueLocalSessionToken({
-        uid: String(claims.uid),
-        email: String(finalProfile.email || claims.email),
-        emailVerified: true,
-        name: finalProfile.displayName,
-        picture: finalProfile.photoURL,
-        signInProvider: finalProfile.authProvider || 'password',
-      });
-
       await dispatchUserNotificationAndEmail({
         uid: String(claims.uid),
         recipientEmail: String(finalProfile.email || claims.email),
@@ -4105,7 +3788,6 @@ export async function handleApiV1Request(
       return send(200, {
         success: true,
         user: finalProfile,
-        sessionToken,
       });
     }
 
@@ -4138,49 +3820,37 @@ export async function handleApiV1Request(
         });
       }
 
-      const db = getSqliteDb();
-      const userRow = db
-        .prepare('SELECT uid, email, auth_email, display_name FROM users WHERE LOWER(email) = ? OR LOWER(auth_email) = ? LIMIT 1')
-        .get(cleanEmail, cleanEmail) as { uid?: string; email?: string; auth_email?: string; display_name?: string } | undefined;
-
-      let targetUid = userRow?.uid || otpCheck.uid || '';
-      let targetAuthEmail = userRow?.auth_email || userRow?.email || cleanEmail;
-
-      if (!targetUid) {
-        const fbCheck = await checkFirebaseUserByEmailIfConfigured(cleanEmail).catch(() => null);
-        if (fbCheck?.exists && fbCheck.uid) {
-          targetUid = fbCheck.uid;
-        }
-      }
+      const usersByEmail = await dbQueryCollection(
+        'users',
+        { filters: [{ field: 'email', op: '==', value: cleanEmail }], limitCount: 1 },
+        null,
+        { system: true }
+      ).catch(() => []);
+      const targetUser = usersByEmail[0] || null;
+      const targetUid = targetUser?.id || otpCheck.uid || '';
+      const targetEmail = String(targetUser?.data?.email || cleanEmail).trim().toLowerCase();
 
       if (!targetUid) {
         return send(404, { success: false, message: 'Account not found for password reset.' });
       }
 
-      upsertUserCredentialInSqlite({
-        uid: targetUid,
-        email: userRow?.email || cleanEmail,
-        authEmail: targetAuthEmail,
-        password: newPassword,
-      });
-
-      const fbPwdUpdate = await updateFirebasePasswordIfConfigured({
-        uid: targetUid,
-        email: targetAuthEmail,
-        newPassword,
-      });
+      const fbPwdUpdate = firebaseToken
+        ? await updateFirebasePasswordViaIdToken(firebaseToken, newPassword)
+        : { updated: false, reason: 'use_firebase_password_reset_email' };
 
       await dispatchUserNotificationAndEmail({
         uid: targetUid,
-        recipientEmail: userRow?.email || cleanEmail,
-        title: 'Password Successfully Updated',
-        message: 'Your Bingwa Data Solutions account password was reset using your 6-digit OTP security verification code.',
+        recipientEmail: targetEmail,
+        title: 'Password Reset Request Verified',
+        message: fbPwdUpdate.updated
+          ? 'Your Bingwa Data Solutions account password has been updated successfully.'
+          : 'Your 6-digit OTP security verification code was confirmed. Please complete your password change via the Firebase Authentication reset email link.',
         type: 'success',
         category: 'password_reset_complete',
         badge: 'SECURITY UPDATE',
         cardTheme: 'sky',
         details: [
-          { label: 'Account', value: maskEmailAddress(cleanEmail) },
+          { label: 'Account', value: maskEmailAddress(targetEmail) },
           { label: 'Time', value: new Date().toLocaleString('en-KE') },
         ],
       }).catch(() => {});
@@ -4188,37 +3858,40 @@ export async function handleApiV1Request(
       return send(200, {
         success: true,
         firebaseSynced: fbPwdUpdate.updated,
-        message: 'Your password has been reset successfully! You can now sign in with your new password.',
+        message: fbPwdUpdate.updated
+          ? 'Your password has been reset successfully! You can now sign in with your new password.'
+          : 'OTP verified. Please use the Firebase password reset email link to set your new password.',
       });
     }
 
-    // 1-notifications. User Notification Center & Read Status API
+    // 1-notifications. User Notification Center & Read Status API (Cloud Firestore)
     if (pathname === '/api/v1/notifications' && req.method === 'GET') {
       const caller = await requireCaller(firebaseToken);
-      enforceExpiredStoreSubscriptions();
-      const db = getSqliteDb();
-      const allRows = db
-        .prepare('SELECT id, user_id, is_read, created_at, data_json FROM notifications ORDER BY created_at DESC LIMIT 120')
-        .all() as Array<{ id: string; user_id: string | null; is_read: number; created_at: string; data_json: string }>;
+      void enforceExpiredStoreSubscriptions().catch(() => {});
+      const allRows = await dbQueryCollection(
+        'notifications',
+        { orderByField: 'createdAt', orderByDir: 'desc', limitCount: 120 },
+        null,
+        { system: true }
+      ).catch(() => []);
 
       const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
       const filtered: Array<Record<string, any>> = [];
       for (const row of allRows) {
-        try {
-          const parsed = JSON.parse(row.data_json || '{}');
-          const rowEmail = parsed?.recipientEmail ? String(parsed.recipientEmail).trim().toLowerCase() : '';
-          const belongsToCaller =
-            (row.user_id && row.user_id === caller.uid) ||
-            (callerEmail && rowEmail && rowEmail === callerEmail);
-          if (belongsToCaller) {
-            filtered.push({
-              ...parsed,
-              id: row.id,
-              isRead: Boolean(row.is_read || parsed.isRead),
-              createdAt: parsed.createdAt || row.created_at,
-            });
-          }
-        } catch {}
+        const d = row.data || {};
+        const rowEmail = d.recipientEmail ? String(d.recipientEmail).trim().toLowerCase() : '';
+        const belongsToCaller =
+          (d.userId && d.userId === caller.uid) ||
+          (d.uid && d.uid === caller.uid) ||
+          (callerEmail && rowEmail && rowEmail === callerEmail);
+        if (belongsToCaller) {
+          filtered.push({
+            ...d,
+            id: row.id,
+            isRead: Boolean(d.isRead),
+            createdAt: d.createdAt,
+          });
+        }
       }
 
       const unreadCount = filtered.filter((n) => !n.isRead).length;
@@ -4231,23 +3904,21 @@ export async function handleApiV1Request(
 
     if (pathname === '/api/v1/notifications/read-all' && req.method === 'POST') {
       const caller = await requireCaller(firebaseToken);
-      const db = getSqliteDb();
-      const allRows = db
-        .prepare('SELECT id, user_id, data_json FROM notifications WHERE is_read = 0')
-        .all() as Array<{ id: string; user_id: string | null; data_json: string }>;
+      const allRows = await dbQueryCollection('notifications', { limitCount: 200 }, null, { system: true }).catch(() => []);
       const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
-      const updateStmt = db.prepare('UPDATE notifications SET is_read = 1, data_json = ? WHERE id = ?');
       let updated = 0;
       for (const row of allRows) {
-        try {
-          const parsed = JSON.parse(row.data_json || '{}');
-          const rowEmail = parsed?.recipientEmail ? String(parsed.recipientEmail).trim().toLowerCase() : '';
-          if ((row.user_id && row.user_id === caller.uid) || (callerEmail && rowEmail === callerEmail)) {
-            parsed.isRead = true;
-            updateStmt.run(JSON.stringify(parsed), row.id);
-            updated += 1;
-          }
-        } catch {}
+        const d = row.data || {};
+        if (d.isRead) continue;
+        const rowEmail = d.recipientEmail ? String(d.recipientEmail).trim().toLowerCase() : '';
+        if (
+          (d.userId && d.userId === caller.uid) ||
+          (d.uid && d.uid === caller.uid) ||
+          (callerEmail && rowEmail === callerEmail)
+        ) {
+          await dbUpdateDoc('notifications', row.id, { isRead: true }, null, { system: true }).catch(() => {});
+          updated += 1;
+        }
       }
       return send(200, { success: true, updated });
     }
@@ -4257,42 +3928,36 @@ export async function handleApiV1Request(
       const notifId = decodeURIComponent(
         pathname.replace('/api/v1/notifications/', '').replace(/\/read$/, '').trim()
       );
-      const db = getSqliteDb();
-      const row = db
-        .prepare('SELECT id, user_id, data_json FROM notifications WHERE id = ? LIMIT 1')
-        .get(notifId) as { id: string; user_id: string | null; data_json: string } | undefined;
-      if (!row) {
+      const snap = await dbGetDoc('notifications', notifId, null, { system: true }).catch(() => null);
+      if (!snap?.exists || !snap.data) {
         return send(404, { success: false, message: 'Notification not found.' });
       }
-      const parsed = JSON.parse(row.data_json || '{}');
+      const d = snap.data;
       const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
-      const rowEmail = parsed?.recipientEmail ? String(parsed.recipientEmail).trim().toLowerCase() : '';
-      if (row.user_id !== caller.uid && !(callerEmail && rowEmail === callerEmail) && !caller.isAdmin) {
+      const rowEmail = d.recipientEmail ? String(d.recipientEmail).trim().toLowerCase() : '';
+      if (d.userId !== caller.uid && d.uid !== caller.uid && !(callerEmail && rowEmail === callerEmail) && !caller.isAdmin) {
         return send(403, { success: false, message: 'Not authorized to update this notification.' });
       }
-      parsed.isRead = true;
-      db.prepare('UPDATE notifications SET is_read = 1, data_json = ? WHERE id = ?').run(JSON.stringify(parsed), notifId);
+      await dbUpdateDoc('notifications', notifId, { isRead: true }, null, { system: true });
       return send(200, { success: true, id: notifId });
     }
 
     if (pathname === '/api/v1/notifications' && req.method === 'DELETE') {
       const caller = await requireCaller(firebaseToken);
-      const db = getSqliteDb();
-      const allRows = db
-        .prepare('SELECT id, user_id, data_json FROM notifications')
-        .all() as Array<{ id: string; user_id: string | null; data_json: string }>;
+      const allRows = await dbQueryCollection('notifications', { limitCount: 200 }, null, { system: true }).catch(() => []);
       const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
-      const delStmt = db.prepare('DELETE FROM notifications WHERE id = ?');
       let deleted = 0;
       for (const row of allRows) {
-        try {
-          const parsed = JSON.parse(row.data_json || '{}');
-          const rowEmail = parsed?.recipientEmail ? String(parsed.recipientEmail).trim().toLowerCase() : '';
-          if ((row.user_id && row.user_id === caller.uid) || (callerEmail && rowEmail && rowEmail === callerEmail)) {
-            delStmt.run(row.id);
-            deleted += 1;
-          }
-        } catch {}
+        const d = row.data || {};
+        const rowEmail = d.recipientEmail ? String(d.recipientEmail).trim().toLowerCase() : '';
+        if (
+          (d.userId && d.userId === caller.uid) ||
+          (d.uid && d.uid === caller.uid) ||
+          (callerEmail && rowEmail && rowEmail === callerEmail)
+        ) {
+          await dbDeleteDoc('notifications', row.id, null, { system: true }).catch(() => {});
+          deleted += 1;
+        }
       }
       return send(200, { success: true, deleted });
     }
@@ -4303,23 +3968,17 @@ export async function handleApiV1Request(
       if (!notifId || notifId.includes('/')) {
         return send(400, { success: false, message: 'Invalid notification ID.' });
       }
-      const db = getSqliteDb();
-      const row = db
-        .prepare('SELECT id, user_id, data_json FROM notifications WHERE id = ? LIMIT 1')
-        .get(notifId) as { id: string; user_id: string | null; data_json: string } | undefined;
-      if (!row) {
+      const snap = await dbGetDoc('notifications', notifId, null, { system: true }).catch(() => null);
+      if (!snap?.exists || !snap.data) {
         return send(404, { success: false, message: 'Notification not found.' });
       }
-      let parsed: Record<string, any> = {};
-      try {
-        parsed = JSON.parse(row.data_json || '{}');
-      } catch {}
+      const d = snap.data;
       const callerEmail = caller.email ? String(caller.email).trim().toLowerCase() : '';
-      const rowEmail = parsed?.recipientEmail ? String(parsed.recipientEmail).trim().toLowerCase() : '';
-      if (row.user_id !== caller.uid && !(callerEmail && rowEmail === callerEmail) && !caller.isAdmin) {
+      const rowEmail = d.recipientEmail ? String(d.recipientEmail).trim().toLowerCase() : '';
+      if (d.userId !== caller.uid && d.uid !== caller.uid && !(callerEmail && rowEmail === callerEmail) && !caller.isAdmin) {
         return send(403, { success: false, message: 'Not authorized to delete this notification.' });
       }
-      db.prepare('DELETE FROM notifications WHERE id = ?').run(notifId);
+      await dbDeleteDoc('notifications', notifId, null, { system: true });
       return send(200, { success: true, deletedId: notifId });
     }
 
@@ -4454,7 +4113,6 @@ export async function handleApiV1Request(
         return send(401, { success: false, message: 'Authenticated user ID required.' });
       }
 
-      const db = getSqliteDb();
       const userSnap = await dbGetDoc('users', targetUid, null, { system: true });
       const uData = userSnap.data || {};
       const targetEmail = String(
@@ -4473,43 +4131,32 @@ export async function handleApiV1Request(
 
       const attachments = parseEmailAttachmentsFromBody(body?.attachments);
 
-      const ordCountRow = db
-        .prepare("SELECT COUNT(*) AS cnt FROM orders WHERE user_id = ? AND LOWER(status) = 'completed'")
-        .get(targetUid) as { cnt?: number } | undefined;
-      const totalOrders = Number(ordCountRow?.cnt || 0);
+      const [userOrders, walletSnap, allStores] = await Promise.all([
+        dbQueryCollection('orders', { filters: [{ field: 'userId', op: '==', value: targetUid }], limitCount: 300 }, null, { system: true }).catch(() => []),
+        dbGetDoc('store_wallets', targetUid, null, { system: true }).catch(() => null),
+        dbQueryCollection('stores', {}, null, { system: true }).catch(() => []),
+      ]);
+      const totalOrders = userOrders.filter((o) => String(o.data?.status || '').toLowerCase() === 'completed').length;
 
-      const walletRow = db
-        .prepare('SELECT available_balance, total_credited, total_withdrawn, data_json FROM store_wallets WHERE uid = ? LIMIT 1')
-        .get(targetUid) as
-        | { available_balance?: number; total_credited?: number; total_withdrawn?: number; data_json?: string }
-        | undefined;
-      let wData: Record<string, any> = {};
-      if (walletRow?.data_json) {
-        try {
-          wData = JSON.parse(walletRow.data_json);
-        } catch {}
-      }
-      const walletAvailable = Number(wData.availableBalance ?? walletRow?.available_balance ?? 0);
-      const walletCredited = Number(wData.totalCredited ?? walletRow?.total_credited ?? 0);
-      const walletWithdrawn = Number(wData.totalWithdrawn ?? walletRow?.total_withdrawn ?? 0);
+      const wData = walletSnap?.data || {};
+      const walletAvailable = Number(wData.availableBalance ?? 0);
+      const walletCredited = Number(wData.totalCredited ?? 0);
+      const walletWithdrawn = Number(wData.totalWithdrawn ?? 0);
 
-      const storeRow = db
-        .prepare('SELECT id, slug, name, store_number, data_json FROM stores WHERE owner_uid = ? OR LOWER(owner_email) = LOWER(?) LIMIT 1')
-        .get(targetUid, targetEmail) as
-        | { id: string; slug: string; name: string; store_number: string | null; data_json: string }
-        | undefined;
+      const storeMatch = allStores.find(
+        (s) =>
+          s.data?.ownerUid === targetUid ||
+          String(s.data?.ownerEmail || '').trim().toLowerCase() === targetEmail
+      );
       const siteOrigin = OFFICIAL_EMAIL_BUTTON_URL;
 
       let storeInfo: Parameters<typeof buildAccountDetailsEmailHtml>[0]['storeInfo'] = null;
-      if (storeRow) {
-        let sData: Record<string, any> = {};
-        try {
-          sData = JSON.parse(storeRow.data_json || '{}');
-        } catch {}
+      if (storeMatch) {
+        const sData = storeMatch.data || {};
         const sub = sData.subscription || {};
         storeInfo = {
-          storeName: String(storeRow.name || sData.name || 'My Store'),
-          storeNumber: String(storeRow.store_number || sData.storeNumber || `STORE-${storeRow.id.slice(0, 6).toUpperCase()}`),
+          storeName: String(sData.name || 'My Store'),
+          storeNumber: String(sData.storeNumber || `STORE-${storeMatch.id.slice(0, 6).toUpperCase()}`),
           storeUrl: OFFICIAL_EMAIL_BUTTON_URL,
           planName: String(sub.planName || sub.plan || 'Store Plan'),
           status: String(sub.status || (sData.active === false ? 'suspended' : 'active')).toUpperCase(),
@@ -4586,7 +4233,6 @@ export async function handleApiV1Request(
         return send(400, { success: false, message: 'Change type must be email, phone, or store_name.' });
       }
 
-      const db = getSqliteDb();
       const userSnap = await dbGetDoc('users', caller.uid, null, { system: true });
       const uData = userSnap.data || {};
       const currentEmail = String(uData.email || caller.email || '').trim().toLowerCase();
@@ -4606,7 +4252,7 @@ export async function handleApiV1Request(
           return send(400, { success: false, code: 'SAME_EMAIL', message: 'The new email matches your current login email.' });
         }
 
-        const emailConflict = checkGlobalEmailConflict(db, newEmail, {
+        const emailConflict = await checkGlobalEmailConflict(newEmail, {
           excludeUid: caller.uid,
           excludeOwnStoresForUid: caller.uid,
         });
@@ -4616,19 +4262,6 @@ export async function handleApiV1Request(
             code: 'EMAIL_IN_USE',
             message: emailConflict.reason || 'This email address is already registered to another active account or store.',
           });
-        }
-
-        const fbExisting = await checkFirebaseUserByEmailIfConfigured(newEmail).catch(() => null);
-        if (fbExisting?.exists && fbExisting.uid && fbExisting.uid !== caller.uid) {
-          const isDeletedHolder = Boolean(
-            db.prepare('SELECT uid FROM deleted_accounts WHERE uid = ? LIMIT 1').get(fbExisting.uid)
-          );
-          const hasSqliteUser = Boolean(
-            db.prepare('SELECT uid FROM users WHERE uid = ? LIMIT 1').get(fbExisting.uid)
-          );
-          if (!isDeletedHolder && hasSqliteUser) {
-            return send(409, { success: false, code: 'EMAIL_IN_USE', message: 'This email address is already used by another account.' });
-          }
         }
 
         const otpRes = await createAndSendEmailOtp({
@@ -4746,8 +4379,8 @@ export async function handleApiV1Request(
         required: true,
         maxLength: 25,
       });
-      const normNewPhone = normalizeSqlitePhone(rawNewPhone);
-      const normCurrentPhone = normalizeSqlitePhone(currentPhone);
+      const normNewPhone = normalizePhoneNumber(rawNewPhone);
+      const normCurrentPhone = normalizePhoneNumber(currentPhone);
       if (!normNewPhone || normNewPhone.length < 9 || normNewPhone.length > 15) {
         return send(400, {
           success: false,
@@ -4759,7 +4392,7 @@ export async function handleApiV1Request(
         return send(400, { success: false, code: 'SAME_PHONE', message: 'The new phone number matches your current phone number.' });
       }
 
-      const phoneConflict = checkGlobalPhoneConflict(db, rawNewPhone, {
+      const phoneConflict = await checkGlobalPhoneConflict(rawNewPhone, {
         excludeUid: caller.uid,
         excludeOwnStoresForUid: caller.uid,
       });
@@ -4814,7 +4447,6 @@ export async function handleApiV1Request(
         return send(400, { success: false, message: 'Change type must be email, phone, or store_name.' });
       }
 
-      const db = getSqliteDb();
       const userSnap = await dbGetDoc('users', caller.uid, null, { system: true });
       const uData = userSnap.data || {};
       const oldEmail = String(uData.email || caller.email || '').trim().toLowerCase();
@@ -4838,7 +4470,7 @@ export async function handleApiV1Request(
           return send(verified.status, { success: false, code: verified.code, message: verified.message });
         }
 
-        const emailConflict = checkGlobalEmailConflict(db, newEmail, {
+        const emailConflict = await checkGlobalEmailConflict(newEmail, {
           excludeUid: caller.uid,
           excludeOwnStoresForUid: caller.uid,
         });
@@ -4865,22 +4497,13 @@ export async function handleApiV1Request(
           { system: true }
         );
 
-        updateUserCredentialEmailInSqlite({
-          uid: caller.uid,
-          email: newEmail,
-          authEmail: newEmail,
-        });
-
-        // Completely delete previous email references from lookups & OTP logs so old email can never sign into this account and can be reused elsewhere
         if (oldEmail && oldEmail !== newEmail) {
-          deleteAccountLookupFromSqlite({ type: 'email', value: oldEmail, uid: caller.uid });
-          db.prepare('DELETE FROM email_otps WHERE LOWER(email) = ?').run(oldEmail);
+          await deleteAccountLookup({ type: 'email', value: oldEmail, uid: caller.uid });
         }
         if (oldAuthEmail && oldAuthEmail !== oldEmail && oldAuthEmail !== newEmail) {
-          deleteAccountLookupFromSqlite({ type: 'email', value: oldAuthEmail, uid: caller.uid });
-          db.prepare('DELETE FROM email_otps WHERE LOWER(email) = ?').run(oldAuthEmail);
+          await deleteAccountLookup({ type: 'email', value: oldAuthEmail, uid: caller.uid });
         }
-        upsertAccountLookupInSqlite({
+        await upsertAccountLookup({
           uid: caller.uid,
           email: newEmail,
           authEmail: newEmail,
@@ -4892,14 +4515,16 @@ export async function handleApiV1Request(
           await dbSetDoc('admins', caller.uid, { uid: caller.uid, email: newEmail, updatedAt: nowTs }, true, null, { system: true }).catch(() => {});
         }
 
-        // Replace ownerEmail + matching contactEmail + staff rows across all linked stores
-        const storeRows = db
-          .prepare('SELECT id, data_json FROM stores WHERE owner_uid = ? OR (LOWER(owner_email) = ? AND ? != \'\')')
-          .all(caller.uid, oldEmail, oldEmail) as Array<{ id: string; data_json: string }>;
+        const allStores = await dbQueryCollection('stores', {}, null, { system: true }).catch(() => []);
+        const storeRows = allStores.filter(
+          (s) =>
+            s.data?.ownerUid === caller.uid ||
+            (oldEmail && String(s.data?.ownerEmail || '').trim().toLowerCase() === oldEmail)
+        );
         let updatedStoresCount = 0;
         for (const row of storeRows) {
           try {
-            const sData = JSON.parse(row.data_json || '{}');
+            const sData = row.data || {};
             const prevContact = String(sData.contactEmail || '').trim().toLowerCase();
             const updatedStaff = Array.isArray(sData.staff)
               ? sData.staff.map((m: any) =>
@@ -4924,30 +4549,22 @@ export async function handleApiV1Request(
           } catch {}
         }
 
-        // Update store_wallets and store_subscriptions ownerEmail if present
         const walletSnap = await dbGetDoc('store_wallets', caller.uid, null, { system: true }).catch(() => null);
         if (walletSnap?.exists) {
           await dbUpdateDoc('store_wallets', caller.uid, { ownerEmail: newEmail, updatedAt: nowTs }, null, { system: true }).catch(() => {});
         }
-        const subRows = db
-          .prepare('SELECT id FROM store_subscriptions WHERE owner_uid = ? OR (LOWER(owner_email) = ? AND ? != \'\')')
-          .all(caller.uid, oldEmail, oldEmail) as Array<{ id: string }>;
+        const subRows = await dbQueryCollection(
+          'store_subscriptions',
+          { filters: [{ field: 'ownerUid', op: '==', value: caller.uid }], limitCount: 50 },
+          null,
+          { system: true }
+        ).catch(() => []);
         for (const sr of subRows) {
           await dbUpdateDoc('store_subscriptions', sr.id, { ownerEmail: newEmail, updatedAt: nowTs }, null, { system: true }).catch(() => {});
         }
 
-        await updateFirebaseEmailIfConfigured({ uid: caller.uid, newEmail }).catch(() => {});
-
         const updatedSnap = await dbGetDoc('users', caller.uid, null, { system: true });
         const updatedProfile = updatedSnap.data || { ...uData, uid: caller.uid, email: newEmail, authEmail: newEmail };
-        const freshSessionToken = issueLocalSessionToken({
-          uid: caller.uid,
-          email: newEmail,
-          emailVerified: true,
-          name: updatedProfile.displayName || caller.name,
-          picture: updatedProfile.photoURL || caller.picture,
-          signInProvider: updatedProfile.authProvider || caller.signInProvider || 'password',
-        });
 
         const loginLinkUrl = `${OFFICIAL_EMAIL_BUTTON_URL}/?action=login&email=${encodeURIComponent(newEmail)}`;
 
@@ -4955,14 +4572,14 @@ export async function handleApiV1Request(
           uid: caller.uid,
           recipientEmail: newEmail,
           title: 'Login Email Updated — Use Your New Email Link',
-          message: `Your login & store email has been verified and replaced with ${newEmail}. Your previous email${oldEmail ? ` (${oldEmail})` : ''} has been deleted from your account. Use your new email and click the sign-in button below to log in.`,
+          message: `Your account & store email has been verified and updated to ${newEmail}. Your previous email${oldEmail ? ` (${oldEmail})` : ''} has been unlinked from your profile.`,
           type: 'success',
           category: 'account_email_updated',
           badge: 'EMAIL REPLACED • LOGIN LINK',
           cardTheme: 'emerald',
           details: [
-            ...(oldEmail ? [{ label: 'Deleted Old Email', value: oldEmail }] : []),
-            { label: 'New Active Login Email', value: newEmail },
+            ...(oldEmail ? [{ label: 'Previous Email', value: oldEmail }] : []),
+            { label: 'New Active Email', value: newEmail },
             { label: 'Direct Login Link', value: loginLinkUrl },
             ...(updatedStoresCount > 0 ? [{ label: 'Linked Stores Synced', value: `${updatedStoresCount} Store(s)` }] : []),
           ],
@@ -4974,11 +4591,10 @@ export async function handleApiV1Request(
           success: true,
           type: 'email',
           user: updatedProfile,
-          sessionToken: freshSessionToken,
           updatedStoresCount,
           loginLink: loginLinkUrl,
           oldEmailDeleted: true,
-          message: `Email replaced with ${newEmail} and previous email removed! A direct login link has been sent to ${newEmail}.`,
+          message: `Email updated to ${newEmail}! A direct login link has been sent to ${newEmail}.`,
         });
       }
 
@@ -5080,21 +4696,17 @@ export async function handleApiV1Request(
           { system: true }
         );
 
-        const offerRows = db
-          .prepare('SELECT id FROM offers WHERE store_id = ?')
-          .all(storeId) as Array<{ id: string }>;
+        const [offerRows, walletRows, subRows] = await Promise.all([
+          dbQueryCollection('bundles', { filters: [{ field: 'storeId', op: '==', value: storeId }], limitCount: 200 }, null, { system: true }).catch(() => []),
+          dbQueryCollection('store_wallets', { filters: [{ field: 'storeId', op: '==', value: storeId }], limitCount: 20 }, null, { system: true }).catch(() => []),
+          dbQueryCollection('store_subscriptions', { filters: [{ field: 'storeId', op: '==', value: storeId }], limitCount: 50 }, null, { system: true }).catch(() => []),
+        ]);
         for (const orow of offerRows) {
           await dbUpdateDoc('bundles', orow.id, { storeName: newStoreName, updatedAt: nowTs }, null, { system: true }).catch(() => {});
         }
-        const walletRows = db
-          .prepare('SELECT uid FROM store_wallets WHERE store_id = ?')
-          .all(storeId) as Array<{ uid: string }>;
         for (const wrow of walletRows) {
-          await dbUpdateDoc('store_wallets', wrow.uid, { storeName: newStoreName, updatedAt: nowTs }, null, { system: true }).catch(() => {});
+          await dbUpdateDoc('store_wallets', wrow.id, { storeName: newStoreName, updatedAt: nowTs }, null, { system: true }).catch(() => {});
         }
-        const subRows = db
-          .prepare('SELECT id FROM store_subscriptions WHERE store_id = ?')
-          .all(storeId) as Array<{ id: string }>;
         for (const sr of subRows) {
           await dbUpdateDoc('store_subscriptions', sr.id, { storeName: newStoreName, updatedAt: nowTs }, null, { system: true }).catch(() => {});
         }
@@ -5132,7 +4744,7 @@ export async function handleApiV1Request(
         required: true,
         maxLength: 25,
       });
-      const normNewPhone = normalizeSqlitePhone(rawNewPhone);
+      const normNewPhone = normalizePhoneNumber(rawNewPhone);
       if (!normNewPhone || normNewPhone.length < 9 || normNewPhone.length > 15) {
         return send(400, { success: false, message: 'Valid new phone number is required.' });
       }
@@ -5150,7 +4762,7 @@ export async function handleApiV1Request(
         return send(verified.status, { success: false, code: verified.code, message: verified.message });
       }
 
-      const phoneConflict = checkGlobalPhoneConflict(db, rawNewPhone, {
+      const phoneConflict = await checkGlobalPhoneConflict(rawNewPhone, {
         excludeUid: caller.uid,
         excludeOwnStoresForUid: caller.uid,
       });
@@ -5175,26 +4787,29 @@ export async function handleApiV1Request(
         { system: true }
       );
 
-      if (oldPhone && normalizeSqlitePhone(oldPhone) !== normNewPhone) {
-        deleteAccountLookupFromSqlite({ type: 'phone', value: oldPhone, uid: caller.uid });
+      if (oldPhone && normalizePhoneNumber(oldPhone) !== normNewPhone) {
+        await deleteAccountLookup({ type: 'phone', value: oldPhone, uid: caller.uid });
       }
-      upsertAccountLookupInSqlite({
+      await upsertAccountLookup({
         uid: caller.uid,
         email: oldEmail,
         authEmail: oldAuthEmail || oldEmail,
         phone: rawNewPhone,
       });
 
-      const storeRows = db
-        .prepare('SELECT id, data_json FROM stores WHERE owner_uid = ? OR (LOWER(owner_email) = ? AND ? != \'\')')
-        .all(caller.uid, oldEmail, oldEmail) as Array<{ id: string; data_json: string }>;
+      const allStores = await dbQueryCollection('stores', {}, null, { system: true }).catch(() => []);
+      const storeRows = allStores.filter(
+        (s) =>
+          s.data?.ownerUid === caller.uid ||
+          (oldEmail && String(s.data?.ownerEmail || '').trim().toLowerCase() === oldEmail)
+      );
       let updatedStoresCount = 0;
-      const normOldPhone = normalizeSqlitePhone(oldPhone);
+      const normOldPhone = normalizePhoneNumber(oldPhone);
       for (const row of storeRows) {
         try {
-          const sData = JSON.parse(row.data_json || '{}');
-          const normStorePhone = normalizeSqlitePhone(sData.contactPhone || '');
-          const normWaPhone = normalizeSqlitePhone(sData.whatsappNumber || '');
+          const sData = row.data || {};
+          const normStorePhone = normalizePhoneNumber(sData.contactPhone || '');
+          const normWaPhone = normalizePhoneNumber(sData.whatsappNumber || '');
           const storePatch: Record<string, any> = { updatedAt: nowTs };
           if (!normStorePhone || (normOldPhone && normStorePhone === normOldPhone)) {
             storePatch.contactPhone = rawNewPhone;
@@ -5211,14 +4826,6 @@ export async function handleApiV1Request(
 
       const updatedSnap = await dbGetDoc('users', caller.uid, null, { system: true });
       const updatedProfile = updatedSnap.data || { ...uData, uid: caller.uid, phone: rawNewPhone };
-      const freshSessionToken = issueLocalSessionToken({
-        uid: caller.uid,
-        email: oldEmail,
-        emailVerified: true,
-        name: updatedProfile.displayName || caller.name,
-        picture: updatedProfile.photoURL || caller.picture,
-        signInProvider: updatedProfile.authProvider || caller.signInProvider || 'password',
-      });
 
       await dispatchUserNotificationAndEmail({
         uid: caller.uid,
@@ -5241,7 +4848,6 @@ export async function handleApiV1Request(
         success: true,
         type: 'phone',
         user: updatedProfile,
-        sessionToken: freshSessionToken,
         updatedStoresCount,
         message: `Phone number verified and updated to ${rawNewPhone}!`,
       });
@@ -5287,31 +4893,34 @@ export async function handleApiV1Request(
         return send(400, { success: false, message: 'Invalid recipient audience selected.' });
       }
 
-      const db = getSqliteDb();
-      const deletedRows = db.prepare('SELECT uid FROM deleted_accounts').all() as Array<{ uid: string }>;
-      const deletedUids = new Set(deletedRows.map((d) => String(d.uid)));
-
-      const userRows = db.prepare('SELECT uid, email, display_name, role, data_json FROM users').all() as Array<{
-        uid: string;
-        email: string | null;
-        display_name: string | null;
-        role: string | null;
-        data_json: string;
-      }>;
-      const storeRows = db.prepare('SELECT id, name, owner_uid, owner_email, data_json FROM stores').all() as Array<{
-        id: string;
-        name: string;
-        owner_uid: string | null;
-        owner_email: string | null;
-        data_json: string;
-      }>;
-      const orderRows = db
-        .prepare("SELECT user_id, user_email, data_json FROM orders WHERE user_email IS NOT NULL AND TRIM(user_email) != '' LIMIT 1000")
-        .all() as Array<{
-          user_id: string | null;
-          user_email: string | null;
-          data_json: string;
-        }>;
+      const [deletedDocs, userDocs, storeDocs, orderDocs] = await Promise.all([
+        dbQueryCollection('deleted_accounts', { limitCount: 500 }, null, { system: true }).catch(() => []),
+        dbQueryCollection('users', { limitCount: 500 }, null, { system: true }).catch(() => []),
+        dbQueryCollection('stores', { limitCount: 500 }, null, { system: true }).catch(() => []),
+        dbQueryCollection('orders', { limitCount: 500 }, null, { system: true }).catch(() => []),
+      ]);
+      const deletedUids = new Set(deletedDocs.map((d) => d.id));
+      const userRows = userDocs.map((d) => ({
+        uid: d.id,
+        email: d.data?.email || null,
+        display_name: d.data?.displayName || null,
+        role: d.data?.role || 'user',
+        data_json: JSON.stringify(d.data || {}),
+      }));
+      const storeRows = storeDocs.map((d) => ({
+        id: d.id,
+        name: d.data?.name || '',
+        owner_uid: d.data?.ownerUid || null,
+        owner_email: d.data?.ownerEmail || null,
+        data_json: JSON.stringify(d.data || {}),
+      }));
+      const orderRows = orderDocs
+        .filter((d) => d.data?.userEmail && String(d.data.userEmail).trim() !== '')
+        .map((d) => ({
+          user_id: d.data?.userId || null,
+          user_email: String(d.data.userEmail),
+          data_json: JSON.stringify(d.data || {}),
+        }));
 
       type TargetRecipient = { email: string; name: string; uid: string | null };
       const recipientMap = new Map<string, TargetRecipient>();
@@ -5649,12 +5258,11 @@ export async function handleApiV1Request(
       });
     }
 
-    // 1. SQLite + Firebase Auth Login Endpoint (verifies SQLite credentials or Firebase Identity Toolkit and persists user + scrypt verifier in SQLite)
+    // 1. Firebase Auth Login Endpoint (verifies via Firebase Identity Toolkit and ensures Firestore profile)
     if (pathname === '/api/v1/auth/login' && req.method === 'POST') {
       const body = await parseBody(req);
       const cleanEmail = String(body?.email || '').trim().toLowerCase();
       const password = typeof body?.password === 'string' ? body.password : '';
-      const clientFirebaseCode = typeof body?.clientFirebaseCode === 'string' ? body.clientFirebaseCode.trim() : '';
 
       if (!cleanEmail || !cleanEmail.includes('@') || cleanEmail.length > 128) {
         return send(400, { success: false, code: 'INVALID_EMAIL', message: 'Please enter a valid email address.' });
@@ -5672,7 +5280,7 @@ export async function handleApiV1Request(
         });
       }
 
-      const ensureUserProfileInSqlite = async (params: {
+      const ensureUserProfileInFirestore = async (params: {
         uid: string;
         email: string;
         authEmail?: string;
@@ -5746,7 +5354,7 @@ export async function handleApiV1Request(
               { system: true }
             ).catch(() => {});
           }
-          upsertAccountLookupInSqlite({
+          await upsertAccountLookup({
             uid: params.uid,
             email: createdProfile.email,
             authEmail: createdProfile.authEmail,
@@ -5774,7 +5382,7 @@ export async function handleApiV1Request(
         await dbSetDoc('users', params.uid, updates, true, null, { system: true });
         const refreshed = await dbGetDoc('users', params.uid, null, { system: true });
         const finalProfile = refreshed.data || { ...existing, ...updates };
-        upsertAccountLookupInSqlite({
+        await upsertAccountLookup({
           uid: params.uid,
           email: finalProfile.email || params.email,
           authEmail: finalProfile.authEmail || params.authEmail || params.email,
@@ -5783,83 +5391,7 @@ export async function handleApiV1Request(
         return finalProfile;
       };
 
-      const sqliteCheck = verifySqliteLoginCredentials(cleanEmail, password);
-
-      if (sqliteCheck.ok) {
-        // Guard against accepting an old SQLite password if Firebase Auth recently invalidated tokens (e.g. password reset email)
-        if (clientFirebaseCode === 'auth/wrong-password' || clientFirebaseCode === 'auth/invalid-credential') {
-          const fbStatus = await checkFirebaseUserByEmailIfConfigured(sqliteCheck.authEmail);
-          const credMs = Date.parse(sqliteCheck.credUpdatedAt || '');
-          if (
-            fbStatus?.exists &&
-            fbStatus.tokensValidAfterMs &&
-            !Number.isNaN(credMs) &&
-            fbStatus.tokensValidAfterMs > credMs + 5000
-          ) {
-            recordLoginFailure(rateKey);
-            return send(401, {
-              success: false,
-              code: 'INVALID_CREDENTIALS',
-              message: 'Your password appears to have been updated. Please sign in with your new password or reset it.',
-            });
-          }
-        }
-
-        const finalProfile = await ensureUserProfileInSqlite({
-          uid: sqliteCheck.uid,
-          email: sqliteCheck.email,
-          authEmail: sqliteCheck.authEmail,
-        });
-        const sessionToken = issueLocalSessionToken({
-          uid: sqliteCheck.uid,
-          email: finalProfile.email || sqliteCheck.email,
-          emailVerified: Boolean(finalProfile.emailVerified ?? true),
-          name: finalProfile.displayName,
-          picture: finalProfile.photoURL,
-          signInProvider: finalProfile.authProvider || 'password',
-        });
-        clearLoginFailures(rateKey);
-        return send(200, {
-          success: true,
-          authSource: 'sqlite',
-          user: finalProfile,
-          sessionToken,
-        });
-      }
-
-      if (sqliteCheck.code === 'EMAIL_OVERWRITTEN') {
-        return send(403, {
-          success: false,
-          code: 'EMAIL_OVERWRITTEN',
-          message:
-            'EMAIL_OVERWRITTEN: This email address has been replaced on your account and is no longer accepted. Please log in using your updated email address.',
-        });
-      }
-      if (sqliteCheck.code === 'ACCOUNT_DELETED') {
-        return send(403, {
-          success: false,
-          code: 'ACCOUNT_DELETED',
-          message: 'This account has been deactivated or deleted.',
-        });
-      }
-      if (sqliteCheck.code === 'ACCOUNT_SUSPENDED') {
-        return send(403, {
-          success: false,
-          code: 'ACCOUNT_SUSPENDED',
-          message: 'This account has been suspended. Please contact customer support.',
-        });
-      }
-      if (sqliteCheck.code === 'ACCOUNT_REJECTED') {
-        return send(403, {
-          success: false,
-          code: 'ACCOUNT_REJECTED',
-          message: 'Access to this account has been declined.',
-        });
-      }
-
-      // If not found in SQLite credentials (or SQLite password stale), verify against Firebase Identity Toolkit and save into SQLite on success
-      const targetEmailForFirebase = sqliteCheck.authEmail || cleanEmail;
-      const fbRest = await verifyWithFirebaseIdentityToolkit(targetEmailForFirebase, password);
+      const fbRest = await verifyWithFirebaseIdentityToolkit(cleanEmail, password);
       if (fbRest.ok) {
         const delCheck = await dbGetDoc('deleted_accounts', fbRest.uid, null, { system: true });
         if (delCheck.exists && !isSuperAdminTokenUser({ uid: fbRest.uid, email: fbRest.email, emailVerified: true })) {
@@ -5874,7 +5406,11 @@ export async function handleApiV1Request(
         const dbEmail = existingProfileSnap.data?.email
           ? String(existingProfileSnap.data.email).trim().toLowerCase()
           : '';
-        if (dbEmail && dbEmail !== cleanEmail && String(existingProfileSnap.data?.authEmail || '').trim().toLowerCase() !== cleanEmail) {
+        if (
+          dbEmail &&
+          dbEmail !== cleanEmail &&
+          String(existingProfileSnap.data?.authEmail || '').trim().toLowerCase() !== cleanEmail
+        ) {
           return send(403, {
             success: false,
             code: 'EMAIL_OVERWRITTEN',
@@ -5883,40 +5419,39 @@ export async function handleApiV1Request(
           });
         }
 
-        const finalProfile = await ensureUserProfileInSqlite({
+        if (existingProfileSnap.data?.status === 'suspended') {
+          return send(403, {
+            success: false,
+            code: 'ACCOUNT_SUSPENDED',
+            message: 'This account has been suspended. Please contact customer support.',
+          });
+        }
+        if (existingProfileSnap.data?.status === 'rejected') {
+          return send(403, {
+            success: false,
+            code: 'ACCOUNT_REJECTED',
+            message: 'Access to this account has been declined.',
+          });
+        }
+
+        const finalProfile = await ensureUserProfileInFirestore({
           uid: fbRest.uid,
           email: dbEmail || cleanEmail,
-          authEmail: fbRest.email || targetEmailForFirebase,
+          authEmail: fbRest.email || cleanEmail,
           displayName: fbRest.displayName,
           authProvider: 'password',
         });
 
-        upsertUserCredentialInSqlite({
-          uid: fbRest.uid,
-          email: finalProfile.email || cleanEmail,
-          authEmail: fbRest.email || targetEmailForFirebase,
-          password,
-        });
-
-        const sessionToken = issueLocalSessionToken({
-          uid: fbRest.uid,
-          email: finalProfile.email || cleanEmail,
-          emailVerified: Boolean(finalProfile.emailVerified ?? true),
-          name: finalProfile.displayName,
-          picture: finalProfile.photoURL,
-          signInProvider: finalProfile.authProvider || 'password',
-        });
         clearLoginFailures(rateKey);
         return send(200, {
           success: true,
-          authSource: 'firebase_synced_sqlite',
+          authSource: 'firebase_auth',
           user: finalProfile,
-          sessionToken,
         });
       }
 
       recordLoginFailure(rateKey);
-      if (fbRest.code === 'USER_NOT_FOUND' && !sqliteCheck.uid) {
+      if (fbRest.code === 'USER_NOT_FOUND') {
         return send(404, {
           success: false,
           code: 'ACCOUNT_NOT_FOUND_OR_DELETED',
@@ -5930,7 +5465,7 @@ export async function handleApiV1Request(
           message: 'This account has been disabled. Please contact customer support.',
         });
       }
-      if (sqliteCheck.code === 'INVALID_PASSWORD' || fbRest.code === 'INVALID_CREDENTIALS') {
+      if (fbRest.code === 'INVALID_CREDENTIALS') {
         return send(401, {
           success: false,
           code: 'INVALID_CREDENTIALS',
@@ -5939,11 +5474,8 @@ export async function handleApiV1Request(
       }
       return send(401, {
         success: false,
-        code: sqliteCheck.code === 'NO_CREDENTIAL' ? 'NO_SQLITE_CREDENTIAL' : 'AUTH_UNAVAILABLE',
-        message:
-          sqliteCheck.code === 'NO_CREDENTIAL'
-            ? 'Your SQLite offline password has not been saved for this account yet. Sign in once while authentication service is online or reset your password.'
-            : fbRest.message || 'Authentication failed. Please verify your credentials and try again.',
+        code: 'AUTH_UNAVAILABLE',
+        message: fbRest.message || 'Authentication failed. Please verify your credentials and try again.',
       });
     }
 
@@ -6027,27 +5559,11 @@ export async function handleApiV1Request(
             updatedAt: nowTs,
           }, true, null, { system: true });
         }
-        upsertAccountLookupInSqlite({
+        await upsertAccountLookup({
           uid: caller.uid!,
           email: newProfile.email,
           authEmail: newProfile.authEmail,
           phone: newProfile.phone,
-        });
-        if (caller.verifiedViaFirebase && rawPassword.length >= 6 && newProfile.email.includes('@')) {
-          upsertUserCredentialInSqlite({
-            uid: caller.uid!,
-            email: newProfile.email,
-            authEmail: newProfile.authEmail,
-            password: rawPassword,
-          });
-        }
-        const sessionToken = issueLocalSessionToken({
-          uid: caller.uid!,
-          email: newProfile.email,
-          emailVerified: newProfile.emailVerified,
-          name: newProfile.displayName,
-          picture: newProfile.photoURL,
-          signInProvider: newProfile.authProvider,
         });
         if (newProfile.email && newProfile.email.includes('@')) {
           await dispatchUserNotificationAndEmail({
@@ -6065,7 +5581,7 @@ export async function handleApiV1Request(
             ],
           }).catch(() => {});
         }
-        return send(200, { success: true, created: true, user: newProfile, sessionToken });
+        return send(200, { success: true, created: true, user: newProfile });
       }
 
       const existing = existingSnap.data;
@@ -6091,32 +5607,13 @@ export async function handleApiV1Request(
       await dbSetDoc('users', caller.uid!, syncUpdates, true, null, { system: true });
       const refreshed = await dbGetDoc('users', caller.uid!, null, { system: true });
       const finalUser = refreshed.data || existing;
-      upsertAccountLookupInSqlite({
+      await upsertAccountLookup({
         uid: caller.uid!,
         email: finalUser.email || cleanEmail,
         authEmail: finalUser.authEmail || caller.email || cleanEmail,
         phone: finalUser.phone || null,
       });
-      if (caller.verifiedViaFirebase && rawPassword.length >= 6) {
-        const credEmail = String(finalUser.email || cleanEmail || '').trim().toLowerCase();
-        if (credEmail.includes('@')) {
-          upsertUserCredentialInSqlite({
-            uid: caller.uid!,
-            email: credEmail,
-            authEmail: finalUser.authEmail || caller.email || credEmail,
-            password: rawPassword,
-          });
-        }
-      }
-      const sessionToken = issueLocalSessionToken({
-        uid: caller.uid!,
-        email: finalUser.email || cleanEmail,
-        emailVerified: Boolean(finalUser.emailVerified),
-        name: finalUser.displayName,
-        picture: finalUser.photoURL,
-        signInProvider: finalUser.authProvider || caller.signInProvider,
-      });
-      return send(200, { success: true, created: false, user: finalUser, sessionToken });
+      return send(200, { success: true, created: false, user: finalUser });
     }
 
     if (pathname === '/api/v1/users/me' && (req.method === 'PUT' || req.method === 'PATCH')) {
@@ -6145,27 +5642,19 @@ export async function handleApiV1Request(
       const refreshed = await dbGetDoc('users', caller.uid!, null, { system: true });
       const finalUser = refreshed.data;
       if (finalUser) {
-        upsertAccountLookupInSqlite({
+        await upsertAccountLookup({
           uid: caller.uid!,
           email: finalUser.email,
           authEmail: finalUser.authEmail,
           phone: finalUser.phone,
         });
-        if (caller.verifiedViaFirebase && typeof body?.password === 'string' && body.password.length >= 6 && finalUser.email) {
-          upsertUserCredentialInSqlite({
-            uid: caller.uid!,
-            email: finalUser.email,
-            authEmail: finalUser.authEmail || finalUser.email,
-            password: body.password,
-          });
-        }
       }
       return send(200, { success: true, user: finalUser });
     }
 
     if (pathname === '/api/v1/users/me/orders' && req.method === 'GET') {
       const caller = await requireCaller(firebaseToken);
-      runPendingPaymentExpirySweep();
+      await runPendingPaymentExpirySweep();
       const allOrders = await dbQueryCollection('orders', { orderByField: 'createdAt', orderByDir: 'desc' }, null, { system: true });
       const stores = await dbQueryCollection('stores', {}, null, { system: true });
       const ownedStoreIds = new Set(
@@ -6187,7 +5676,7 @@ export async function handleApiV1Request(
 
     if (pathname === '/api/v1/users/me/payments' && req.method === 'GET') {
       const caller = await requireCaller(firebaseToken);
-      runPendingPaymentExpirySweep();
+      await runPendingPaymentExpirySweep();
       const paymentDocs = await dbQueryCollection(
         'payments',
         { filters: [{ field: 'userId', op: '==', value: caller.uid }], orderByField: 'createdAt', orderByDir: 'desc' },
@@ -6201,7 +5690,7 @@ export async function handleApiV1Request(
       });
     }
 
-    // 1a-wallet. Store Owner Commission Wallet & M-Pesa Withdrawal Endpoints (SQLite)
+    // 1a-wallet. Store Owner Commission Wallet & M-Pesa Withdrawal Endpoints (Firestore)
     if (pathname === '/api/v1/wallets/me' && req.method === 'GET') {
       const caller = await requireCaller(firebaseToken);
       const stores = await dbQueryCollection('stores', {}, null, { system: true });
@@ -6228,7 +5717,7 @@ export async function handleApiV1Request(
       const balance = Number(rawWallet.balance || 0);
       const availableBalance = Math.max(0, balance - pendingWithdrawal);
       const storeTier = ownedStore
-        ? resolveStoreCommissionTier(getSqliteDb(), ownedStore.id, ownedStore.data)
+        ? await resolveStoreCommissionTier(ownedStore.id, ownedStore.data)
         : null;
 
       const wallet = {
@@ -6283,16 +5772,18 @@ export async function handleApiV1Request(
         });
       }
 
-      const result = withDbTransaction(() => {
-        const db = getSqliteDb();
-        const walletRow = db
-          .prepare('SELECT data_json, created_at FROM store_wallets WHERE uid = ?')
-          .get(caller.uid!) as { data_json?: string; created_at?: string } | undefined;
-        const rawWallet = walletRow?.data_json ? JSON.parse(walletRow.data_json) : {};
-        const pendingRows = db
-          .prepare("SELECT amount FROM wallet_transactions WHERE uid = ? AND type = 'withdrawal_request' AND status = 'pending'")
-          .all(caller.uid!) as Array<{ amount: number }>;
-        const pendingWithdrawal = pendingRows.reduce((s, r) => s + Number(r.amount || 0), 0);
+      const result = await withDbTransaction(async () => {
+        const walletSnap = await dbGetDoc('store_wallets', caller.uid!, null, { system: true });
+        const rawWallet = walletSnap.exists && walletSnap.data ? walletSnap.data : {};
+        const pendingDocs = await dbQueryCollection(
+          'wallet_transactions',
+          { filters: [{ field: 'uid', op: '==', value: caller.uid! }] },
+          null,
+          { system: true }
+        );
+        const pendingWithdrawal = pendingDocs
+          .filter((d) => d.data?.type === 'withdrawal_request' && d.data?.status === 'pending')
+          .reduce((s, d) => s + Number(d.data?.amount || 0), 0);
         const balance = Number(rawWallet.balance || 0);
         const availableBalance = Math.max(0, balance - pendingWithdrawal);
 
@@ -6304,24 +5795,20 @@ export async function handleApiV1Request(
           };
         }
 
-        const stores = db.prepare('SELECT id, data_json FROM stores').all() as Array<{ id: string; data_json: string }>;
         let ownedStoreId: string | null = rawWallet.storeId ?? null;
         let ownedStoreName: string | null = rawWallet.storeName ?? null;
         let ownedStoreSlug: string | null = rawWallet.storeSlug ?? null;
         if (!ownedStoreId) {
-          for (const st of stores) {
-            try {
-              const sData = JSON.parse(st.data_json);
-              if (
-                sData?.ownerUid === caller.uid ||
-                (caller.email && String(sData?.ownerEmail || '').toLowerCase() === caller.email)
-              ) {
-                ownedStoreId = st.id;
-                ownedStoreName = sData?.name || null;
-                ownedStoreSlug = sData?.slug || null;
-                break;
-              }
-            } catch {}
+          const stores = await dbQueryCollection('stores', {}, null, { system: true });
+          const owned = stores.find(
+            (st) =>
+              st.data?.ownerUid === caller.uid ||
+              (caller.email && String(st.data?.ownerEmail || '').toLowerCase() === caller.email)
+          );
+          if (owned) {
+            ownedStoreId = owned.id;
+            ownedStoreName = owned.data?.name || null;
+            ownedStoreSlug = owned.data?.slug || null;
           }
         }
 
@@ -6344,25 +5831,7 @@ export async function handleApiV1Request(
           updatedAt: nowTs,
         };
 
-        db.prepare(`
-          INSERT INTO wallet_transactions
-          (id, uid, store_id, type, amount, status, phone, mpesa_receipt, week_label, note, created_at, updated_at, data_json)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          txId,
-          caller.uid!,
-          ownedStoreId,
-          'withdrawal_request',
-          amount,
-          'pending',
-          msisdn,
-          null,
-          null,
-          note,
-          nowIso,
-          nowIso,
-          JSON.stringify(txDoc)
-        );
+        await dbSetDoc('wallet_transactions', txId, txDoc, false, null, { system: true });
 
         const nextPending = pendingWithdrawal + amount;
         const nextAvailable = Math.max(0, balance - nextPending);
@@ -6384,27 +5853,7 @@ export async function handleApiV1Request(
           updatedAt: nowTs,
         };
 
-        db.prepare(`
-          INSERT OR REPLACE INTO store_wallets
-          (uid, store_id, store_name, store_slug, owner_email, owner_name, phone, balance, total_credited, total_withdrawn, pending_withdrawal, available_balance, created_at, updated_at, data_json)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          caller.uid!,
-          ownedStoreId,
-          ownedStoreName,
-          ownedStoreSlug,
-          updatedWallet.ownerEmail,
-          updatedWallet.ownerName,
-          msisdn,
-          balance,
-          updatedWallet.totalCredited,
-          updatedWallet.totalWithdrawn,
-          nextPending,
-          nextAvailable,
-          walletRow?.created_at || nowIso,
-          nowIso,
-          JSON.stringify(updatedWallet)
-        );
+        await dbSetDoc('store_wallets', caller.uid!, updatedWallet, true, null, { system: true });
 
         return {
           ok: true as const,
@@ -6451,7 +5900,6 @@ export async function handleApiV1Request(
         dbQueryCollection('stores', {}, null, { system: true }),
         dbQueryCollection('wallet_transactions', { orderByField: 'createdAt', orderByDir: 'desc' }, firebaseToken),
       ]);
-      const db = getSqliteDb();
       const storeByOwnerUid = new Map<string, { id: string; data: Record<string, any> }>();
       const storeById = new Map<string, { id: string; data: Record<string, any> }>();
       for (const s of stores) {
@@ -6466,7 +5914,7 @@ export async function handleApiV1Request(
         const linkedStore =
           (w.data?.storeId && storeById.get(String(w.data.storeId))) || storeByOwnerUid.get(w.id) || null;
         const tier = linkedStore
-          ? resolveStoreCommissionTier(db, linkedStore.id, linkedStore.data)
+          ? await resolveStoreCommissionTier(linkedStore.id, linkedStore.data)
           : null;
         walletMap.set(w.id, {
           uid: w.id,
@@ -6485,7 +5933,7 @@ export async function handleApiV1Request(
       for (const s of stores) {
         const ownerUid = String(s.data?.ownerUid || '').trim();
         if (!ownerUid || walletMap.has(ownerUid)) continue;
-        const tier = resolveStoreCommissionTier(db, s.id, s.data);
+        const tier = await resolveStoreCommissionTier(s.id, s.data);
         walletMap.set(ownerUid, {
           uid: ownerUid,
           storeId: s.id,
@@ -6528,16 +5976,18 @@ export async function handleApiV1Request(
         return send(400, { success: false, message: 'Valid target uid and positive amount are required.' });
       }
 
-      const creditResult = withDbTransaction(() => {
-        const db = getSqliteDb();
-        const existingRow = db
-          .prepare('SELECT data_json, created_at FROM store_wallets WHERE uid = ?')
-          .get(targetUid) as { data_json?: string; created_at?: string } | undefined;
-        const prev = existingRow?.data_json ? JSON.parse(existingRow.data_json) : {};
-        const pendingRows = db
-          .prepare("SELECT amount FROM wallet_transactions WHERE uid = ? AND type = 'withdrawal_request' AND status = 'pending'")
-          .all(targetUid) as Array<{ amount: number }>;
-        const pendingWithdrawal = pendingRows.reduce((s, r) => s + Number(r.amount || 0), 0);
+      const creditResult = await withDbTransaction(async () => {
+        const existingSnap = await dbGetDoc('store_wallets', targetUid, null, { system: true });
+        const prev = existingSnap.exists && existingSnap.data ? existingSnap.data : {};
+        const pendingDocs = await dbQueryCollection(
+          'wallet_transactions',
+          { filters: [{ field: 'uid', op: '==', value: targetUid }] },
+          null,
+          { system: true }
+        );
+        const pendingWithdrawal = pendingDocs
+          .filter((d) => d.data?.type === 'withdrawal_request' && d.data?.status === 'pending')
+          .reduce((s, d) => s + Number(d.data?.amount || 0), 0);
 
         const nowIso = new Date().toISOString();
         const nowTs = isoToTimestampObj(nowIso);
@@ -6562,25 +6012,7 @@ export async function handleApiV1Request(
           updatedAt: nowTs,
         };
 
-        db.prepare(`
-          INSERT INTO wallet_transactions
-          (id, uid, store_id, type, amount, status, phone, mpesa_receipt, week_label, note, created_at, updated_at, data_json)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          txId,
-          targetUid,
-          txDoc.storeId,
-          'commission_credit',
-          amount,
-          'completed',
-          null,
-          null,
-          weekLabel,
-          note,
-          nowIso,
-          nowIso,
-          JSON.stringify(txDoc)
-        );
+        await dbSetDoc('wallet_transactions', txId, txDoc, false, null, { system: true });
 
         const nextWallet = {
           ...prev,
@@ -6602,27 +6034,7 @@ export async function handleApiV1Request(
           updatedAt: nowTs,
         };
 
-        db.prepare(`
-          INSERT OR REPLACE INTO store_wallets
-          (uid, store_id, store_name, store_slug, owner_email, owner_name, phone, balance, total_credited, total_withdrawn, pending_withdrawal, available_balance, created_at, updated_at, data_json)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          targetUid,
-          nextWallet.storeId,
-          nextWallet.storeName,
-          nextWallet.storeSlug,
-          nextWallet.ownerEmail,
-          nextWallet.ownerName,
-          nextWallet.phone,
-          nextBalance,
-          nextTotalCredited,
-          nextWallet.totalWithdrawn,
-          pendingWithdrawal,
-          nextAvailable,
-          existingRow?.created_at || nowIso,
-          nowIso,
-          JSON.stringify(nextWallet)
-        );
+        await dbSetDoc('store_wallets', targetUid, nextWallet, true, null, { system: true });
 
         return { wallet: nextWallet, transaction: txDoc };
       });
@@ -6664,29 +6076,27 @@ export async function handleApiV1Request(
       const action = body?.action === 'reject' ? 'reject' : 'approve';
       const mpesaReceipt = typeof body?.mpesaReceipt === 'string' ? body.mpesaReceipt.trim().slice(0, 64) : null;
 
-      const out = withDbTransaction(() => {
-        const db = getSqliteDb();
-        const txRow = db
-          .prepare('SELECT data_json, created_at FROM wallet_transactions WHERE id = ?')
-          .get(txId) as { data_json?: string; created_at?: string } | undefined;
-        if (!txRow?.data_json) {
+      const out = await withDbTransaction(async () => {
+        const txSnap = await dbGetDoc('wallet_transactions', txId, null, { system: true });
+        if (!txSnap.exists || !txSnap.data) {
           return { ok: false as const, status: 404, message: 'Withdrawal request not found.' };
         }
-        const tx = JSON.parse(txRow.data_json);
+        const tx = txSnap.data;
         if (tx.type !== 'withdrawal_request' || tx.status !== 'pending') {
           return { ok: false as const, status: 400, message: 'Only pending withdrawal requests can be processed.' };
         }
 
         const nowIso = new Date().toISOString();
         const nowTs = isoToTimestampObj(nowIso);
-        const walletRow = db
-          .prepare('SELECT data_json, created_at FROM store_wallets WHERE uid = ?')
-          .get(tx.uid) as { data_json?: string; created_at?: string } | undefined;
-        const prevWallet = walletRow?.data_json ? JSON.parse(walletRow.data_json) : { uid: tx.uid, balance: 0, totalCredited: 0, totalWithdrawn: 0 };
+        const walletSnap = await dbGetDoc('store_wallets', String(tx.uid), null, { system: true });
+        const prevWallet =
+          walletSnap.exists && walletSnap.data
+            ? walletSnap.data
+            : { uid: tx.uid, balance: 0, totalCredited: 0, totalWithdrawn: 0 };
 
         const amt = Number(tx.amount || 0);
         const nextStatus = action === 'approve' ? 'paid' : 'rejected';
-        const nextTx = {
+        const nextTx: Record<string, any> = {
           ...tx,
           status: nextStatus,
           mpesaReceipt: action === 'approve' ? (mpesaReceipt || tx.mpesaReceipt || null) : null,
@@ -6695,30 +6105,17 @@ export async function handleApiV1Request(
           updatedAt: nowTs,
         };
 
-        db.prepare(`
-          INSERT OR REPLACE INTO wallet_transactions
-          (id, uid, store_id, type, amount, status, phone, mpesa_receipt, week_label, note, created_at, updated_at, data_json)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          txId,
-          nextTx.uid,
-          nextTx.storeId || null,
-          'withdrawal_request',
-          amt,
-          nextStatus,
-          nextTx.phone || null,
-          nextTx.mpesaReceipt || null,
-          nextTx.weekLabel || null,
-          nextTx.note || null,
-          txRow.created_at || nowIso,
-          nowIso,
-          JSON.stringify(nextTx)
-        );
+        await dbSetDoc('wallet_transactions', txId, nextTx, true, null, { system: true });
 
-        const pendingRows = db
-          .prepare("SELECT amount FROM wallet_transactions WHERE uid = ? AND type = 'withdrawal_request' AND status = 'pending'")
-          .all(tx.uid) as Array<{ amount: number }>;
-        const pendingWithdrawal = pendingRows.reduce((s, r) => s + Number(r.amount || 0), 0);
+        const pendingDocs = await dbQueryCollection(
+          'wallet_transactions',
+          { filters: [{ field: 'uid', op: '==', value: tx.uid }] },
+          null,
+          { system: true }
+        );
+        const pendingWithdrawal = pendingDocs
+          .filter((d) => d.id !== txId && d.data?.type === 'withdrawal_request' && d.data?.status === 'pending')
+          .reduce((s, d) => s + Number(d.data?.amount || 0), 0);
 
         const nextBalance =
           action === 'approve' ? Math.max(0, Number(prevWallet.balance || 0) - amt) : Number(prevWallet.balance || 0);
@@ -6726,7 +6123,7 @@ export async function handleApiV1Request(
           action === 'approve' ? Number(prevWallet.totalWithdrawn || 0) + amt : Number(prevWallet.totalWithdrawn || 0);
         const nextAvailable = Math.max(0, nextBalance - pendingWithdrawal);
 
-        const updatedWallet = {
+        const updatedWallet: Record<string, any> = {
           ...prevWallet,
           uid: tx.uid,
           balance: nextBalance,
@@ -6736,27 +6133,7 @@ export async function handleApiV1Request(
           updatedAt: nowTs,
         };
 
-        db.prepare(`
-          INSERT OR REPLACE INTO store_wallets
-          (uid, store_id, store_name, store_slug, owner_email, owner_name, phone, balance, total_credited, total_withdrawn, pending_withdrawal, available_balance, created_at, updated_at, data_json)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `).run(
-          tx.uid,
-          updatedWallet.storeId || null,
-          updatedWallet.storeName || null,
-          updatedWallet.storeSlug || null,
-          updatedWallet.ownerEmail || null,
-          updatedWallet.ownerName || null,
-          updatedWallet.phone || null,
-          nextBalance,
-          Number(updatedWallet.totalCredited || 0),
-          nextTotalWithdrawn,
-          pendingWithdrawal,
-          nextAvailable,
-          walletRow?.created_at || nowIso,
-          nowIso,
-          JSON.stringify(updatedWallet)
-        );
+        await dbSetDoc('store_wallets', String(tx.uid), updatedWallet, true, null, { system: true });
 
         return { ok: true as const, transaction: nextTx, wallet: updatedWallet };
       });
@@ -6795,7 +6172,7 @@ export async function handleApiV1Request(
       return send(200, { success: true, transaction: out.transaction, wallet: out.wallet });
     }
 
-    // 1a-sub. Strict Store Owner Subscription Endpoints (SQLite Ledger + Strict Period Enforcement)
+    // 1a-sub. Strict Store Owner Subscription Endpoints (Firestore Ledger + Strict Period Enforcement)
     if (pathname.startsWith('/api/v1/stores/') && pathname.endsWith('/subscriptions') && req.method === 'GET') {
       const caller = await requireCaller(firebaseToken);
       const storeIdOrSlug = decodeURIComponent(
@@ -6804,7 +6181,7 @@ export async function handleApiV1Request(
       if (!storeIdOrSlug) {
         return send(400, { success: false, message: 'Store identifier is required.' });
       }
-      enforceExpiredStoreSubscriptions();
+      await enforceExpiredStoreSubscriptions();
       let storeSnap = await dbGetDoc('stores', storeIdOrSlug, null, { system: true });
       if (!storeSnap.exists) {
         const bySlug = await dbQueryCollection(
@@ -6860,7 +6237,7 @@ export async function handleApiV1Request(
       if (!storeIdOrSlug) {
         return send(400, { success: false, message: 'Store identifier is required.' });
       }
-      enforceExpiredStoreSubscriptions();
+      await enforceExpiredStoreSubscriptions();
 
       let storeSnap = await dbGetDoc('stores', storeIdOrSlug, null, { system: true });
       if (!storeSnap.exists) {
@@ -6888,14 +6265,38 @@ export async function handleApiV1Request(
       const planDoc = planSnap?.exists && planSnap.data ? planSnap.data : null;
 
       const receiptInput = String(body?.mpesaReceipt || body?.orderId || '').trim();
-      const db = getSqliteDb();
 
       let paidOrder: { id: string; amount: number; mpesa_ref?: string } | null = null;
       if (receiptInput) {
-        const row = db
-          .prepare("SELECT id, amount, mpesa_ref FROM orders WHERE (id = ? OR mpesa_ref = ?) AND category = 'subscription' AND status = 'completed' LIMIT 1")
-          .get(receiptInput, receiptInput) as { id: string; amount: number; mpesa_ref?: string } | undefined;
-        if (row) paidOrder = row;
+        const directOrder = await dbGetDoc('orders', receiptInput, null, { system: true }).catch(() => null);
+        if (
+          directOrder?.exists &&
+          directOrder.data?.category === 'subscription' &&
+          directOrder.data?.status === 'completed'
+        ) {
+          paidOrder = {
+            id: directOrder.id,
+            amount: Number(directOrder.data.amount || 0),
+            mpesa_ref: directOrder.data.mpesaRef || undefined,
+          };
+        } else {
+          const byRef = await dbQueryCollection(
+            'orders',
+            { filters: [{ field: 'mpesaRef', op: '==', value: receiptInput }], limitCount: 5 },
+            null,
+            { system: true }
+          ).catch(() => []);
+          const matchedOrder = byRef.find(
+            (o) => o.data?.category === 'subscription' && o.data?.status === 'completed'
+          );
+          if (matchedOrder) {
+            paidOrder = {
+              id: matchedOrder.id,
+              amount: Number(matchedOrder.data.amount || 0),
+              mpesa_ref: matchedOrder.data.mpesaRef || undefined,
+            };
+          }
+        }
       }
 
       const isFreePlan = Boolean(planDoc && planDoc.active !== false && Number(planDoc.price ?? 1) <= 0);
@@ -6919,7 +6320,7 @@ export async function handleApiV1Request(
 
       // Compute strict period window (1 month = 30 days -> strictly 1 calendar month)
       const strictWindow = computeStrictSubscriptionWindow(authoritativeDurationDays, new Date());
-      const activated = recordStoreSubscriptionActivation({
+      const activated = await recordStoreSubscriptionActivation({
         storeId: storeSnap.id,
         planId: requestedPlanId,
         planName,
@@ -6977,7 +6378,7 @@ export async function handleApiV1Request(
       if (!caller.isAdmin && !caller.hasPermission('approve_users') && !caller.hasPermission('view_analytics')) {
         return send(403, { success: false, message: 'Administrator privileges required.' });
       }
-      enforceExpiredStoreSubscriptions();
+      await enforceExpiredStoreSubscriptions();
       const subDocs = await dbQueryCollection(
         'store_subscriptions',
         { orderByField: 'createdAt', orderByDir: 'desc' },
@@ -7065,7 +6466,7 @@ export async function handleApiV1Request(
         saveInstalipaRuntimeCache(cachedCfg);
         return send(200, {
           success: true,
-          message: 'Instalipa API configuration saved securely in SQLite (Super Admin only).',
+          message: 'Instalipa API configuration saved securely in Firestore (Super Admin only).',
           config: buildMaskedInstalipaSummary(cachedCfg),
         });
       }
@@ -7136,7 +6537,7 @@ export async function handleApiV1Request(
       if (!caller.isAdmin && !caller.hasPermission('view_analytics')) {
         return send(403, { success: false, message: 'Administrator privileges required.' });
       }
-      return send(200, { success: true, stats: getAdminDashboardStats() });
+      return send(200, { success: true, stats: await getAdminDashboardStats() });
     }
 
     if (pathname === '/api/v1/admin/activities' && req.method === 'GET') {
@@ -7181,7 +6582,7 @@ export async function handleApiV1Request(
       if (!caller.isAdmin && !caller.hasPermission('manage_orders') && !caller.hasPermission('view_analytics')) {
         return send(403, { success: false, message: 'Administrator privileges required.' });
       }
-      runPendingPaymentExpirySweep();
+      await runPendingPaymentExpirySweep();
       let payments = await dbQueryCollection('payments', { orderByField: 'createdAt', orderByDir: 'desc' }, firebaseToken);
       const callbacks = await dbQueryCollection('payment_callbacks', { orderByField: 'updatedAt', orderByDir: 'desc' }, firebaseToken);
       const statusFilter = searchParams.get('status');
@@ -7208,7 +6609,7 @@ export async function handleApiV1Request(
       if (!caller.isAdmin && !caller.hasPermission('manage_orders')) {
         return send(403, { success: false, message: 'Administrator privileges required to reconcile payments.' });
       }
-      runPendingPaymentExpirySweep();
+      await runPendingPaymentExpirySweep();
       const paymentId = decodeURIComponent(
         pathname.replace('/api/v1/admin/payments/', '').replace(/\/reconcile$/, '').trim()
       );
@@ -7222,14 +6623,14 @@ export async function handleApiV1Request(
         return send(404, { success: false, message: 'Payment record not found.' });
       }
       const pay = paySnap.data;
-      const expiryCheck = checkPaymentWindowExpiredAfter2Hours({
+      const expiryCheck = await checkPaymentWindowExpiredAfter2Hours({
         paymentId,
         orderId: pay.orderId || null,
         checkoutRequestId: pay.checkoutRequestId || null,
       });
       if (expiryCheck.expired && !expiryCheck.alreadyCompleted) {
         const expMsg = 'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as FAILED).';
-        upsertPaymentRecord({
+        await upsertPaymentRecord({
           id: paymentId,
           orderId: pay.orderId || null,
           paymentMethod: pay.paymentMethod || 'till',
@@ -7324,7 +6725,7 @@ export async function handleApiV1Request(
       }
     }
 
-    // 1c. Strict Three-Tier Backend <-> SQLite Gateway Routes
+    // 1c. Strict Three-Tier Backend <-> Firestore Gateway Routes
     if (pathname === '/api/v1/db/query' && req.method === 'POST') {
       try {
         const body = await parseBody(req);
@@ -7337,7 +6738,7 @@ export async function handleApiV1Request(
           });
         }
         if (['orders', 'payments', 'payment_callbacks'].includes(collectionName.toLowerCase())) {
-          runPendingPaymentExpirySweep();
+          await runPendingPaymentExpirySweep();
         }
         const docs = await dbQueryCollection(
           collectionName,
@@ -7369,7 +6770,7 @@ export async function handleApiV1Request(
 
       if (req.method === 'GET' && docId) {
         if (['orders', 'payments', 'payment_callbacks'].includes(collectionName.toLowerCase())) {
-          runPendingPaymentExpirySweep();
+          await runPendingPaymentExpirySweep();
         }
         const result = await dbGetDoc(collectionName, docId, firebaseToken);
         return send(200, { success: true, ...result });
@@ -7414,7 +6815,7 @@ export async function handleApiV1Request(
       return send(405, { success: false, message: 'Method or document path not allowed.' });
     }
 
-    // Offers & Packages endpoints (SQLite -> Backend -> Frontend / Admin)
+    // Offers & Packages endpoints (Firestore -> Backend -> Frontend / Admin)
     if (
       (pathname === '/api/v1/offers' || pathname === '/api/v1/packages' || pathname === '/api/v1/bundles') &&
       req.method === 'GET'
@@ -7461,7 +6862,7 @@ export async function handleApiV1Request(
         offers: filtered,
         packages: filtered,
         bundles: filtered,
-        message: `Successfully loaded ${filtered.length} telecom offers from SQLite database.`,
+        message: `Successfully loaded ${filtered.length} telecom offers from Firestore database.`,
       });
     }
 
@@ -7546,7 +6947,7 @@ export async function handleApiV1Request(
         success: true,
         id: created.id,
         offer: { id: created.id, ...offerPayload },
-        message: `Offer "${offerPayload.name}" created in SQLite database.`,
+        message: `Offer "${offerPayload.name}" created in Firestore database.`,
       });
     }
 
@@ -7577,7 +6978,7 @@ export async function handleApiV1Request(
         success: true,
         deletedCount: targets.length,
         scope,
-        message: `Deleted ${targets.length} offer(s) from SQLite database.`,
+        message: `Deleted ${targets.length} offer(s) from Firestore database.`,
       });
     }
 
@@ -7680,7 +7081,7 @@ export async function handleApiV1Request(
         targetId: offerId,
         details: { fields: Object.keys(rest) },
       });
-      return send(200, { success: true, id: offerId, message: 'Offer updated in SQLite database.' });
+      return send(200, { success: true, id: offerId, message: 'Offer updated in Firestore database.' });
     }
 
     // Admin Users Management Endpoints
@@ -7689,24 +7090,14 @@ export async function handleApiV1Request(
       if (!caller.isAdmin && !caller.hasPermission('approve_users')) {
         return send(403, { success: false, message: 'Administrator privileges required to sync Firebase Auth users.' });
       }
-      const syncResult = await syncFirebaseAuthUsersToSqlite({ force: true });
-      if (syncResult.ok) {
-        logAdminActivity({
-          actorUid: caller.uid,
-          actorEmail: caller.email,
-          action: 'SYNC_FIREBASE_USERS',
-          targetType: 'users',
-          targetId: 'firebase_auth',
-          details: {
-            imported: syncResult.imported,
-            updated: syncResult.updated,
-            totalFirebaseUsers: syncResult.totalFirebaseUsers,
-          },
-        });
-      }
+      const users = await dbQueryCollection('users', {}, firebaseToken).catch(() => []);
       return send(200, {
-        success: syncResult.ok,
-        ...syncResult,
+        success: true,
+        ok: true,
+        imported: 0,
+        updated: 0,
+        totalFirebaseUsers: users.length,
+        message: 'Firebase users sync automatically to Firestore on sign-in and sign-up.',
       });
     }
 
@@ -7715,11 +7106,7 @@ export async function handleApiV1Request(
       if (!caller.isAdmin && !caller.hasPermission('approve_users')) {
         return send(403, { success: false, message: 'Administrator privileges required to load system users.' });
       }
-      // Best-effort non-fatal sync from Firebase Auth -> SQLite so existing Firebase users are imported automatically
-      const firebaseSync = await Promise.race([
-        syncFirebaseAuthUsersToSqlite({ force: false }).catch(() => null),
-        new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
-      ]);
+      const firebaseSync = null;
       const [userDocs, storeDocs] = await Promise.all([
         dbQueryCollection('users', {}, firebaseToken),
         dbQueryCollection('stores', {}, firebaseToken).catch(() => [] as Array<{ id: string; data: any }>),
@@ -7887,7 +7274,7 @@ export async function handleApiV1Request(
       const uid =
         String(body?.uid || '').trim().replace(/[^a-zA-Z0-9_-]/g, '') ||
         `usr_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const emailConflict = checkGlobalEmailConflict(getSqliteDb(), email, {
+      const emailConflict = await checkGlobalEmailConflict(email, {
         excludeUid: uid,
         excludeOwnStoresForUid: uid,
       });
@@ -7920,7 +7307,7 @@ export async function handleApiV1Request(
       }
 
       await dbSetDoc('users', uid, userPayload, true, firebaseToken);
-      upsertAccountLookupInSqlite({
+      await upsertAccountLookup({
         uid,
         email,
         authEmail: email,
@@ -7948,7 +7335,7 @@ export async function handleApiV1Request(
         success: true,
         uid,
         user: userPayload,
-        message: `User "${email}" added to SQLite database.`,
+        message: `User "${email}" added to Firestore database.`,
       });
     }
 
@@ -7964,11 +7351,9 @@ export async function handleApiV1Request(
 
       if (req.method === 'DELETE') {
         await dbDeleteDoc('users', uid, firebaseToken);
-        deleteAllAccountLookupsForUid(uid);
-        removeUserCredentialFromSqlite(uid);
+        await deleteAllAccountLookupsForUid(uid);
         await dbDeleteDoc('admins', uid, null, { system: true }).catch(() => {});
         await dbSetDoc('deleted_accounts', uid, { uid, deletedAt: { __serverTimestamp: true } }, false, null, { system: true }).catch(() => {});
-        await deleteFirebaseUserIfConfigured(uid).catch(() => {});
         const reqDocs = await dbQueryCollection(
           'account_change_requests',
           { filters: [{ field: 'uid', op: '==', value: uid }] },
@@ -7987,14 +7372,13 @@ export async function handleApiV1Request(
 
       const body = await parseBody(req);
       const { uid: _ignoredUid, createdAt: _ignoredCreated, _reconciledFromStore: _ignoredSynth, ...updates } = body || {};
-      const db = getSqliteDb();
       const prevUserSnap = await dbGetDoc('users', uid, null, { system: true }).catch(() => null);
       const prevEmail = String(prevUserSnap?.data?.email || '').trim().toLowerCase();
       const prevAuthEmail = String(prevUserSnap?.data?.authEmail || '').trim().toLowerCase();
       const nextEmail = updates.email !== undefined ? String(updates.email || '').trim().toLowerCase() : '';
 
       if (nextEmail && nextEmail.includes('@')) {
-        const emailConflict = checkGlobalEmailConflict(db, nextEmail, {
+        const emailConflict = await checkGlobalEmailConflict(nextEmail, {
           excludeUid: uid,
           excludeOwnStoresForUid: uid,
         });
@@ -8015,45 +7399,38 @@ export async function handleApiV1Request(
       await dbSetDoc('users', uid, { uid, ...patchData }, true, firebaseToken);
       if (updates.email !== undefined || updates.authEmail !== undefined) {
         if (prevEmail && nextEmail && prevEmail !== nextEmail) {
-          deleteAccountLookupFromSqlite({ type: 'email', value: prevEmail, uid });
-          db.prepare('DELETE FROM email_otps WHERE LOWER(email) = ?').run(prevEmail);
+          await deleteAccountLookup({ type: 'email', value: prevEmail, uid });
         }
         if (prevAuthEmail && nextEmail && prevAuthEmail !== prevEmail && prevAuthEmail !== nextEmail) {
-          deleteAccountLookupFromSqlite({ type: 'email', value: prevAuthEmail, uid });
+          await deleteAccountLookup({ type: 'email', value: prevAuthEmail, uid });
         }
-        updateUserCredentialEmailInSqlite({
-          uid,
-          email: nextEmail || updates.email,
-          authEmail: updates.authEmail || nextEmail || updates.email,
-        });
-        upsertAccountLookupInSqlite({
+        await upsertAccountLookup({
           uid,
           email: nextEmail || updates.email,
           authEmail: updates.authEmail || nextEmail || updates.email,
           phone: updates.phone,
         });
         if (nextEmail && prevEmail !== nextEmail) {
-          const storeRows = db
-            .prepare('SELECT id, data_json FROM stores WHERE owner_uid = ? OR (LOWER(owner_email) = ? AND ? != \'\')')
-            .all(uid, prevEmail, prevEmail) as Array<{ id: string; data_json: string }>;
-          for (const row of storeRows) {
-            try {
-              const sData = JSON.parse(row.data_json || '{}');
-              const prevContact = String(sData.contactEmail || '').trim().toLowerCase();
-              await dbUpdateDoc(
-                'stores',
-                row.id,
-                {
-                  ownerEmail: nextEmail,
-                  ...(!prevContact || prevContact === prevEmail ? { contactEmail: nextEmail } : {}),
-                  updatedAt: { __serverTimestamp: true },
-                },
-                null,
-                { system: true }
-              );
-            } catch {}
+          const allStores = await dbQueryCollection('stores', {}, null, { system: true }).catch(() => []);
+          const matchedStores = allStores.filter(
+            (s) =>
+              s.data?.ownerUid === uid ||
+              (prevEmail && String(s.data?.ownerEmail || '').trim().toLowerCase() === prevEmail)
+          );
+          for (const st of matchedStores) {
+            const prevContact = String(st.data?.contactEmail || '').trim().toLowerCase();
+            await dbUpdateDoc(
+              'stores',
+              st.id,
+              {
+                ownerEmail: nextEmail,
+                ...(!prevContact || prevContact === prevEmail ? { contactEmail: nextEmail } : {}),
+                updatedAt: { __serverTimestamp: true },
+              },
+              null,
+              { system: true }
+            ).catch(() => {});
           }
-          await updateFirebaseEmailIfConfigured({ uid, newEmail: nextEmail }).catch(() => {});
         }
       }
       if (updates.role !== undefined || updates.customPermissions !== undefined) {
@@ -8088,7 +7465,7 @@ export async function handleApiV1Request(
         targetId: uid,
         details: { updates: Object.keys(updates) },
       });
-      return send(200, { success: true, uid, message: 'User updated in SQLite database.' });
+      return send(200, { success: true, uid, message: 'User updated in Firestore database.' });
     }
 
     // GET /api/v1/orders (Customer's own orders or Admin's all orders)
@@ -8102,7 +7479,7 @@ export async function handleApiV1Request(
       });
     }
 
-    // POST /api/v1/orders - Server calculates authoritative price from SQLite
+    // POST /api/v1/orders - Server calculates authoritative price from Firestore
     if (pathname === '/api/v1/orders' && req.method === 'POST') {
       const body = await parseBody(req);
       const {
@@ -8184,7 +7561,7 @@ export async function handleApiV1Request(
           : null;
 
       // Enforce strict store subscription window before allowing customer checkout on any sub-store
-      enforceExpiredStoreSubscriptions();
+      await enforceExpiredStoreSubscriptions();
       let resolvedStoreName = safeStoreNameInput || null;
       if (effectiveStoreId && resolvedCategory.toLowerCase() !== 'subscription') {
         const storeSnap = await dbGetDoc('stores', effectiveStoreId, null, { system: true }).catch(() => null);
@@ -8208,6 +7585,7 @@ export async function handleApiV1Request(
           ? 'till'
           : undefined;
       const effectivePayer = safePayerPhone || safeRecipientPhone;
+      await hydrateStoreMpesaConfig(effectiveStoreId);
       const credsForOrder = resolveMpesaCredentialsForStore({
         storeId: effectiveStoreId,
         purchaseType: resolvedPurchaseType,
@@ -8263,7 +7641,7 @@ export async function handleApiV1Request(
 
       const { id: createdOrderId } = await dbAddDoc('orders', orderPayload, null, { system: true });
 
-      recordOrderStatusHistory({
+      await recordOrderStatusHistory({
         orderId: createdOrderId,
         previousStatus: null,
         newStatus: 'pending',
@@ -8288,14 +7666,14 @@ export async function handleApiV1Request(
         discountAmount: pricing.discountAmount,
         amount: pricing.finalAmount,
         currency: 'KES',
-        message: 'Order persisted in SQLite with server-verified pricing.',
+        message: 'Order persisted in Firestore with server-verified pricing.',
         createdAt: new Date().toISOString(),
       });
     }
 
     // GET /api/v1/orders/:orderId
     if (pathname.startsWith('/api/v1/orders/') && req.method === 'GET' && !pathname.endsWith('/status')) {
-      runPendingPaymentExpirySweep();
+      await runPendingPaymentExpirySweep();
       const orderId = decodeURIComponent(pathname.replace('/api/v1/orders/', '').trim());
       if (!orderId || orderId.includes('/')) {
         return send(400, { success: false, message: 'Invalid order ID.' });
@@ -8400,7 +7778,7 @@ export async function handleApiV1Request(
           existingOrder?.data?.checkoutRequestId ||
           PAYMENT_SESSIONS.get(orderId)?.checkoutRequestId ||
           PAYMENT_SESSIONS.get(rawOrderId)?.checkoutRequestId;
-        const expiryCheck = checkPaymentWindowExpiredAfter2Hours({
+        const expiryCheck = await checkPaymentWindowExpiredAfter2Hours({
           orderId,
           checkoutRequestId: checkoutId ? String(checkoutId) : null,
         });
@@ -8414,7 +7792,7 @@ export async function handleApiV1Request(
             expiredAfter2Hours: true,
             updatedAt: { __serverTimestamp: true },
           }).catch(() => {});
-          upsertPaymentRecord({
+          await upsertPaymentRecord({
             orderId,
             checkoutRequestId: checkoutId ? String(checkoutId) : null,
             paymentMethod: existingOrder?.data?.paymentMethodType || 'till',
@@ -8471,7 +7849,7 @@ export async function handleApiV1Request(
 
       await safeUpdateOrderInDb(orderId, updateData);
       if (status === 'failed' || status === 'insufficient_funds') {
-        upsertPaymentRecord({
+        await upsertPaymentRecord({
           orderId,
           checkoutRequestId: existingOrder?.data?.checkoutRequestId || null,
           paymentMethod: existingOrder?.data?.paymentMethodType || 'till',
@@ -8480,7 +7858,7 @@ export async function handleApiV1Request(
           failureReason: failureMessage || null,
         });
       }
-      recordOrderStatusHistory({
+      await recordOrderStatusHistory({
         orderId,
         previousStatus: prevStatus,
         newStatus: status,
@@ -8511,6 +7889,7 @@ export async function handleApiV1Request(
     // GET /api/v1/mpesa/config
     if (pathname === '/api/v1/mpesa/config' && req.method === 'GET') {
       const storeIdParam = (searchParams.get('storeId') || '').trim() || null;
+      await hydrateStoreMpesaConfig(storeIdParam);
       return send(200, {
         success: true,
         config: getSafePublicConfig(hostHeader, storeIdParam),
@@ -8522,6 +7901,7 @@ export async function handleApiV1Request(
       const caller = await requireCaller(firebaseToken);
       const requestedStoreId = (searchParams.get('storeId') || '').trim() || null;
       const store = await resolveAuthorizedStoreForCredentials(caller, requestedStoreId);
+      await hydrateStoreMpesaConfig(store.id);
       return send(200, {
         success: true,
         credentials: buildSafeStoreCredentialsSummary(store.id, String(store.data?.name || '')),
@@ -8532,6 +7912,7 @@ export async function handleApiV1Request(
       const caller = await requireCaller(firebaseToken);
       const body = await parseBody(req);
       const store = await resolveAuthorizedStoreForCredentials(caller, body?.storeId);
+      await hydrateStoreMpesaConfig(store.id);
       const existing = getRawStoreMpesaConfig(store.id);
 
       const clearKeys = Boolean(body?.clearKeys);
@@ -8543,12 +7924,12 @@ export async function handleApiV1Request(
           : 'paybill';
       const environment: 'production' | 'sandbox' =
         body?.environment === 'sandbox' ? 'sandbox' : 'production';
-      const db = getSqliteDb();
       const docId = `${STORE_MPESA_CONFIG_DOC_PREFIX}${store.id}`;
       const nowIso = new Date().toISOString();
 
       if (clearKeys) {
-        db.prepare('DELETE FROM api_keys WHERE id = ?').run(docId);
+        await dbDeleteDoc('api_keys', docId, null, { system: true }).catch(() => {});
+        STORE_MPESA_CONFIG_CACHE.set(store.id, { data: null });
         logAdminActivity({
           actorUid: caller.uid,
           actorEmail: caller.email,
@@ -8663,19 +8044,12 @@ export async function handleApiV1Request(
         updatedAt: nowIso,
       };
 
-      const existingRow = db.prepare('SELECT created_at FROM api_keys WHERE id = ? LIMIT 1').get(docId) as
-        | { created_at?: string }
-        | undefined;
-      db.prepare(`
-        INSERT OR REPLACE INTO api_keys (id, updated_by, created_at, updated_at, data_json)
-        VALUES (?, ?, ?, ?, ?)
-      `).run(
-        docId,
-        caller.email || caller.uid,
-        existingRow?.created_at || nowIso,
-        nowIso,
-        JSON.stringify(recordPayload)
-      );
+      await dbSetDoc('api_keys', docId, recordPayload, true, null, { system: true });
+      STORE_MPESA_CONFIG_CACHE.set(store.id, {
+        data: recordPayload,
+        updatedAt: nowIso,
+        updatedBy: caller.email || caller.uid,
+      });
 
       logAdminActivity({
         actorUid: caller.uid,
@@ -8699,8 +8073,8 @@ export async function handleApiV1Request(
       const caller = await requireCaller(firebaseToken);
       const requestedStoreId = (searchParams.get('storeId') || '').trim() || null;
       const store = await resolveAuthorizedStoreForCredentials(caller, requestedStoreId);
-      const db = getSqliteDb();
-      db.prepare('DELETE FROM api_keys WHERE id = ?').run(`${STORE_MPESA_CONFIG_DOC_PREFIX}${store.id}`);
+      await dbDeleteDoc('api_keys', `${STORE_MPESA_CONFIG_DOC_PREFIX}${store.id}`, null, { system: true }).catch(() => {});
+      STORE_MPESA_CONFIG_CACHE.set(store.id, { data: null });
       logAdminActivity({
         actorUid: caller.uid,
         actorEmail: caller.email,
@@ -8719,6 +8093,7 @@ export async function handleApiV1Request(
       const caller = await requireCaller(firebaseToken);
       const body = await parseBody(req);
       const store = await resolveAuthorizedStoreForCredentials(caller, body?.storeId);
+      await hydrateStoreMpesaConfig(store.id);
       const existing = getRawStoreMpesaConfig(store.id);
       const modeToTest: PaymentMode = body?.mode === 'till' ? 'till' : 'paybill';
       const environment: 'production' | 'sandbox' =
@@ -8819,7 +8194,7 @@ export async function handleApiV1Request(
 
     // GET /api/v1/mpesa/test-status/:checkoutRequestId
     if (pathname.startsWith('/api/v1/mpesa/test-status/') && req.method === 'GET') {
-      runPendingPaymentExpirySweep();
+      await runPendingPaymentExpirySweep();
       const checkoutRequestId = decodeURIComponent(pathname.replace('/api/v1/mpesa/test-status/', '').trim());
       if (!checkoutRequestId) {
         return send(400, { success: false, message: 'checkoutRequestId is required.' });
@@ -8989,7 +8364,7 @@ export async function handleApiV1Request(
     // POST /api/v1/payments/manual - Initiate/record a pending manual Paybill or Till payment reference
     // CRITICAL: Never marks payment as confirmed merely because a customer enters an M-Pesa code.
     if (pathname === '/api/v1/payments/manual' && req.method === 'POST') {
-      runPendingPaymentExpirySweep();
+      await runPendingPaymentExpirySweep();
       const body = await parseBody(req);
       const orderId = String(body?.orderId || '').trim();
       const paymentMethod = body?.paymentMethod === 'till' ? 'manual_till' : 'manual_paybill';
@@ -9007,6 +8382,7 @@ export async function handleApiV1Request(
       const ord = orderSnap.data;
       const requestedMethod: PaymentMode = paymentMethod === 'manual_till' ? 'till' : 'paybill';
       const ordPurchaseType: 'self' | 'other' = ord.purchaseType === 'other' ? 'other' : 'self';
+      await hydrateStoreMpesaConfig(ord.storeId);
       const creds = resolveMpesaCredentialsForStore({
         storeId: ord.storeId || null,
         purchaseType: ordPurchaseType,
@@ -9027,11 +8403,11 @@ export async function handleApiV1Request(
           ? null
           : ord.accountReference || `VZ-${orderId.slice(-8).toUpperCase()}`;
 
-      const manualExpiryCheck = checkPaymentWindowExpiredAfter2Hours({ orderId });
+      const manualExpiryCheck = await checkPaymentWindowExpiredAfter2Hours({ orderId });
       if (manualExpiryCheck.expired && !manualExpiryCheck.alreadyCompleted) {
         const expiredErr =
           'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as failed).';
-        upsertPaymentRecord({
+        await upsertPaymentRecord({
           orderId,
           userId: ord.userId || null,
           paymentMethod,
@@ -9060,7 +8436,7 @@ export async function handleApiV1Request(
         });
       }
 
-      const paymentId = upsertPaymentRecord({
+      const paymentId = await upsertPaymentRecord({
         orderId,
         userId: ord.userId || null,
         paymentMethod: effectiveManualMethod,
@@ -9115,7 +8491,7 @@ export async function handleApiV1Request(
 
     // POST /api/v1/payments/stk-push - Authoritative Customer Checkout STK Push
     if (pathname === '/api/v1/payments/stk-push' && req.method === 'POST') {
-      runPendingPaymentExpirySweep();
+      await runPendingPaymentExpirySweep();
       const body = await parseBody(req);
       const {
         orderId,
@@ -9139,14 +8515,14 @@ export async function handleApiV1Request(
         });
       }
 
-      // Always read authoritative order amount from SQLite if orderId is supplied
+      // Always read authoritative order amount from Firestore if orderId is supplied
       let authoritativeOrder: Record<string, any> | null = null;
       if (orderId) {
         const ordSnap = await dbGetDoc('orders', String(orderId), null, { system: true }).catch(() => null);
         if (ordSnap?.exists && ordSnap.data) {
           authoritativeOrder = ordSnap.data;
         }
-        const stkExpiryCheck = checkPaymentWindowExpiredAfter2Hours({ orderId: String(orderId) });
+        const stkExpiryCheck = await checkPaymentWindowExpiredAfter2Hours({ orderId: String(orderId) });
         if (stkExpiryCheck.expired && !stkExpiryCheck.alreadyCompleted) {
           const expiredErr =
             'Payment was not completed within 2 hours and cannot be completed after 2 hours (marked as failed).';
@@ -9158,7 +8534,7 @@ export async function handleApiV1Request(
             expiredAfter2Hours: true,
             updatedAt: { __serverTimestamp: true },
           }).catch(() => {});
-          upsertPaymentRecord({
+          await upsertPaymentRecord({
             orderId: String(orderId),
             userId: authoritativeOrder?.userId || null,
             paymentMethod: paymentMethodType === 'paybill' ? 'mpesa_paybill_stk' : 'mpesa_till_stk',
@@ -9207,6 +8583,7 @@ export async function handleApiV1Request(
             : 'data')
       ).slice(0, 50);
 
+      await hydrateStoreMpesaConfig(effectiveStoreId);
       const creds = resolveMpesaCredentialsForStore({
         storeId: effectiveStoreId,
         purchaseType: resolvedPurchaseType,
@@ -9447,7 +8824,7 @@ export async function handleApiV1Request(
             }).catch(() => {});
           }
 
-          upsertPaymentRecord({
+          await upsertPaymentRecord({
             orderId: orderId || null,
             userId: authoritativeOrder?.userId || null,
             paymentMethod: resolvedMode === 'paybill' ? 'mpesa_paybill_stk' : 'mpesa_till_stk',
@@ -9574,7 +8951,7 @@ export async function handleApiV1Request(
 
     // GET /api/v1/payments/query-stk/:checkoutRequestId
     if (pathname.startsWith('/api/v1/payments/query-stk/')) {
-      runPendingPaymentExpirySweep();
+      await runPendingPaymentExpirySweep();
       const checkoutRequestId = decodeURIComponent(pathname.replace('/api/v1/payments/query-stk/', '').trim());
       const queryModeParam = searchParams.get('mode');
       const queryOrderId = searchParams.get('orderId') || '';
@@ -9621,7 +8998,7 @@ export async function handleApiV1Request(
       const resolvedOrderId =
         queryOrderId ||
         matchedSession?.orderId ||
-        (checkoutRequestId ? findOrderIdByCheckoutRequestId(checkoutRequestId) || '' : '');
+        (checkoutRequestId ? (await findOrderIdByCheckoutRequestId(checkoutRequestId)) || '' : '');
       const mode: PaymentMode =
         queryModeParam === 'till'
           ? 'till'
@@ -9654,7 +9031,7 @@ export async function handleApiV1Request(
           }
         }
       }
-      const queryExpiry = checkPaymentWindowExpiredAfter2Hours({
+      const queryExpiry = await checkPaymentWindowExpiredAfter2Hours({
         orderId: resolvedOrderId || queryOrderId,
         checkoutRequestId,
       });
@@ -9679,7 +9056,7 @@ export async function handleApiV1Request(
             { system: true }
           ).catch(() => {});
         }
-        upsertPaymentRecord({
+        await upsertPaymentRecord({
           orderId: resolvedOrderId || null,
           paymentMethod: mode,
           amount: Number(matchedSession?.amount || 0),
@@ -9717,6 +9094,7 @@ export async function handleApiV1Request(
         });
       }
 
+      await hydrateStoreMpesaConfig(queryStoreId);
       const resolvedQueryCreds = resolveMpesaCredentialsForStore({
         storeId: queryStoreId,
         purchaseType: queryPurchaseType,
@@ -9797,7 +9175,7 @@ export async function handleApiV1Request(
           }
 
           if (normalizedStatus === 'pending') {
-            const postQueryExpiry = checkPaymentWindowExpiredAfter2Hours({
+            const postQueryExpiry = await checkPaymentWindowExpiredAfter2Hours({
               orderId: resolvedOrderId || queryOrderId,
               checkoutRequestId,
             });
@@ -9840,7 +9218,7 @@ export async function handleApiV1Request(
               { system: true }
             ).catch(() => {});
 
-            upsertPaymentRecord({
+            await upsertPaymentRecord({
               orderId: resolvedOrderId || null,
               paymentMethod: mode,
               amount: Number(matchedSession?.amount || 0),
@@ -9908,7 +9286,7 @@ export async function handleApiV1Request(
 
     // GET /api/v1/payments/status/:orderId
     if (pathname.startsWith('/api/v1/payments/status/')) {
-      runPendingPaymentExpirySweep();
+      await runPendingPaymentExpirySweep();
       const targetOrderId = decodeURIComponent(pathname.replace('/api/v1/payments/status/', '').trim());
       const queryCheckoutId = (searchParams.get('checkoutRequestId') || '').trim();
       const session = PAYMENT_SESSIONS.get(targetOrderId);
@@ -9961,7 +9339,7 @@ export async function handleApiV1Request(
               }
             }
 
-            const statusExpiry = checkPaymentWindowExpiredAfter2Hours({
+            const statusExpiry = await checkPaymentWindowExpiredAfter2Hours({
               orderId: lookupOrderId,
               checkoutRequestId: checkoutId,
             });
@@ -9984,7 +9362,7 @@ export async function handleApiV1Request(
                 expiredAfter2Hours: true,
                 updatedAt: { __serverTimestamp: true },
               }).catch(() => {});
-              upsertPaymentRecord({
+              await upsertPaymentRecord({
                 orderId: lookupOrderId,
                 userId: dbOrder.data.userId || null,
                 paymentMethod: dbOrder.data.paymentMethodType || 'till',
@@ -10084,7 +9462,7 @@ export async function handleApiV1Request(
             expiredAfter2Hours: true,
             updatedAt: { __serverTimestamp: true },
           }).catch(() => {});
-          upsertPaymentRecord({
+          await upsertPaymentRecord({
             orderId: targetOrderId,
             paymentMethod: session.paymentMethodType || 'till',
             amount: Number(session.amount || 0),
@@ -10104,7 +9482,7 @@ export async function handleApiV1Request(
 
     // POST /api/v1/payments/callback - Idempotent Safaricom M-Pesa STK Callback Webhook
     if (pathname === '/api/v1/payments/callback' && req.method === 'POST') {
-      runPendingPaymentExpirySweep();
+      await runPendingPaymentExpirySweep();
       const callbackData = await parseBody(req);
       console.log('[M-Pesa Webhook Callback received]:', JSON.stringify(callbackData));
 
@@ -10159,7 +9537,7 @@ export async function handleApiV1Request(
         }
 
         if (!resolvedOrderId && checkoutId) {
-          resolvedOrderId = findOrderIdByCheckoutRequestId(checkoutId);
+          resolvedOrderId = await findOrderIdByCheckoutRequestId(checkoutId);
         }
 
         const existingOrderSnap = resolvedOrderId
@@ -10168,7 +9546,7 @@ export async function handleApiV1Request(
         const expectedAmount = Number(existingOrderSnap?.data?.amount ?? existingCbData?.amount ?? 0);
         const paidAmountNum = paidAmountRaw !== undefined && paidAmountRaw !== null ? Number(paidAmountRaw) : null;
 
-        const cbExpiryCheck = checkPaymentWindowExpiredAfter2Hours({
+        const cbExpiryCheck = await checkPaymentWindowExpiredAfter2Hours({
           orderId: resolvedOrderId,
           checkoutRequestId: checkoutId,
         });
@@ -10266,7 +9644,7 @@ export async function handleApiV1Request(
             null
           );
         } else {
-          upsertPaymentRecord({
+          await upsertPaymentRecord({
             orderId: resolvedOrderId || null,
             userId: existingOrderSnap?.data?.userId || null,
             paymentMethod: existingOrderSnap?.data?.paymentMethodType || existingCbData?.paymentMethodType || 'till',
@@ -10317,7 +9695,7 @@ export async function handleApiV1Request(
               updatedAt: { __serverTimestamp: true },
             }).catch(() => {});
 
-            recordOrderStatusHistory({
+            await recordOrderStatusHistory({
               orderId: resolvedOrderId,
               previousStatus: existingOrderSnap?.data?.status || 'pending',
               newStatus: resolvedStatus,
@@ -10337,7 +9715,7 @@ export async function handleApiV1Request(
 
     // GET /api/v1/payments/:id (Single payment record lookup for owner/admin)
     if (pathname.startsWith('/api/v1/payments/') && req.method === 'GET') {
-      runPendingPaymentExpirySweep();
+      await runPendingPaymentExpirySweep();
       const id = decodeURIComponent(pathname.replace('/api/v1/payments/', '').trim());
       if (!id || id.includes('/')) {
         return send(400, { success: false, message: 'Invalid payment ID.' });
@@ -10357,6 +9735,7 @@ export async function handleApiV1Request(
       success: false,
       error: 'Endpoint Not Found',
       requestedUrl: pathname,
+    });
     });
   } catch (unhandledErr: any) {
     const status = mapDbErrorStatus(unhandledErr);
