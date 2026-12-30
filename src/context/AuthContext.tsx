@@ -334,10 +334,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
     loadRolesMap();
-    const interval = setInterval(loadRolesMap, 30000);
     return () => {
       active = false;
-      clearInterval(interval);
     };
   }, []);
 
@@ -510,7 +508,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         };
 
         await syncProfileFromBackend();
-        profileTimer = setInterval(syncProfileFromBackend, 15000);
       } catch (err) {
         console.error('Error synchronizing user session:', err);
         setLoading(false);

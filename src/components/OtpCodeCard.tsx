@@ -89,7 +89,6 @@ export const OtpCodeCard: React.FC<OtpCodeCardProps> = ({
   backLabel = 'Back',
   children,
 }) => {
-  const palette = ACCENT_PALETTES[accent];
   const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
   const [focusedIndex, setFocusedIndex] = useState<number>(0);
   const [secondsLeft, setSecondsLeft] = useState<number>(expiresInSeconds);
@@ -180,155 +179,120 @@ export const OtpCodeCard: React.FC<OtpCodeCardProps> = ({
   const isComplete = code.replace(/\D/g, '').length === 6;
 
   return (
-    <div
-      className={`relative overflow-hidden rounded-2xl bg-linear-to-br ${palette.cardBg} border ${palette.border} text-white shadow-2xl p-5`}
-    >
-      {/* Decorative Background Layer (Glowing Orbs + Geometric Grid Pattern) */}
-      <div
-        aria-hidden="true"
-        className={`pointer-events-none absolute -top-12 -right-12 w-40 h-40 rounded-full blur-2xl ${palette.orb1}`}
-      />
-      <div
-        aria-hidden="true"
-        className={`pointer-events-none absolute -bottom-14 -left-10 w-44 h-44 rounded-full blur-2xl ${palette.orb2}`}
-      />
-      <svg
-        aria-hidden="true"
-        className="pointer-events-none absolute inset-0 w-full h-full opacity-[0.07]"
-      >
-        <defs>
-          <pattern id="otp-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-            <path d="M 24 0 L 0 0 0 24" fill="none" stroke="white" strokeWidth="1" />
-          </pattern>
-        </defs>
-        <rect width="100%" height="100%" fill="url(#otp-grid)" />
-      </svg>
-
-      <div className="relative z-10 space-y-4">
-        {/* Card Header */}
-        <div className="flex items-start justify-between gap-3">
-          <div>
-            <div
-              className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full border text-[10px] font-black uppercase tracking-wider ${palette.badge}`}
-            >
-              <ShieldCheck className="w-3 h-3" />
-              <span>{badgeText}</span>
-            </div>
-            <h3 className="text-lg font-black tracking-tight text-white mt-2">{title}</h3>
-            <p className="text-xs text-slate-300 mt-0.5 leading-relaxed">{subtitle}</p>
+    <div className="rounded-xl bg-white border border-gray-200 text-gray-900 shadow-sm p-5 space-y-4">
+      {/* Header */}
+      <div className="flex items-start justify-between gap-3">
+        <div>
+          <div className="text-[10px] font-extrabold uppercase tracking-wider text-gray-500 mb-1">
+            {badgeText}
           </div>
-          <div className="w-10 h-10 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
-            <Lock className="w-5 h-5 text-white" />
-          </div>
+          <h3 className="text-base font-extrabold text-gray-900">{title}</h3>
+          <p className="text-xs text-gray-600 mt-0.5 leading-relaxed">{subtitle}</p>
         </div>
+      </div>
 
-        {/* Mail Origin & Recipient Strip */}
-        <div className="rounded-xl bg-white/8 border border-white/15 px-3 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 text-[11px]">
-          <div className="flex items-center gap-2 text-slate-200">
-            <Mail className="w-3.5 h-3.5 text-sky-300 shrink-0" />
-            {recipientNotice ? (
-              recipientNotice
-            ) : (
-              <span>
-                Sent to <strong className="text-white font-bold">{maskedEmail}</strong>
-              </span>
-            )}
-          </div>
-          {!hideSenderEmail && senderEmail && (
-            <span className="text-[10px] text-slate-300 font-mono">
-              From: {senderEmail}
+      {/* Recipient Strip */}
+      <div className="rounded-lg bg-gray-50 border border-gray-200 px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1 text-[11px] text-gray-700">
+        <div className="flex items-center gap-1.5 font-medium">
+          {recipientNotice ? (
+            recipientNotice
+          ) : (
+            <span>
+              Sent to <strong className="text-gray-900 font-bold">{maskedEmail}</strong>
             </span>
           )}
         </div>
+        {!hideSenderEmail && senderEmail && (
+          <span className="text-[10px] text-gray-500 font-mono">From: {senderEmail}</span>
+        )}
+      </div>
 
-        {/* 6-Digit Verification Boxes */}
-        <div>
-          <div className="flex items-center justify-between text-[11px] font-bold text-slate-300 mb-2">
-            <span>Enter 6-Digit Verification Code</span>
-            <span className={secondsLeft > 0 ? 'text-emerald-300 font-mono' : 'text-red-300 font-mono'}>
-              {secondsLeft > 0 ? `Expires in ${formattedTimer}` : 'Code expired'}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-6 gap-2">
-            {digits.map((digit, index) => (
-              <input
-                key={index}
-                ref={(el) => {
-                  inputRefs.current[index] = el;
-                }}
-                type="text"
-                inputMode="numeric"
-                autoComplete={index === 0 ? 'one-time-code' : 'off'}
-                maxLength={6}
-                aria-label={`Verification digit ${index + 1}`}
-                value={digit}
-                onFocus={() => setFocusedIndex(index)}
-                onChange={(e) => handleInputChange(index, e.target.value)}
-                onKeyDown={(e) => handleKeyDown(index, e)}
-                onPaste={handlePaste}
-                className={`h-12 sm:h-13 w-full rounded-xl border-2 text-center text-xl font-black font-mono outline-none transition-all ${
-                  focusedIndex === index
-                    ? palette.digitFocus
-                    : digit
-                    ? palette.digitFilled
-                    : 'border-white/20 bg-slate-900/60 text-white'
-                }`}
-              />
-            ))}
-          </div>
+      {/* 6-Digit Verification Inputs */}
+      <div>
+        <div className="flex items-center justify-between text-[11px] font-bold text-gray-700 mb-1.5">
+          <span>Enter 6-Digit Code</span>
+          <span className={secondsLeft > 0 ? 'text-gray-600 font-mono' : 'text-red-600 font-mono'}>
+            {secondsLeft > 0 ? `Expires in ${formattedTimer}` : 'Code expired'}
+          </span>
         </div>
 
-        {/* Optional Extra Fields (e.g., New Password for Forgot Password) */}
-        {children}
+        <div className="grid grid-cols-6 gap-2">
+          {digits.map((digit, index) => (
+            <input
+              key={index}
+              ref={(el) => {
+                inputRefs.current[index] = el;
+              }}
+              type="text"
+              inputMode="numeric"
+              autoComplete={index === 0 ? 'one-time-code' : 'off'}
+              maxLength={6}
+              aria-label={`Verification digit ${index + 1}`}
+              value={digit}
+              onFocus={() => setFocusedIndex(index)}
+              onChange={(e) => handleInputChange(index, e.target.value)}
+              onKeyDown={(e) => handleKeyDown(index, e)}
+              onPaste={handlePaste}
+              className={`h-11 w-full rounded-lg border text-center text-lg font-bold font-mono outline-none transition-all ${
+                focusedIndex === index
+                  ? 'border-gray-900 ring-1 ring-gray-900/20 bg-white text-gray-900'
+                  : digit
+                  ? 'border-gray-400 bg-gray-50 text-gray-900'
+                  : 'border-gray-300 bg-white text-gray-900'
+              }`}
+            />
+          ))}
+        </div>
+      </div>
 
-        {/* Actions */}
-        <div className="space-y-2 pt-1">
-          <button
-            type="button"
-            disabled={verifying || !isComplete}
-            onClick={() => onVerify(code.replace(/\D/g, ''))}
-            className={`w-full py-2.5 px-4 rounded-xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shadow-lg ${palette.button}`}
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            <span>{verifying ? verifyingLabel : verifyButtonLabel}</span>
-          </button>
+      {/* Extra Fields */}
+      {children}
 
-          <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
-            {onBack ? (
-              <button
-                type="button"
-                onClick={onBack}
-                className="inline-flex items-center gap-1 text-slate-300 hover:text-white font-semibold cursor-pointer"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>{backLabel}</span>
-              </button>
-            ) : (
-              <span />
-            )}
+      {/* Actions */}
+      <div className="space-y-2 pt-1">
+        <button
+          type="button"
+          disabled={verifying || !isComplete}
+          onClick={() => onVerify(code.replace(/\D/g, ''))}
+          className="w-full py-2.5 px-4 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed bg-gray-900 hover:bg-gray-800 text-white shadow-xs"
+        >
+          <span>{verifying ? verifyingLabel : verifyButtonLabel}</span>
+        </button>
 
-            {onResend && (
-              <button
-                type="button"
-                disabled={resending || resendCooldown > 0}
-                onClick={async () => {
-                  setResendCooldown(30);
-                  await onResend();
-                }}
-                className="inline-flex items-center gap-1.5 text-sky-300 hover:text-white font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <RefreshCw className={`w-3 h-3 ${resending ? 'animate-spin' : ''}`} />
-                <span>
-                  {resending
-                    ? 'Sending...'
-                    : resendCooldown > 0
-                    ? `Resend in ${resendCooldown}s`
-                    : 'Resend 6-Digit Code'}
-                </span>
-              </button>
-            )}
-          </div>
+        <div className="flex items-center justify-between gap-2 pt-1 text-[11px]">
+          {onBack ? (
+            <button
+              type="button"
+              onClick={onBack}
+              className="inline-flex items-center gap-1 text-gray-600 hover:text-gray-900 font-semibold cursor-pointer"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>{backLabel}</span>
+            </button>
+          ) : (
+            <span />
+          )}
+
+          {onResend && (
+            <button
+              type="button"
+              disabled={resending || resendCooldown > 0}
+              onClick={async () => {
+                setResendCooldown(30);
+                await onResend();
+              }}
+              className="inline-flex items-center gap-1.5 text-blue-600 hover:text-blue-800 font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              <RefreshCw className={`w-3 h-3 ${resending ? 'animate-spin' : ''}`} />
+              <span>
+                {resending
+                  ? 'Sending...'
+                  : resendCooldown > 0
+                  ? `Resend in ${resendCooldown}s`
+                  : 'Resend Code'}
+              </span>
+            </button>
+          )}
         </div>
       </div>
     </div>

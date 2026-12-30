@@ -475,14 +475,8 @@ export const NotificationProvider: React.FC<{ children: React.ReactNode }> = ({ 
       refreshInbox();
     };
     window.addEventListener('vidziko:auth-changed', handleAuthChanged);
-    const interval = setInterval(() => {
-      if (auth.currentUser) {
-        refreshInbox();
-      }
-    }, 45000);
     return () => {
       window.removeEventListener('vidziko:auth-changed', handleAuthChanged);
-      clearInterval(interval);
     };
   }, [refreshInbox]);
 

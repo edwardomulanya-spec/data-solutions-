@@ -410,25 +410,14 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [user, userProfile?.email, isAdmin, canManageOrders, canApproveUsers]
   );
 
-  // Sync public collections via Database -> Backend -> Frontend
+  // Sync public collections once on load
   useEffect(() => {
     syncPublicData();
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      syncPublicData();
-    }, 12000);
-    return () => clearInterval(interval);
   }, [syncPublicData]);
 
-  // Sync authenticated collections via Database -> Backend -> Frontend
+  // Sync authenticated collections once on load / user change
   useEffect(() => {
     syncOrdersAndPrivateData();
-    if (!user) return;
-    const interval = setInterval(() => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      syncOrdersAndPrivateData();
-    }, 10000);
-    return () => clearInterval(interval);
   }, [user, syncOrdersAndPrivateData]);
 
   const refreshAdminData = useCallback(async () => {

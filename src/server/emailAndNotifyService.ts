@@ -393,129 +393,44 @@ export function buildOtpEmailHtml(params: {
   recipientName?: string | null;
   expiresMinutes?: number;
 }): { subject: string; html: string; text: string } {
-  const digits = String(params.code || '').replace(/\D/g, '').slice(0, 6).padEnd(6, '0').split('');
+  const codeStr = String(params.code || '').replace(/\D/g, '').slice(0, 6).padEnd(6, '0');
   const expiryMins = params.expiresMinutes || 10;
-  const safeName = escapeHtml(params.recipientName || params.recipientEmail.split('@')[0] || 'Valued User');
+  const safeName = escapeHtml(params.recipientName || params.recipientEmail.split('@')[0] || 'Customer');
 
-  const meta =
+  const heading =
     params.purpose === 'signup_verify'
-      ? {
-          subject: 'Verify Your Account — 6-Digit Security Code | Bingwa Data Solutions',
-          badge: 'ACCOUNT EMAIL VERIFICATION',
-          heading: 'Confirm Your Email Address',
-          subtitle: 'Enter these 6 digits to verify your email and unlock your account & store setup.',
-          theme: THEME_PALETTES.emerald,
-        }
+      ? 'Account Email Verification'
       : params.purpose === 'login_verify'
-      ? {
-          subject: 'Login Verification Code (6 Digits) | Bingwa Data Solutions',
-          badge: 'SECURE LOGIN VERIFICATION',
-          heading: 'Approve Your Sign-In Request',
-          subtitle: 'A login attempt was initiated on your account. Enter the 6-digit verification card below to continue.',
-          theme: THEME_PALETTES.indigo,
-        }
+      ? 'Login Verification Code'
       : params.purpose === 'email_change_verify'
-      ? {
-          subject: 'Confirm Your New Login Email (6-Digit OTP) | Bingwa Data Solutions',
-          badge: 'NEW EMAIL CHANGE VERIFICATION',
-          heading: 'Verify Your New Login Email',
-          subtitle: 'Enter these 6 digits to confirm your new email address and replace your previous login email across your account and store.',
-          theme: THEME_PALETTES.emerald,
-        }
+      ? 'New Email Verification Code'
       : params.purpose === 'phone_change_verify'
-      ? {
-          subject: 'Confirm Phone Number Update (6-Digit OTP) | Bingwa Data Solutions',
-          badge: 'PHONE NUMBER CHANGE VERIFICATION',
-          heading: 'Confirm Your Phone Number Change',
-          subtitle: 'Enter these 6 digits to approve updating your registered support & account phone number.',
-          theme: THEME_PALETTES.amber,
-        }
+      ? 'Phone Number Verification Code'
       : params.purpose === 'store_name_change_verify'
-      ? {
-          subject: 'Confirm Store Name Change (6-Digit OTP) | Bingwa Data Solutions',
-          badge: 'STORE NAME CHANGE VERIFICATION',
-          heading: 'Confirm Your Store Name Update',
-          subtitle: 'Enter these 6 digits to verify and save your new store name across your storefront.',
-          theme: THEME_PALETTES.purple,
-        }
-      : {
-          subject: 'Password Reset Code (6 Digits) | Bingwa Data Solutions',
-          badge: 'PASSWORD RESET CODE',
-          heading: 'Reset Your Account Password',
-          subtitle: 'Use this 6-digit verification code to confirm your identity and set a new strong password.',
-          theme: THEME_PALETTES.sky,
-        };
+      ? 'Store Name Verification Code'
+      : 'Password Reset Verification Code';
 
-  const digitCardsHtml = digits
-    .map(
-      (d) => `
-      <td style="padding:0 4px;">
-        <div style="width:44px;height:56px;line-height:56px;text-align:center;background:linear-gradient(180deg,#ffffff 0%,#f1f5f9 100%);border:2px solid ${meta.theme.borderColor};border-radius:12px;font-family:'Courier New',Courier,monospace;font-size:28px;font-weight:900;color:#0f172a;box-shadow:0 6px 14px rgba(15,23,42,0.14);">
-          ${escapeHtml(d)}
-        </div>
-      </td>`
-    )
-    .join('');
+  const subject = `${heading}: ${codeStr} | Bingwa Data Solutions`;
 
   const html = `<!DOCTYPE html>
 <html lang="en">
-<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /></head>
-<body style="margin:0;padding:24px 12px;background-color:#eef2f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Arial,sans-serif;color:#0f172a;">
-  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:22px;overflow:hidden;border:1px solid #cbd5e1;box-shadow:0 18px 40px rgba(15,23,42,0.10);">
-    <tr>
-      <td style="background:${meta.theme.headerGrad};padding:28px 26px;color:#ffffff;">
-        <div style="display:inline-block;padding:5px 12px;border-radius:999px;background:rgba(255,255,255,0.16);border:1px solid rgba(255,255,255,0.28);font-size:10px;font-weight:800;letter-spacing:0.12em;text-transform:uppercase;color:#ffffff;">
-          ${meta.badge}
-        </div>
-        <h1 style="margin:12px 0 6px;font-size:22px;font-weight:900;letter-spacing:-0.02em;color:#ffffff;">
-          ${meta.heading}
-        </h1>
-        <p style="margin:0;font-size:13px;line-height:1.5;color:rgba(255,255,255,0.88);">
-          Hello ${safeName}, ${meta.subtitle}
-        </p>
-      </td>
-    </tr>
-    <tr>
-      <td style="padding:26px 24px;background:${meta.theme.cardBg};">
-        <div style="background:#0f172a;border-radius:18px;padding:22px 16px;text-align:center;border:1px solid #1e293b;box-shadow:0 12px 26px rgba(15,23,42,0.18);">
-          <div style="font-size:11px;font-weight:800;letter-spacing:0.16em;text-transform:uppercase;color:#94a3b8;margin-bottom:14px;">
-            6-DIGIT VERIFICATION CODE
-          </div>
-          <table role="presentation" cellspacing="0" cellpadding="0" style="margin:0 auto;">
-            <tr>${digitCardsHtml}</tr>
-          </table>
-          <div style="margin-top:14px;font-size:12px;font-weight:700;color:#cbd5e1;">
-            Expires automatically in <span style="color:#34d399;">${expiryMins} minutes</span> &bull; Single-use only
-          </div>
-        </div>
-
-        <div style="margin-top:18px;padding:16px;border-radius:12px;background:#ffffff;border:1px solid ${meta.theme.borderColor};font-size:12px;line-height:1.6;color:#475569;">
-          <p style="margin:0 0 10px 0;">
-            <strong style="color:#0f172a;">Security Notice:</strong> Never share this 6-digit code with anyone. VIDZIKO DATA HUB support will never call or text you to ask for your verification code. If you did not request this code, please ignore this email or update your password immediately.
-          </p>
-          <p style="margin:0 0 12px 0;">
-            For any questions or concerns, contact our support team on <strong style="color:#0f172a;">0114429864</strong>.
-          </p>
-          <div style="margin:0;padding-top:10px;border-top:1px solid #e2e8f0;color:#334155;">
-            Regards,<br />
-            <strong style="color:#0f172a;">Edward Omulanya</strong><br />
-            CEO — Vidziko Techs Solution
-          </div>
-        </div>
-      </td>
-    </tr>
-    <tr>
-      <td style="padding:16px 24px;background:#f8fafc;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;text-align:center;">
-        Sent officially by <strong>Bingwa Data Solutions</strong> (<a href="mailto:${SYSTEM_SENDER_EMAIL}" style="color:#059669;text-decoration:none;font-weight:700;">${SYSTEM_SENDER_EMAIL}</a>)
-      </td>
-    </tr>
-  </table>
+<head><meta charset="utf-8" /></head>
+<body style="margin:0;padding:20px;font-family:Arial,sans-serif;font-size:14px;color:#222222;background-color:#ffffff;">
+  <p>Hello ${safeName},</p>
+  <p>Your verification code for ${heading.toLowerCase()} is:</p>
+  <p style="font-size:20px;font-weight:bold;letter-spacing:2px;margin:16px 0;">${codeStr}</p>
+  <p>This code will expire in ${expiryMins} minutes.</p>
+  <p>If you did not request this code, please ignore this email.</p>
+  <p style="margin-top:24px;">
+    Regards,<br />
+    Bingwa Data Solutions
+  </p>
 </body>
 </html>`;
 
-  const text = `${meta.heading}\n\nHello ${params.recipientName || 'Customer'},\n${meta.subtitle}\n\nYour 6-digit verification code is: ${digits.join('')}\nThis code expires in ${expiryMins} minutes.\n\nSecurity Notice: Never share this 6-digit code with anyone. VIDZIKO DATA HUB support will never call or text you to ask for your verification code. If you did not request this code, please ignore this email or update your password immediately.\n\nFor any questions or concerns, contact our support team on 0114429864.\n\nRegards,\nEdward Omulanya\nCEO — Vidziko Techs Solution\n\nSent by Bingwa Data Solutions (${SYSTEM_SENDER_EMAIL}).`;
+  const text = `Hello ${params.recipientName || 'Customer'},\n\nYour verification code for ${heading.toLowerCase()} is: ${codeStr}\n\nThis code will expire in ${expiryMins} minutes.\n\nIf you did not request this code, please ignore this email.\n\nRegards,\nBingwa Data Solutions`;
 
-  return { subject: meta.subject, html, text };
+  return { subject, html, text };
 }
 
 export function buildNotificationCardEmailHtml(params: {
