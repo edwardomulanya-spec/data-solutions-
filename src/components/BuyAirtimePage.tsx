@@ -16,7 +16,13 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
-import { apiGetOrder, apiGetPublicMpesaConfig, getBackendAuthHeaders, resolveApiUrl } from '../lib/backendApi';
+import {
+  apiGetInstalipaDefaults,
+  apiGetOrder,
+  apiGetPublicMpesaConfig,
+  getBackendAuthHeaders,
+  resolveApiUrl,
+} from '../lib/backendApi';
 import { maskPhoneNumber, maskPhoneNumbersInText } from '../lib/maskUtils';
 import { cleanKenyanPhone, isValidKenyanPhone, isSafaricomPhone } from '../lib/phoneUtils';
 import {
@@ -24,7 +30,7 @@ import {
   resolvePendingStkCheckout,
   trackPendingStkCheckout,
 } from '../lib/pendingReconciliation';
-import { OrderStatus, StoreMpesaCapabilities } from '../types';
+import { InstalipaDefaults, OrderStatus, StoreMpesaCapabilities } from '../types';
 
 export interface AirtimeCarrierOption {
   id: 'safaricom' | 'airtel' | 'telkom' | 'equitel' | 'jtl';
@@ -157,7 +163,15 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   const [activeRecipientDisplay, setActiveRecipientDisplay] = useState<string>('');
   const [activePaidAmount, setActivePaidAmount] = useState<number>(0);
 
-  // Instalipa / Instapay disbursement tracking
+  // Instalipa / Instapay disbursement tracking + hardcoded defaults
+  const [instalipaDefaults, setInstalipaDefaults] = useState<Pick<
+    InstalipaDefaults,
+    'minAmountKes' | 'maxAmountKes' | 'paybillAccountReference'
+  >>({
+    minAmountKes: 5,
+    maxAmountKes: 50000,
+    paybillAccountReference: 'Airtime',
+  });
   const [airtimeStatus, setAirtimeStatus] = useState<string>('pending');
   const [airtimeDispatchRef, setAirtimeDispatchRef] = useState<string | null>(null);
   const [airtimeDispatchMessage, setAirtimeDispatchMessage] = useState<string>('');
@@ -174,6 +188,13 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
         if (!active || !cfg) return;
         if (cfg.paybillNumber) setPaybillNumber(String(cfg.paybillNumber));
         if (cfg.tillNumber) setTillNumber(String(cfg.tillNumber));
+        if (cfg.instalipaDefaults) {
+          setInstalipaDefaults({
+            minAmountKes: cfg.instalipaDefaults.minAmountKes || 5,
+            maxAmountKes: cfg.instalipaDefaults.maxAmountKes || 50000,
+            paybillAccountReference: cfg.instalipaDefaults.paybillAccountReference || 'Airtime',
+          });
+        }
         if (cfg.storeCapabilities) {
           setStoreCapabilities(cfg.storeCapabilities);
           if (
@@ -187,6 +208,18 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
         }
       })
       .catch(() => {});
+
+    apiGetInstalipaDefaults()
+      .then((res) => {
+        if (!active || !res?.defaults) return;
+        setInstalipaDefaults({
+          minAmountKes: res.defaults.minAmountKes || 5,
+          maxAmountKes: res.defaults.maxAmountKes || 50000,
+          paybillAccountReference: res.defaults.paybillAccountReference || 'Airtime',
+        });
+      })
+      .catch(() => {});
+
     return () => {
       active = false;
     };
@@ -589,8 +622,14 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
     }
 
     const numericAmount = Math.round(Number(amount));
-    if (!Number.isFinite(numericAmount) || numericAmount < 1) {
-      onShowToast('Please enter a valid airtime amount (minimum KSh 1).');
+    if (
+      !Number.isFinite(numericAmount) ||
+      numericAmount < instalipaDefaults.minAmountKes ||
+      numericAmount > instalipaDefaults.maxAmountKes
+    ) {
+      onShowToast(
+        `Airtime amount must be between KSh ${instalipaDefaults.minAmountKes} and KSh ${instalipaDefaults.maxAmountKes.toLocaleString()}.`
+      );
       return;
     }
 
@@ -931,17 +970,18 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                 {/* Amount */}
                 <div className="space-y-0.5">
                   <label htmlFor="airtime-amount" className="block text-[11px] font-semibold text-gray-700">
-                    Amount (KSh)
+                    Amount (KSh {instalipaDefaults.minAmountKes} – {instalipaDefaults.maxAmountKes.toLocaleString()})
                   </label>
                   <input
                     id="airtime-amount"
                     type="number"
-                    min={1}
+                    min={instalipaDefaults.minAmountKes}
+                    max={instalipaDefaults.maxAmountKes}
                     step={1}
                     required
                     value={amount}
                     onChange={(e) => setAmount(e.target.value)}
-                    placeholder="Enter amount in KSh (e.g. 100)"
+                    placeholder={`Enter amount in KSh (min ${instalipaDefaults.minAmountKes}, e.g. 100)`}
                     className="w-full px-3 py-2 rounded-lg border border-gray-300 text-sm font-bold tabular-nums text-gray-900 focus:outline-none focus:border-[#0a9f35] focus:ring-2 focus:ring-emerald-100"
                   />
                 </div>

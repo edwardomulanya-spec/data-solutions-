@@ -270,7 +270,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
 
     try {
-      await apiSetDoc('users', fbUser.uid, profilePayload, false);
+      await apiSetDoc('users', fbUser.uid, profilePayload, true);
     } catch (err) {
       handleFirestoreError(err, OperationType.WRITE, `users/${fbUser.uid}`);
       throw err;

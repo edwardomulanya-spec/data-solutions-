@@ -156,6 +156,26 @@ export interface Order {
   updatedAt?: any;
 }
 
+export interface InstalipaDefaults {
+  provider: 'instalipa';
+  displayName: string;
+  environment: 'sandbox' | 'production';
+  apiUrl: string;
+  httpMethod: 'POST';
+  timeoutMs: number;
+  currency: 'KES';
+  minAmountKes: number;
+  maxAmountKes: number;
+  paybillAccountReference: string;
+  supportedNetworks: string[];
+  requiredHeaders: string[];
+  requiredSecretFields: Array<{
+    key: 'apiKey' | 'secretKey' | 'accountId';
+    label: string;
+    required: boolean;
+  }>;
+}
+
 export interface InstalipaConfigSummary {
   configured?: boolean;
   enabled: boolean;
@@ -171,6 +191,7 @@ export interface InstalipaConfigSummary {
   source?: 'database' | 'env' | 'none';
   updatedBy?: string | null;
   updatedAt?: any;
+  defaults?: InstalipaDefaults;
 }
 
 export type ManualPaymentType = 'paybill' | 'till' | 'both';

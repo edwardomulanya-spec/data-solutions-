@@ -109,7 +109,21 @@ service cloud.firestore {
         && (!('airtimeProvider' in data) || data.airtimeProvider == null || (data.airtimeProvider is string && data.airtimeProvider.size() <= 40))
         && (!('airtimeDispatchRef' in data) || data.airtimeDispatchRef == null || (data.airtimeDispatchRef is string && data.airtimeDispatchRef.size() <= 128))
         && (!('airtimeDispatchMessage' in data) || data.airtimeDispatchMessage == null || (data.airtimeDispatchMessage is string && data.airtimeDispatchMessage.size() <= 256))
-        && (!('airtimeDispatchedAmount' in data) || data.airtimeDispatchedAmount == null || (data.airtimeDispatchedAmount is number && data.airtimeDispatchedAmount >= 0));
+        && (!('airtimeDispatchedAmount' in data) || data.airtimeDispatchedAmount == null || (data.airtimeDispatchedAmount is number && data.airtimeDispatchedAmount >= 0))
+        && (!('quantity' in data) || (data.quantity is number && data.quantity >= 1))
+        && (!('unitPrice' in data) || (data.unitPrice is number && data.unitPrice >= 0))
+        && (!('credentialSource' in data) || data.credentialSource == null || (data.credentialSource is string && data.credentialSource.size() <= 64))
+        && (!('merchantRequestId' in data) || data.merchantRequestId == null || (data.merchantRequestId is string && data.merchantRequestId.size() <= 128))
+        && (!('paymentStatus' in data) || data.paymentStatus == null || (data.paymentStatus is string && data.paymentStatus.size() <= 40))
+        && (!('fulfilmentStatus' in data) || data.fulfilmentStatus == null || (data.fulfilmentStatus is string && data.fulfilmentStatus.size() <= 40))
+        && (!('expiredAfter2Hours' in data) || data.expiredAfter2Hours == null || data.expiredAfter2Hours is bool)
+        && (!('commissionBaseAmount' in data) || data.commissionBaseAmount == null || (data.commissionBaseAmount is number && data.commissionBaseAmount >= 0))
+        && (!('commissionSharePercent' in data) || data.commissionSharePercent == null || (data.commissionSharePercent is number && data.commissionSharePercent >= 0))
+        && (!('commissionAmount' in data) || data.commissionAmount == null || (data.commissionAmount is number && data.commissionAmount >= 0))
+        && (!('commissionTier' in data) || data.commissionTier == null || (data.commissionTier is string && data.commissionTier.size() <= 20))
+        && (!('commissionCredited' in data) || data.commissionCredited == null || data.commissionCredited is bool)
+        && (!('commissionCreditedAt' in data) || data.commissionCreditedAt == null || (data.commissionCreditedAt is string && data.commissionCreditedAt.size() <= 64))
+        && (!('metricsCounted' in data) || data.metricsCounted == null || data.metricsCounted is bool);
     }
 
     function isValidUserCreate(data, uid) {
@@ -196,7 +210,8 @@ service cloud.firestore {
           'payerPhone', 'recipientPhone', 'amount', 'resultCode', 'resultDesc',
           'mpesaRef', 'failureMessage', 'transactionDate', 'paidAmount',
           'callbackPhone', 'airtimeStatus', 'airtimeDispatchRef', 'airtimeDispatchMessage',
-          'airtimeDispatchedAmount', 'createdAt', 'updatedAt'
+          'airtimeDispatchedAmount', 'storeId', 'credentialSource', 'purchaseType',
+          'expiredAfter2Hours', 'createdAt', 'updatedAt'
         ])
         && data.checkoutRequestId is string && data.checkoutRequestId.size() > 0 && data.checkoutRequestId.size() <= 128
         && data.status in ['pending', 'processing', 'completed', 'failed', 'insufficient_funds', 'cancelled']
@@ -220,7 +235,11 @@ service cloud.firestore {
         && (!('airtimeStatus' in data) || data.airtimeStatus == null || data.airtimeStatus in ['pending', 'dispatched', 'failed', 'awaiting_credentials'])
         && (!('airtimeDispatchRef' in data) || data.airtimeDispatchRef == null || (data.airtimeDispatchRef is string && data.airtimeDispatchRef.size() <= 128))
         && (!('airtimeDispatchMessage' in data) || data.airtimeDispatchMessage == null || (data.airtimeDispatchMessage is string && data.airtimeDispatchMessage.size() <= 256))
-        && (!('airtimeDispatchedAmount' in data) || data.airtimeDispatchedAmount == null || (data.airtimeDispatchedAmount is number && data.airtimeDispatchedAmount >= 0));
+        && (!('airtimeDispatchedAmount' in data) || data.airtimeDispatchedAmount == null || (data.airtimeDispatchedAmount is number && data.airtimeDispatchedAmount >= 0))
+        && (!('storeId' in data) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
+        && (!('credentialSource' in data) || data.credentialSource == null || (data.credentialSource is string && data.credentialSource.size() <= 64))
+        && (!('purchaseType' in data) || data.purchaseType == null || data.purchaseType in ['self', 'other'])
+        && (!('expiredAfter2Hours' in data) || data.expiredAfter2Hours == null || data.expiredAfter2Hours is bool);
     }
 
     function isValidInstalipaConfig(data) {
@@ -234,9 +253,43 @@ service cloud.firestore {
         && data.environment in ['sandbox', 'production']
         && (!('name' in data) || (data.name is string && data.name.size() <= 100))
         && (!('apiUrl' in data) || data.apiUrl == null || (data.apiUrl is string && data.apiUrl.size() <= 256))
-        && (!('apiKey' in data) || data.apiKey == null || (data.apiKey is string && data.apiKey.size() <= 512))
-        && (!('secretKey' in data) || data.secretKey == null || (data.secretKey is string && data.secretKey.size() <= 512))
+        && (!('apiKey' in data) || data.apiKey == null || (data.apiKey is string && data.apiKey.size() <= 1024))
+        && (!('secretKey' in data) || data.secretKey == null || (data.secretKey is string && data.secretKey.size() <= 1024))
         && (!('accountId' in data) || data.accountId == null || (data.accountId is string && data.accountId.size() <= 128))
+        && (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
+    function isValidSmtpConfig(data) {
+      return data.keys().hasAll(['keyId', 'host', 'port', 'user', 'fromEmail', 'enabled'])
+        && data.keys().hasOnly([
+          'keyId', 'host', 'port', 'secure', 'user', 'fromEmail',
+          'fromName', 'appPasswordEnc', 'enabled', 'updatedBy', 'updatedAt'
+        ])
+        && data.keyId == '_smtp_mail_config'
+        && data.host is string && data.host.size() <= 128
+        && data.port is number && data.port > 0
+        && data.user is string && data.user.size() <= 128
+        && data.fromEmail is string && data.fromEmail.size() <= 128
+        && data.enabled is bool
+        && (!('secure' in data) || data.secure is bool)
+        && (!('fromName' in data) || (data.fromName is string && data.fromName.size() <= 128))
+        && (!('appPasswordEnc' in data) || (data.appPasswordEnc is string && data.appPasswordEnc.size() <= 512))
+        && (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
+    }
+
+    function isValidStoreMpesaConfig(data) {
+      return data.keys().hasAll(['keyId', 'storeId', 'enabled', 'credentialMode', 'environment'])
+        && data.keys().hasOnly([
+          'keyId', 'storeId', 'enabled', 'credentialMode', 'environment',
+          'paybill', 'till', 'updatedBy', 'updatedAt'
+        ])
+        && data.keyId is string && data.keyId.size() <= 128
+        && data.storeId is string && data.storeId.size() > 0 && data.storeId.size() <= 128
+        && data.enabled is bool
+        && data.credentialMode in ['paybill', 'till', 'both']
+        && data.environment in ['production', 'sandbox']
+        && (!('paybill' in data) || data.paybill is map)
+        && (!('till' in data) || data.till is map)
         && (!('updatedBy' in data) || data.updatedBy == null || (data.updatedBy is string && data.updatedBy.size() <= 128));
     }
 
@@ -256,12 +309,22 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'storeId', 'storeName', 'storeSlug', 'ownerEmail',
           'ownerName', 'phone', 'balance', 'totalCredited', 'totalWithdrawn',
-          'lastWeekLabel', 'lastCreditedAt', 'createdAt', 'updatedAt'
+          'pendingWithdrawal', 'availableBalance', 'subscriptionPlan',
+          'subscriptionPlanName', 'subscriptionFee', 'subscriptionTier',
+          'commissionSharePercent', 'lastWeekLabel', 'lastCreditedAt',
+          'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
         && data.balance is number && data.balance >= 0
         && data.totalCredited is number && data.totalCredited >= 0
         && data.totalWithdrawn is number && data.totalWithdrawn >= 0
+        && (!('pendingWithdrawal' in data) || (data.pendingWithdrawal is number && data.pendingWithdrawal >= 0))
+        && (!('availableBalance' in data) || (data.availableBalance is number && data.availableBalance >= 0))
+        && (!('subscriptionFee' in data) || (data.subscriptionFee is number && data.subscriptionFee >= 0))
+        && (!('commissionSharePercent' in data) || (data.commissionSharePercent is number && data.commissionSharePercent >= 0))
+        && (!('subscriptionPlan' in data) || data.subscriptionPlan == null || (data.subscriptionPlan is string && data.subscriptionPlan.size() <= 64))
+        && (!('subscriptionPlanName' in data) || data.subscriptionPlanName == null || (data.subscriptionPlanName is string && data.subscriptionPlanName.size() <= 128))
+        && (!('subscriptionTier' in data) || data.subscriptionTier == null || data.subscriptionTier in ['free', 'paid'])
         && (!('storeId' in data) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
         && (!('storeName' in data) || data.storeName == null || (data.storeName is string && data.storeName.size() <= 150))
         && (!('storeSlug' in data) || data.storeSlug == null || (data.storeSlug is string && data.storeSlug.size() <= 128))
@@ -274,14 +337,23 @@ service cloud.firestore {
     function isValidWalletTransaction(data) {
       return data.keys().hasAll(['uid', 'type', 'amount', 'status'])
         && data.keys().hasOnly([
-          'uid', 'storeId', 'storeName', 'ownerEmail', 'type', 'amount',
-          'status', 'weekLabel', 'phone', 'mpesaReceipt', 'note',
-          'createdBy', 'processedBy', 'processedAt', 'createdAt', 'updatedAt'
+          'id', 'uid', 'storeId', 'storeName', 'ownerEmail', 'type', 'amount',
+          'status', 'orderId', 'offerId', 'offerName', 'baseCommission',
+          'commissionSharePercent', 'subscriptionTier', 'weekLabel', 'phone',
+          'mpesaReceipt', 'note', 'createdBy', 'processedBy', 'processedAt',
+          'createdAt', 'updatedAt'
         ])
         && data.uid is string && data.uid.size() > 0 && data.uid.size() <= 128
         && data.type in ['commission_credit', 'withdrawal_request']
         && data.amount is number && data.amount > 0
         && data.status in ['completed', 'pending', 'paid', 'rejected']
+        && (!('id' in data) || data.id == null || (data.id is string && data.id.size() <= 128))
+        && (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 128))
+        && (!('offerId' in data) || data.offerId == null || (data.offerId is string && data.offerId.size() <= 128))
+        && (!('offerName' in data) || data.offerName == null || (data.offerName is string && data.offerName.size() <= 150))
+        && (!('baseCommission' in data) || data.baseCommission == null || (data.baseCommission is number && data.baseCommission >= 0))
+        && (!('commissionSharePercent' in data) || data.commissionSharePercent == null || (data.commissionSharePercent is number && data.commissionSharePercent >= 0))
+        && (!('subscriptionTier' in data) || data.subscriptionTier == null || data.subscriptionTier in ['free', 'paid'])
         && (!('storeId' in data) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
         && (!('storeName' in data) || data.storeName == null || (data.storeName is string && data.storeName.size() <= 150))
         && (!('ownerEmail' in data) || data.ownerEmail == null || (data.ownerEmail is string && data.ownerEmail.size() <= 128))
@@ -291,6 +363,64 @@ service cloud.firestore {
         && (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 300))
         && (!('createdBy' in data) || data.createdBy == null || (data.createdBy is string && data.createdBy.size() <= 128))
         && (!('processedBy' in data) || data.processedBy == null || (data.processedBy is string && data.processedBy.size() <= 128));
+    }
+
+    function isValidPayment(data) {
+      return data.keys().hasAll(['amount', 'status'])
+        && data.amount is number && data.amount >= 0
+        && data.status is string && data.status.size() > 0 && data.status.size() <= 40
+        && (!('id' in data) || (data.id is string && data.id.size() <= 128))
+        && (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 128))
+        && (!('userId' in data) || data.userId == null || (data.userId is string && data.userId.size() <= 128))
+        && (!('storeId' in data) || data.storeId == null || (data.storeId is string && data.storeId.size() <= 128))
+        && (!('paymentMethod' in data) || data.paymentMethod == null || (data.paymentMethod is string && data.paymentMethod.size() <= 50))
+        && (!('payerPhone' in data) || data.payerPhone == null || (data.payerPhone is string && data.payerPhone.size() <= 25))
+        && (!('checkoutRequestId' in data) || data.checkoutRequestId == null || (data.checkoutRequestId is string && data.checkoutRequestId.size() <= 128))
+        && (!('merchantRequestId' in data) || data.merchantRequestId == null || (data.merchantRequestId is string && data.merchantRequestId.size() <= 128))
+        && (!('mpesaRef' in data) || data.mpesaRef == null || (data.mpesaRef is string && data.mpesaRef.size() <= 64))
+        && (!('mpesaCode' in data) || data.mpesaCode == null || (data.mpesaCode is string && data.mpesaCode.size() <= 64))
+        && (!('receiptNumber' in data) || data.receiptNumber == null || (data.receiptNumber is string && data.receiptNumber.size() <= 64))
+        && (!('paybillOrTill' in data) || data.paybillOrTill == null || (data.paybillOrTill is string && data.paybillOrTill.size() <= 32))
+        && (!('accountReference' in data) || data.accountReference == null || (data.accountReference is string && data.accountReference.size() <= 64))
+        && (!('failureMessage' in data) || data.failureMessage == null || (data.failureMessage is string && data.failureMessage.size() <= 256))
+        && (!('failureReason' in data) || data.failureReason == null || (data.failureReason is string && data.failureReason.size() <= 256))
+        && (!('expiredAfter2Hours' in data) || data.expiredAfter2Hours is bool)
+        && (!('callbackConfirmed' in data) || data.callbackConfirmed is bool)
+        && (!('verified' in data) || data.verified is bool);
+    }
+
+    function isValidStoreSubscription(data) {
+      return data.keys().hasAll(['id', 'storeId', 'planId', 'status'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.storeId is string && data.storeId.size() > 0 && data.storeId.size() <= 128
+        && data.planId is string && data.planId.size() > 0 && data.planId.size() <= 64
+        && data.status in ['active', 'expired', 'superseded']
+        && (!('ownerUid' in data) || data.ownerUid == null || (data.ownerUid is string && data.ownerUid.size() <= 128))
+        && (!('planName' in data) || data.planName == null || (data.planName is string && data.planName.size() <= 100))
+        && (!('amount' in data) || (data.amount is number && data.amount >= 0))
+        && (!('durationDays' in data) || (data.durationDays is number && data.durationDays >= 1))
+        && (!('mpesaReceipt' in data) || data.mpesaReceipt == null || (data.mpesaReceipt is string && data.mpesaReceipt.size() <= 64))
+        && (!('orderId' in data) || data.orderId == null || (data.orderId is string && data.orderId.size() <= 128));
+    }
+
+    function isValidOrderStatusHistory(data) {
+      return data.keys().hasAll(['id', 'orderId', 'newStatus'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.orderId is string && data.orderId.size() > 0 && data.orderId.size() <= 128
+        && data.newStatus is string && data.newStatus.size() > 0 && data.newStatus.size() <= 40
+        && (!('previousStatus' in data) || data.previousStatus == null || (data.previousStatus is string && data.previousStatus.size() <= 40))
+        && (!('paymentStatus' in data) || data.paymentStatus == null || (data.paymentStatus is string && data.paymentStatus.size() <= 40))
+        && (!('fulfilmentStatus' in data) || data.fulfilmentStatus == null || (data.fulfilmentStatus is string && data.fulfilmentStatus.size() <= 40))
+        && (!('note' in data) || data.note == null || (data.note is string && data.note.size() <= 300));
+    }
+
+    function isValidEmailLog(data) {
+      return data.keys().hasAll(['id', 'recipientEmail', 'subject', 'category', 'status'])
+        && data.id is string && data.id.size() > 0 && data.id.size() <= 128
+        && data.recipientEmail is string && data.recipientEmail.size() > 0 && data.recipientEmail.size() <= 128
+        && data.subject is string && data.subject.size() > 0 && data.subject.size() <= 200
+        && data.category is string && data.category.size() > 0 && data.category.size() <= 64
+        && data.status in ['sent', 'failed', 'unconfigured'];
     }
 
     function isNotificationOwner(data) {
@@ -347,7 +477,7 @@ service cloud.firestore {
       );
     }
 
-    // Stores: Public read (for storefront links), store owner and admin write, admin can delete
+    // Stores: Public read (for storefront links), store owner and admin write, system sales/subscription metrics, admin can delete
     match /stores/{storeId} {
       allow get, list: if true;
       allow create: if isSignedIn() && isValidId(storeId) && (isAdmin() || incoming().ownerUid == request.auth.uid);
@@ -356,41 +486,86 @@ service cloud.firestore {
         (isSignedIn() && existing().ownerUid == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
           'name', 'theme', 'catalogUrl', 'catalogFileName', 'catalogFileType',
           'whatsappNumber', 'whatsappGroupLink', 'contactEmail', 'contactPhone',
-          'paymentConfig', 'lastNotificationEmailResentAt', 'updatedAt'
-        ]))
+          'paymentConfig', 'lastNotificationEmailResentAt', 'staff', 'storeLogoUrl', 'updatedAt'
+        ])) ||
+        (
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().slug == existing().slug &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'totalSales', 'todaySales', 'ordersCount',
+            'active', 'subscriptionStatus', 'subscriptionExpiresAt', 'subscription', 'updatedAt'
+          ])
+        )
       );
       allow delete: if isAdmin() && isValidId(storeId);
     }
 
-    // Orders: Guest or user can create, single get by ID to track checkout, owner/admin list & update
+    // Orders: Guest or user can create, single get by ID to track checkout, callback/checkout lookup, owner/admin list & update
     match /orders/{orderId} {
       allow get: if isValidId(orderId);
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow list: if isAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid)
+        || (resource.data.checkoutRequestId is string && resource.data.checkoutRequestId.size() > 0);
       allow create: if isValidId(orderId) && isValidOrder(incoming());
       allow update: if isValidId(orderId) && isValidOrder(incoming()) && (
         isAdmin() ||
-        (isSignedIn() && resource.data.userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly([
-          'status', 'paymentStatus', 'fulfilmentStatus', 'failureMessage', 'updatedAt'
-        ]))
+        (
+          !(existing().status == 'completed' && incoming().status != 'completed') &&
+          incoming().amount == existing().amount &&
+          incoming().recipientPhone == existing().recipientPhone &&
+          incoming().payerPhone == existing().payerPhone &&
+          incoming().customerType == existing().customerType &&
+          incoming().purchaseType == existing().purchaseType &&
+          (!('userId' in existing()) || incoming().userId == existing().userId) &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'paymentStatus', 'fulfilmentStatus', 'failureMessage',
+            'checkoutRequestId', 'merchantRequestId', 'shortcodeUsed', 'paymentMethodType',
+            'credentialSource', 'accountReference', 'callbackConfirmed', 'mpesaRef',
+            'resultCode', 'resultDesc', 'expiredAfter2Hours', 'commissionBaseAmount',
+            'commissionSharePercent', 'commissionAmount', 'commissionTier',
+            'commissionCredited', 'commissionCreditedAt', 'metricsCounted',
+            'airtimeStatus', 'airtimeProvider', 'airtimeDispatchRef',
+            'airtimeDispatchMessage', 'airtimeDispatchedAmount', 'updatedAt'
+          ])
+        )
       );
-      allow delete: if isValidId(orderId) && isAdmin();
+      allow delete: if isValidId(orderId) && (
+        isAdmin() ||
+        (existing().status in ['pending', 'processing'] && exists(/databases/$(database)/documents/orders/$(resource.data.mpesaRef)))
+      );
     }
 
-    // Payments: Admin manages; owner can read own payment records
+    // Payments: Admin manages; owner reads own; checkout/expiry/callback tracking writes linked to existing orders
     match /payments/{paymentId} {
-      allow get: if isValidId(paymentId) && (isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid));
-      allow list: if isAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
-      allow create, update, delete: if isAdmin() && isValidId(paymentId);
+      allow get: if isValidId(paymentId) && (
+        isAdmin() ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        resource.data.status in ['PENDING', 'PROCESSING', 'pending', 'processing'] ||
+        (resource.data.checkoutRequestId is string && resource.data.checkoutRequestId.size() > 0)
+      );
+      allow list: if isAdmin() ||
+        (isSignedIn() && resource.data.userId == request.auth.uid) ||
+        resource.data.status in ['PENDING', 'PROCESSING', 'pending', 'processing'] ||
+        (resource.data.checkoutRequestId is string && resource.data.checkoutRequestId.size() > 0);
+      allow create, update: if isValidId(paymentId) && isValidPayment(incoming()) && (
+        isAdmin() ||
+        (('orderId' in incoming()) && incoming().orderId is string && incoming().orderId.size() > 0 && exists(/databases/$(database)/documents/orders/$(incoming().orderId)))
+      );
+      allow delete: if isAdmin() && isValidId(paymentId);
     }
 
-    // Store Subscriptions: Admin manages; store owner can read own store subscription records
+    // Store Subscriptions: Admin manages; store owner reads own; validated activation tied to existing store
     match /store_subscriptions/{subId} {
       allow get: if isValidId(subId) && (isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid));
       allow list: if isAdmin() || (isSignedIn() && resource.data.ownerUid == request.auth.uid);
-      allow create, update, delete: if isAdmin() && isValidId(subId);
+      allow create: if isValidId(subId) && isValidStoreSubscription(incoming()) && (
+        isAdmin() ||
+        exists(/databases/$(database)/documents/stores/$(incoming().storeId))
+      );
+      allow update, delete: if isAdmin() && isValidId(subId);
     }
 
-    // Notifications: Owner reads/marks read/deletes own notifications; Admin creates/reads all
+    // Notifications: Owner reads/marks read/deletes own notifications; Admin or verified order/account dispatch creates
     match /notifications/{notifId} {
       allow get: if isValidId(notifId) && (isAdmin() || isNotificationOwner(resource.data));
       allow list: if isAdmin() || isNotificationOwner(resource.data);
@@ -400,6 +575,9 @@ service cloud.firestore {
             ('uid' in incoming() && incoming().uid == request.auth.uid) ||
             ('userId' in incoming() && incoming().userId == request.auth.uid)
           )
+        ) || (
+          ('category' in incoming()) &&
+          incoming().category in ['customer_order_paid', 'store_order_paid', 'store_subscription_activated', 'account_created', 'email_otp']
         )
       );
       allow update: if isValidId(notifId) && (
@@ -424,14 +602,25 @@ service cloud.firestore {
     }
 
     match /order_status_history/{entryId} {
-      allow get, list: if isAdmin();
-      allow create: if isAdmin() && isValidId(entryId);
-      allow update, delete: if false;
+      allow get, list: if isAdmin() || (resource.data.orderId is string && resource.data.orderId.size() > 0);
+      allow create: if isValidId(entryId) && isValidOrderStatusHistory(incoming()) && (
+        isAdmin() ||
+        exists(/databases/$(database)/documents/orders/$(incoming().orderId))
+      );
+      allow update: if isValidId(entryId) && (
+        isAdmin() ||
+        (incoming().diff(existing()).affectedKeys().hasOnly(['orderId']) && exists(/databases/$(database)/documents/orders/$(incoming().orderId)))
+      );
+      allow delete: if false;
     }
 
     match /email_logs/{logId} {
-      allow get, list: if isAdmin();
-      allow create: if isAdmin() && isValidId(logId);
+      allow get, list: if isAdmin() || (
+        isSignedIn() &&
+        resource.data.category == 'daily_sales_report' &&
+        resource.data.recipientEmail == request.auth.token.email
+      );
+      allow create: if isValidId(logId) && isValidEmailLog(incoming());
       allow update, delete: if false;
     }
 
@@ -487,21 +676,47 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin() && isValidId(roleId);
     }
 
-    // API Keys: Protected; instalipa_config and _smtp_mail_config strictly isolated to Super Admin only
+    // API Keys: Protected; instalipa_config and _smtp_mail_config isolated to Super Admin, store_mpesa_* isolated to verified store owners or admin
     match /api_keys/{keyId} {
       allow get: if isValidId(keyId) && (
         ((keyId == 'instalipa_config' || keyId == '_smtp_mail_config') && isSuperAdmin()) ||
-        (keyId != 'instalipa_config' && keyId != '_smtp_mail_config' && isAdmin())
+        (keyId.matches('^store_mpesa_.+') && (
+          isAdmin() ||
+          (
+            isSignedIn() &&
+            resource.data.storeId is string &&
+            exists(/databases/$(database)/documents/stores/$(resource.data.storeId)) &&
+            get(/databases/$(database)/documents/stores/$(resource.data.storeId)).data.ownerUid == request.auth.uid
+          )
+        )) ||
+        (keyId != 'instalipa_config' && keyId != '_smtp_mail_config' && !keyId.matches('^store_mpesa_.+') && isAdmin())
       );
       allow list: if isSuperAdmin();
       allow create, update: if isValidId(keyId) && (
         (keyId == 'instalipa_config' && isSuperAdmin() && isValidInstalipaConfig(incoming())) ||
-        (keyId == '_smtp_mail_config' && isSuperAdmin() && isValidApiKey(incoming())) ||
-        (keyId != 'instalipa_config' && keyId != '_smtp_mail_config' && isAdmin() && isValidApiKey(incoming()))
+        (keyId == '_smtp_mail_config' && isSuperAdmin() && isValidSmtpConfig(incoming())) ||
+        (keyId.matches('^store_mpesa_.+') && isValidStoreMpesaConfig(incoming()) && (
+          isAdmin() ||
+          (
+            isSignedIn() &&
+            exists(/databases/$(database)/documents/stores/$(incoming().storeId)) &&
+            get(/databases/$(database)/documents/stores/$(incoming().storeId)).data.ownerUid == request.auth.uid
+          )
+        )) ||
+        (keyId != 'instalipa_config' && keyId != '_smtp_mail_config' && !keyId.matches('^store_mpesa_.+') && isAdmin() && isValidApiKey(incoming()))
       );
       allow delete: if isValidId(keyId) && (
         ((keyId == 'instalipa_config' || keyId == '_smtp_mail_config') && isSuperAdmin()) ||
-        (keyId != 'instalipa_config' && keyId != '_smtp_mail_config' && isAdmin())
+        (keyId.matches('^store_mpesa_.+') && (
+          isAdmin() ||
+          (
+            isSignedIn() &&
+            resource.data.storeId is string &&
+            exists(/databases/$(database)/documents/stores/$(resource.data.storeId)) &&
+            get(/databases/$(database)/documents/stores/$(resource.data.storeId)).data.ownerUid == request.auth.uid
+          )
+        )) ||
+        (keyId != 'instalipa_config' && keyId != '_smtp_mail_config' && !keyId.matches('^store_mpesa_.+') && isAdmin())
       );
     }
 
@@ -598,11 +813,19 @@ service cloud.firestore {
       allow delete: if isAdmin() && isValidId(checkoutId);
     }
 
-    // Store Owner Wallets: Owner can view own wallet; Admin manages & credits
+    // Store Owner Wallets: Owner can view own wallet; Admin or verified order commission flow manages & credits
     match /store_wallets/{walletId} {
       allow get: if isValidId(walletId) && (isAdmin() || (isSignedIn() && request.auth.uid == walletId));
       allow list: if isAdmin();
-      allow create, update: if isAdmin() && isValidId(walletId) && isValidStoreWallet(incoming());
+      allow create, update: if isValidId(walletId) && isValidStoreWallet(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().uid == walletId &&
+          'storeId' in incoming() && incoming().storeId is string && incoming().storeId.size() > 0 &&
+          exists(/databases/$(database)/documents/stores/$(incoming().storeId)) &&
+          get(/databases/$(database)/documents/stores/$(incoming().storeId)).data.ownerUid == walletId
+        )
+      );
       allow delete: if isAdmin() && isValidId(walletId);
     }
 
@@ -620,6 +843,14 @@ service cloud.firestore {
           incoming().amount >= 10 &&
           exists(/databases/$(database)/documents/store_wallets/$(request.auth.uid)) &&
           get(/databases/$(database)/documents/store_wallets/$(request.auth.uid)).data.balance >= incoming().amount
+        ) ||
+        (
+          incoming().type == 'commission_credit' &&
+          incoming().status == 'completed' &&
+          incoming().createdBy == 'system' &&
+          'orderId' in incoming() && incoming().orderId is string && incoming().orderId.size() > 0 &&
+          exists(/databases/$(database)/documents/orders/$(incoming().orderId)) &&
+          get(/databases/$(database)/documents/orders/$(incoming().orderId)).data.status == 'completed'
         )
       );
       allow update: if isAdmin() && isValidId(txId) && isValidWalletTransaction(incoming());

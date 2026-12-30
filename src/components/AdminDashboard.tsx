@@ -18,6 +18,7 @@ import {
   OfferCategory,
   SubscriptionPlanItem,
   InstalipaConfigSummary,
+  InstalipaDefaults,
   StoreWallet,
   WalletTransaction,
 } from '../types';
@@ -31,8 +32,10 @@ import { sanitizeSafeCatalogOrImageUrl } from '../lib/securityUtils';
 import {
   apiGetHealthDetails,
   getBackendAuthHeaders,
+  apiGetInstalipaDefaults,
   apiGetInstalipaConfig,
   apiSaveInstalipaConfig,
+  apiRetryPendingAirtime,
   apiDispatchAirtime,
   apiAdminGetPayments,
   apiAdminReconcilePayment,
@@ -634,8 +637,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
   };
 
   const [instalipaSummary, setInstalipaSummary] = useState<InstalipaConfigSummary | null>(null);
+  const [instalipaDefaults, setInstalipaDefaults] = useState<InstalipaDefaults | null>(null);
   const [instalipaLoading, setInstalipaLoading] = useState(false);
   const [instalipaSaving, setInstalipaSaving] = useState(false);
+  const [retryingPendingAirtime, setRetryingPendingAirtime] = useState(false);
   const [instalipaApiKeyInput, setInstalipaApiKeyInput] = useState('');
   const [instalipaSecretKeyInput, setInstalipaSecretKeyInput] = useState('');
   const [instalipaAccountIdInput, setInstalipaAccountIdInput] = useState('');
@@ -648,11 +653,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     if (!isSuperAdminAccount) return;
     setInstalipaLoading(true);
     try {
-      const cfg = await apiGetInstalipaConfig();
+      const [cfg, defaultsRes] = await Promise.all([
+        apiGetInstalipaConfig(),
+        apiGetInstalipaDefaults().catch(() => null),
+      ]);
+      const resolvedDefaults = cfg.defaults || defaultsRes?.defaults || null;
+      if (resolvedDefaults) setInstalipaDefaults(resolvedDefaults);
       setInstalipaSummary(cfg);
       setInstalipaEnabledInput(cfg.enabled);
-      setInstalipaEnvInput(cfg.environment === 'sandbox' ? 'sandbox' : 'production');
-      if (cfg.apiUrl) setInstalipaApiUrlInput(cfg.apiUrl);
+      setInstalipaEnvInput(cfg.environment === 'sandbox' ? 'sandbox' : resolvedDefaults?.environment || 'production');
+      if (cfg.apiUrl) {
+        setInstalipaApiUrlInput(cfg.apiUrl);
+      } else if (resolvedDefaults?.apiUrl) {
+        setInstalipaApiUrlInput(resolvedDefaults.apiUrl);
+      }
       setInstalipaAccountIdInput(cfg.accountId || '');
     } catch (err: any) {
       console.warn('Instalipa config notice:', err?.message || err);
@@ -672,19 +686,40 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
       const res = await apiSaveInstalipaConfig({
         enabled: instalipaEnabledInput,
         environment: instalipaEnvInput,
-        apiUrl: instalipaApiUrlInput.trim() || 'https://api.instalipa.co.ke/api/v1/airtime/purchase',
+        apiUrl:
+          instalipaApiUrlInput.trim() ||
+          instalipaDefaults?.apiUrl ||
+          'https://api.instalipa.co.ke/api/v1/airtime/purchase',
         ...(instalipaApiKeyInput.trim() ? { apiKey: instalipaApiKeyInput.trim() } : {}),
         ...(instalipaSecretKeyInput.trim() ? { secretKey: instalipaSecretKeyInput.trim() } : {}),
         accountId: instalipaAccountIdInput.trim(),
       });
       setInstalipaSummary(res.config);
+      if (res.defaults) setInstalipaDefaults(res.defaults);
       setInstalipaApiKeyInput('');
       setInstalipaSecretKeyInput('');
       onShowToast(res.message || 'Instalipa API keys saved securely!');
+      if (res.retrySummary && res.retrySummary.dispatched > 0) {
+        refreshAdminData();
+      }
     } catch (err: any) {
       onShowToast('Failed to save Instalipa keys: ' + (err?.message || 'Error'));
     } finally {
       setInstalipaSaving(false);
+    }
+  };
+
+  const handleRetryAllPendingAirtime = async () => {
+    if (!isSuperAdminAccount) return;
+    setRetryingPendingAirtime(true);
+    try {
+      const res = await apiRetryPendingAirtime();
+      onShowToast(res.message || 'Processed waiting paid airtime orders.');
+      refreshAdminData();
+    } catch (err: any) {
+      onShowToast('Airtime batch dispatch notice: ' + (err?.message || 'Error'));
+    } finally {
+      setRetryingPendingAirtime(false);
     }
   };
 
@@ -6244,6 +6279,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   </div>
 
                   <form onSubmit={handleSaveInstalipaConfig} className="p-5 sm:p-6 space-y-4">
+                    {/* Hardcoded Instalipa Gateway Requirements */}
+                    <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3.5 text-xs space-y-2">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-extrabold text-indigo-950">
+                          System Default Instalipa Requirements (Hardcoded &amp; Pre-configured)
+                        </span>
+                        <span className="font-mono text-[11px] font-bold text-indigo-800 bg-white px-2 py-0.5 rounded border border-indigo-200">
+                          {instalipaDefaults?.httpMethod || 'POST'} · {instalipaDefaults?.currency || 'KES'} · KSh {instalipaDefaults?.minAmountKes ?? 5}–{(instalipaDefaults?.maxAmountKes ?? 50000).toLocaleString()}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] text-indigo-900">
+                        <div>
+                          <span className="font-bold">Paybill Account Ref:</span>{' '}
+                          <span className="font-mono">{instalipaDefaults?.paybillAccountReference || 'Airtime'}</span>
+                        </div>
+                        <div>
+                          <span className="font-bold">Networks:</span>{' '}
+                          {(instalipaDefaults?.supportedNetworks || ['Safaricom', 'Airtel', 'Telkom', 'Equitel', 'Faiba (JTL)']).join(', ')}
+                        </div>
+                        <div className="truncate">
+                          <span className="font-bold">Timeout:</span> {((instalipaDefaults?.timeoutMs ?? 12000) / 1000).toFixed(0)}s · Signed HMAC-SHA256
+                        </div>
+                      </div>
+                    </div>
+
                     {instalipaSummary && (
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
                         <div className="bg-gray-50 border border-gray-200 rounded-xl p-3">
@@ -6356,14 +6416,26 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                         </select>
                       </div>
 
-                      <button
-                        type="submit"
-                        disabled={instalipaSaving}
-                        className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gray-900 hover:bg-black text-white font-black text-xs cursor-pointer disabled:opacity-60"
-                      >
-                        <Save className="w-3.5 h-3.5 text-emerald-400" />
-                        <span>{instalipaSaving ? 'Saving Credentials...' : 'Save Instalipa API Keys'}</span>
-                      </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={handleRetryAllPendingAirtime}
+                          disabled={retryingPendingAirtime || !instalipaSummary?.configured || !instalipaSummary?.enabled}
+                          className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 font-bold text-xs cursor-pointer disabled:opacity-50"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${retryingPendingAirtime ? 'animate-spin' : ''}`} />
+                          <span>{retryingPendingAirtime ? 'Dispatching...' : 'Dispatch Waiting Paid Airtime'}</span>
+                        </button>
+
+                        <button
+                          type="submit"
+                          disabled={instalipaSaving}
+                          className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-xl bg-gray-900 hover:bg-black text-white font-black text-xs cursor-pointer disabled:opacity-60"
+                        >
+                          <Save className="w-3.5 h-3.5 text-emerald-400" />
+                          <span>{instalipaSaving ? 'Saving Credentials...' : 'Save Instalipa API Keys'}</span>
+                        </button>
+                      </div>
                     </div>
                   </form>
                 </div>

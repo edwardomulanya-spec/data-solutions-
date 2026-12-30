@@ -190,7 +190,21 @@
         "airtimeDispatchedAmount": {
           "type": "number",
           "description": "Exact KES airtime amount instructed to Instalipa equal to paid amount"
-        }
+        },
+        "quantity": { "type": "number" },
+        "unitPrice": { "type": "number" },
+        "credentialSource": { "type": "string", "maxLength": 64 },
+        "merchantRequestId": { "type": "string", "maxLength": 128 },
+        "paymentStatus": { "type": "string", "maxLength": 40 },
+        "fulfilmentStatus": { "type": "string", "maxLength": 40 },
+        "expiredAfter2Hours": { "type": "boolean" },
+        "commissionBaseAmount": { "type": "number" },
+        "commissionSharePercent": { "type": "number" },
+        "commissionAmount": { "type": "number" },
+        "commissionTier": { "type": "string", "maxLength": 20 },
+        "commissionCredited": { "type": "boolean" },
+        "commissionCreditedAt": { "type": "string", "maxLength": 64 },
+        "metricsCounted": { "type": "boolean" }
       },
       "required": ["customerType", "purchaseType", "recipientPhone", "payerPhone", "amount", "status"]
     },
@@ -519,13 +533,13 @@
         },
         "apiKey": {
           "type": "string",
-          "description": "Instalipa Consumer or API Key",
-          "maxLength": 512
+          "description": "Encrypted Instalipa Consumer or API Key",
+          "maxLength": 1024
         },
         "secretKey": {
           "type": "string",
-          "description": "Instalipa Secret Key or Bearer Token",
-          "maxLength": 512
+          "description": "Encrypted Instalipa Secret Key or Bearer Token",
+          "maxLength": 1024
         },
         "accountId": {
           "type": "string",
@@ -539,6 +553,38 @@
         }
       },
       "required": ["keyId", "enabled", "environment"]
+    },
+    "SmtpMailConfig": {
+      "title": "SmtpMailConfig",
+      "description": "Super-admin-only encrypted Gmail SMTP credentials for transactional email delivery.",
+      "type": "object",
+      "properties": {
+        "keyId": { "type": "string", "maxLength": 64 },
+        "host": { "type": "string", "maxLength": 128 },
+        "port": { "type": "number" },
+        "secure": { "type": "boolean" },
+        "user": { "type": "string", "maxLength": 128 },
+        "fromEmail": { "type": "string", "maxLength": 128 },
+        "fromName": { "type": "string", "maxLength": 128 },
+        "appPasswordEnc": { "type": "string", "maxLength": 512 },
+        "enabled": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["keyId", "host", "port", "user", "fromEmail", "enabled"]
+    },
+    "StoreMpesaConfig": {
+      "title": "StoreMpesaConfig",
+      "description": "Encrypted store-owner M-Pesa Daraja Paybill/Till credentials scoped per store.",
+      "type": "object",
+      "properties": {
+        "keyId": { "type": "string", "maxLength": 128 },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "enabled": { "type": "boolean" },
+        "credentialMode": { "type": "string", "enum": ["paybill", "till", "both"] },
+        "environment": { "type": "string", "enum": ["production", "sandbox"] },
+        "updatedBy": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["keyId", "storeId", "enabled", "credentialMode", "environment"]
     },
     "Review": {
       "title": "Review",
@@ -674,13 +720,17 @@
         },
         "airtimeDispatchRef": { "type": "string", "maxLength": 128 },
         "airtimeDispatchMessage": { "type": "string", "maxLength": 256 },
-        "airtimeDispatchedAmount": { "type": "number" }
+        "airtimeDispatchedAmount": { "type": "number" },
+        "storeId": { "type": "string", "maxLength": 128 },
+        "credentialSource": { "type": "string", "maxLength": 64 },
+        "purchaseType": { "type": "string", "enum": ["self", "other"] },
+        "expiredAfter2Hours": { "type": "boolean" }
       },
       "required": ["checkoutRequestId", "status", "callbackConfirmed"]
     },
     "StoreWallet": {
       "title": "StoreWallet",
-      "description": "Store owner commission wallet storing balance, weekly commission credits, and total withdrawn amount.",
+      "description": "Store owner commission wallet storing balance, weekly commission credits, subscription tier, and total withdrawn amount.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "maxLength": 128 },
@@ -693,6 +743,13 @@
         "balance": { "type": "number" },
         "totalCredited": { "type": "number" },
         "totalWithdrawn": { "type": "number" },
+        "pendingWithdrawal": { "type": "number" },
+        "availableBalance": { "type": "number" },
+        "subscriptionPlan": { "type": "string", "maxLength": 64 },
+        "subscriptionPlanName": { "type": "string", "maxLength": 128 },
+        "subscriptionFee": { "type": "number" },
+        "subscriptionTier": { "type": "string", "enum": ["free", "paid"] },
+        "commissionSharePercent": { "type": "number" },
         "lastWeekLabel": { "type": "string", "maxLength": 100 }
       },
       "required": ["uid", "balance", "totalCredited", "totalWithdrawn"]
@@ -702,6 +759,7 @@
       "description": "Store owner weekly commission credit or M-Pesa withdrawal request ledger entry.",
       "type": "object",
       "properties": {
+        "id": { "type": "string", "maxLength": 128 },
         "uid": { "type": "string", "maxLength": 128 },
         "storeId": { "type": "string", "maxLength": 128 },
         "storeName": { "type": "string", "maxLength": 150 },
@@ -709,6 +767,12 @@
         "type": { "type": "string", "enum": ["commission_credit", "withdrawal_request"] },
         "amount": { "type": "number" },
         "status": { "type": "string", "enum": ["completed", "pending", "paid", "rejected"] },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "offerId": { "type": "string", "maxLength": 128 },
+        "offerName": { "type": "string", "maxLength": 150 },
+        "baseCommission": { "type": "number" },
+        "commissionSharePercent": { "type": "number" },
+        "subscriptionTier": { "type": "string", "enum": ["free", "paid"] },
         "weekLabel": { "type": "string", "maxLength": 100 },
         "phone": { "type": "string", "maxLength": 30 },
         "mpesaReceipt": { "type": "string", "maxLength": 64 },
@@ -852,11 +916,15 @@
     },
     "/api_keys/instalipa_config": {
       "schema": { "$ref": "#/entities/InstalipaConfig" },
-      "description": "Super-admin-only Instalipa/Instapay airtime API credentials"
+      "description": "Super-admin-only encrypted Instalipa/Instapay airtime API credentials"
+    },
+    "/api_keys/_smtp_mail_config": {
+      "schema": { "$ref": "#/entities/SmtpMailConfig" },
+      "description": "Super-admin-only encrypted Gmail SMTP credentials"
     },
     "/api_keys/{keyId}": {
       "schema": { "$ref": "#/entities/ApiKey" },
-      "description": "Secure API keys for cross-application data synchronization and integration"
+      "description": "Secure API keys and store-scoped encrypted Daraja credentials"
     },
     "/admins/{adminId}": {
       "schema": {

@@ -572,13 +572,26 @@ export async function fsSetDoc(
   return { id: docId };
 }
 
+function generateFirestoreAutoId(): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+  const bytes = crypto.randomBytes(20);
+  let id = '';
+  for (let i = 0; i < 20; i++) {
+    id += chars[bytes[i] % chars.length];
+  }
+  return id;
+}
+
 export async function fsAddDoc(
   collection: string,
   data: Record<string, any>,
   bearerToken?: string | null
 ): Promise<{ id: string }> {
   const cleanFields = toFirestoreFields(data);
-  const url = appendApiKey(`${getBaseDocumentsUrl()}/${encodeURIComponent(collection)}`);
+  const autoId = generateFirestoreAutoId();
+  const url = appendApiKey(
+    `${getBaseDocumentsUrl()}/${encodeURIComponent(collection)}?documentId=${encodeURIComponent(autoId)}`
+  );
   const res = await fetch(url, {
     method: 'POST',
     headers: buildRestHeaders(bearerToken),
@@ -589,7 +602,7 @@ export async function fsAddDoc(
   }
   const json: any = await res.json().catch(() => ({}));
   const name = String(json?.name || '');
-  const id = name.split('/').pop() || '';
+  const id = name.split('/').pop() || autoId;
   return { id };
 }
 

@@ -609,13 +609,24 @@ export async function apiCheckHealth(): Promise<boolean> {
   }
 }
 
+export async function apiGetInstalipaDefaults(): Promise<{
+  success: boolean;
+  defaults: import('../types').InstalipaDefaults;
+  gatewayReady: boolean;
+}> {
+  return requestJson('/api/v1/instalipa/defaults', { method: 'GET' }, false);
+}
+
 export async function apiGetInstalipaConfig(): Promise<import('../types').InstalipaConfigSummary> {
-  const res = await requestJson<{ config: import('../types').InstalipaConfigSummary }>(
+  const res = await requestJson<{
+    config: import('../types').InstalipaConfigSummary;
+    defaults?: import('../types').InstalipaDefaults;
+  }>(
     '/api/v1/admin/instalipa-config',
     { method: 'GET' },
     true
   );
-  return res.config;
+  return { ...res.config, ...(res.defaults ? { defaults: res.defaults } : {}) };
 }
 
 export async function apiSaveInstalipaConfig(payload: {
@@ -625,12 +636,35 @@ export async function apiSaveInstalipaConfig(payload: {
   apiKey?: string;
   secretKey?: string;
   accountId?: string;
-}): Promise<{ config: import('../types').InstalipaConfigSummary; message?: string }> {
-  return requestJson<{ config: import('../types').InstalipaConfigSummary; message?: string }>(
+}): Promise<{
+  config: import('../types').InstalipaConfigSummary;
+  defaults?: import('../types').InstalipaDefaults;
+  retrySummary?: { attempted: number; dispatched: number; failed: number; skipped: boolean } | null;
+  message?: string;
+}> {
+  return requestJson(
     '/api/v1/admin/instalipa-config',
     {
       method: 'PUT',
       body: JSON.stringify(payload),
+    },
+    true
+  );
+}
+
+export async function apiRetryPendingAirtime(): Promise<{
+  success: boolean;
+  attempted: number;
+  dispatched: number;
+  failed: number;
+  skipped: boolean;
+  message?: string;
+}> {
+  return requestJson(
+    '/api/v1/admin/airtime/retry-pending',
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
     },
     true
   );
@@ -1398,6 +1432,7 @@ export async function apiGetPublicMpesaConfig(storeId?: string | null): Promise<
   tillStoreNumber?: string;
   paybillNumber?: string;
   storeCapabilities?: import('../types').StoreMpesaCapabilities;
+  instalipaDefaults?: import('../types').InstalipaDefaults;
 }> {
   const qs = storeId && storeId !== 'main' ? `?storeId=${encodeURIComponent(storeId)}` : '';
   const res = await requestJson<{
@@ -1407,6 +1442,7 @@ export async function apiGetPublicMpesaConfig(storeId?: string | null): Promise<
       tillStoreNumber?: string;
       paybillNumber?: string;
       storeCapabilities?: import('../types').StoreMpesaCapabilities;
+      instalipaDefaults?: import('../types').InstalipaDefaults;
     };
   }>(`/api/v1/mpesa/config${qs}`, { method: 'GET' }, false);
   return res.config || {};

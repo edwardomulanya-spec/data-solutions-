@@ -53,6 +53,8 @@ import {
   OFFICIAL_EMAIL_BUTTON_URL,
   resolveSmtpConfig,
   buildMaskedSmtpSummary,
+  setRuntimeSmtpPasswordOverride,
+  hydrateSmtpConfigFromFirestore,
   encryptGmailAppPassword,
   normalizeGmailAppPassword,
   sendSystemEmail,
@@ -82,6 +84,34 @@ export const DEFAULT_TILL_NUMBER = '4979027';
 export const DEFAULT_PAYBILL_NUMBER = '1446558';
 export const DEFAULT_INSTALIPA_API_URL = 'https://api.instalipa.co.ke/api/v1/airtime/purchase';
 export const INSTALIPA_CONFIG_DOC_ID = 'instalipa_config';
+
+export const DEFAULT_INSTALIPA_REQUIREMENTS = {
+  provider: 'instalipa' as const,
+  displayName: 'Instalipa / Instapay Instant Airtime Gateway',
+  environment: 'production' as const,
+  apiUrl: DEFAULT_INSTALIPA_API_URL,
+  httpMethod: 'POST' as const,
+  timeoutMs: 12000,
+  currency: 'KES' as const,
+  minAmountKes: 5,
+  maxAmountKes: 50000,
+  paybillAccountReference: 'Airtime',
+  supportedNetworks: ['Safaricom', 'Airtel', 'Telkom', 'Equitel', 'Faiba (JTL)'],
+  requiredHeaders: [
+    'Content-Type: application/json',
+    'Accept: application/json',
+    'X-API-Key',
+    'Api-Key',
+    'Authorization: Bearer <secretKey>',
+    'X-Secret-Key',
+    'X-Instalipa-Signature (HMAC-SHA256)',
+  ],
+  requiredSecretFields: [
+    { key: 'apiKey', label: 'Instalipa API Key / Consumer Key', required: true },
+    { key: 'secretKey', label: 'Instalipa Secret Key / Bearer Token', required: true },
+    { key: 'accountId', label: 'Instalipa Account / Merchant ID', required: false },
+  ],
+};
 
 export interface VercelEnvKeyDescriptor {
   key: string;
@@ -654,12 +684,12 @@ function getStoreMpesaCipherKey(): Buffer {
   return crypto.createHash('sha256').update(`vidziko-store-mpesa-key:${cachedStoreMpesaCipherSecret}`).digest();
 }
 
-async function hydrateStoreMpesaConfig(storeId?: string | null): Promise<void> {
+async function hydrateStoreMpesaConfig(storeId?: string | null, firebaseToken?: string | null): Promise<void> {
   const cleanStoreId = String(storeId || '').trim();
   if (!cleanStoreId || cleanStoreId === 'main') return;
   try {
     const docId = `${STORE_MPESA_CONFIG_DOC_PREFIX}${cleanStoreId}`;
-    const snap = await dbGetDoc('api_keys', docId, null, { system: true }).catch(() => null);
+    const snap = await dbGetDoc('api_keys', docId, firebaseToken || null, { system: true }).catch(() => null);
     if (snap?.exists && snap.data) {
       STORE_MPESA_CONFIG_CACHE.set(cleanStoreId, {
         data: snap.data,
@@ -1374,6 +1404,7 @@ function getSafePublicConfig(hostHeader?: string, storeId?: string | null) {
     lastTestedAt: LAST_MPESA_TEST.lastTestedAt,
     lastTestStatus: LAST_MPESA_TEST.lastTestStatus,
     lastTestMessage: LAST_MPESA_TEST.lastTestMessage,
+    instalipaDefaults: DEFAULT_INSTALIPA_REQUIREMENTS,
     vercelEnvKeys: getVercelEnvKeyDescriptors(),
   };
 }
@@ -1476,14 +1507,16 @@ async function resolveInstalipaConfig(firebaseToken?: string | null): Promise<In
     const snap = await dbGetDoc('api_keys', INSTALIPA_CONFIG_DOC_ID, firebaseToken || null, { system: true }).catch(() => null);
     if (snap?.exists && snap.data) {
       const d = snap.data;
+      const plainApiKey = decryptStoreCredentialSecret(String(d.apiKey || ''));
+      const plainSecretKey = decryptStoreCredentialSecret(String(d.secretKey || ''));
       const loaded: InstalipaRuntimeConfig = {
         keyId: INSTALIPA_CONFIG_DOC_ID,
-        name: String(d.name || 'Instalipa Airtime Gateway'),
+        name: String(d.name || DEFAULT_INSTALIPA_REQUIREMENTS.displayName),
         enabled: d.enabled !== false,
-        environment: d.environment === 'sandbox' ? 'sandbox' : 'production',
-        apiUrl: String(d.apiUrl || DEFAULT_INSTALIPA_API_URL),
-        apiKey: String(d.apiKey || ''),
-        secretKey: String(d.secretKey || ''),
+        environment: d.environment === 'sandbox' ? 'sandbox' : DEFAULT_INSTALIPA_REQUIREMENTS.environment,
+        apiUrl: String(d.apiUrl || DEFAULT_INSTALIPA_REQUIREMENTS.apiUrl),
+        apiKey: plainApiKey,
+        secretKey: plainSecretKey,
         accountId: String(d.accountId || ''),
         updatedBy: d.updatedBy || null,
         updatedAt: d.updatedAt || null,
@@ -1508,8 +1541,8 @@ function buildMaskedInstalipaSummary(cfg: InstalipaRuntimeConfig) {
   return {
     configured: Boolean(cfg.apiKey && (cfg.secretKey || cfg.apiUrl)),
     enabled: Boolean(cfg.enabled),
-    environment: cfg.environment || 'production',
-    apiUrl: cfg.apiUrl || DEFAULT_INSTALIPA_API_URL,
+    environment: cfg.environment || DEFAULT_INSTALIPA_REQUIREMENTS.environment,
+    apiUrl: cfg.apiUrl || DEFAULT_INSTALIPA_REQUIREMENTS.apiUrl,
     accountId: cfg.accountId || '',
     hasApiKey: Boolean(cfg.apiKey),
     apiKeyPreview: cfg.apiKey ? maskSecret(cfg.apiKey) : '',
@@ -1517,6 +1550,7 @@ function buildMaskedInstalipaSummary(cfg: InstalipaRuntimeConfig) {
     secretKeyPreview: cfg.secretKey ? maskSecret(cfg.secretKey) : '',
     updatedBy: cfg.updatedBy || null,
     updatedAt: cfg.updatedAt || null,
+    defaults: DEFAULT_INSTALIPA_REQUIREMENTS,
   };
 }
 
@@ -2116,6 +2150,74 @@ async function dispatchInstalipaAirtimeForOrder(params: {
   });
   AIRTIME_DISPATCH_LOCKS.set(lockKey, job);
   return job;
+}
+
+async function retryPendingAirtimeOrders(firebaseToken?: string | null): Promise<{
+  attempted: number;
+  dispatched: number;
+  failed: number;
+  skipped: boolean;
+  reason?: string;
+}> {
+  const cfg = await resolveInstalipaConfig(firebaseToken);
+  if (!cfg.enabled || !cfg.apiKey) {
+    return {
+      attempted: 0,
+      dispatched: 0,
+      failed: 0,
+      skipped: true,
+      reason: cfg.enabled === false ? 'Instalipa gateway is disabled.' : 'Instalipa API keys are not configured yet.',
+    };
+  }
+
+  const completedOrders = await dbQueryCollection(
+    'orders',
+    { filters: [{ field: 'status', op: '==', value: 'completed' }], limitCount: 100 },
+    firebaseToken || null,
+    { system: true }
+  ).catch(() => []);
+
+  const candidates = completedOrders
+    .filter((row) => {
+      const d = row.data || {};
+      const isAirtime =
+        String(d.category || '').toLowerCase() === 'airtime' ||
+        String(d.accountReference || '').toLowerCase() === 'airtime';
+      if (!isAirtime) return false;
+      const airtimeSt = String(d.airtimeStatus || 'awaiting_credentials').toLowerCase();
+      return airtimeSt === 'awaiting_credentials' || airtimeSt === 'pending' || airtimeSt === 'failed';
+    })
+    .slice(0, 50);
+
+  let dispatched = 0;
+  let failed = 0;
+  for (const row of candidates) {
+    const d = row.data || {};
+    const outcome = await dispatchInstalipaAirtimeForOrder({
+      orderId: row.id,
+      checkoutRequestId: d.checkoutRequestId || null,
+      recipientPhone: String(d.recipientPhone || ''),
+      payerPhone: String(d.payerPhone || ''),
+      amount: Number(d.amount || 0),
+      paidAmount: Number(d.amount || 0),
+      network: String(d.network || 'Safaricom'),
+      mpesaRef: String(d.mpesaRef || row.id),
+      firebaseToken,
+      forceRetry: true,
+    }).catch(() => ({ airtimeStatus: 'failed' }));
+    if (outcome?.airtimeStatus === 'dispatched') {
+      dispatched += 1;
+    } else {
+      failed += 1;
+    }
+  }
+
+  return {
+    attempted: candidates.length,
+    dispatched,
+    failed,
+    skipped: false,
+  };
 }
 
 export async function resolveStoreCommissionTier(
@@ -2912,8 +3014,10 @@ async function computeAuthoritativeOrderPricing(params: {
       unitPrice = Number(matchedPlan.data.price);
     }
   } else if (resolvedCategory?.toLowerCase() === 'airtime') {
-    if (!Number.isFinite(unitPrice) || unitPrice < 5 || unitPrice > 50000) {
-      const err = new Error('Airtime amount must be between KSh 5 and KSh 50,000.') as Error & { code: string };
+    const minKes = DEFAULT_INSTALIPA_REQUIREMENTS.minAmountKes;
+    const maxKes = DEFAULT_INSTALIPA_REQUIREMENTS.maxAmountKes;
+    if (!Number.isFinite(unitPrice) || unitPrice < minKes || unitPrice > maxKes) {
+      const err = new Error(`Airtime amount must be between KSh ${minKes} and KSh ${maxKes.toLocaleString()}.`) as Error & { code: string };
       err.code = 'invalid-argument';
       throw err;
     }
@@ -5165,6 +5269,7 @@ export async function handleApiV1Request(
       }
 
       if (req.method === 'GET') {
+        await hydrateSmtpConfigFromFirestore(firebaseToken);
         const cfg = resolveSmtpConfig();
         return send(200, {
           success: true,
@@ -5173,6 +5278,7 @@ export async function handleApiV1Request(
       }
 
       if (req.method === 'PUT' || req.method === 'POST') {
+        await hydrateSmtpConfigFromFirestore(firebaseToken);
         const body = await parseBody(req);
         const current = resolveSmtpConfig();
         const rawIncoming =
@@ -5218,6 +5324,7 @@ export async function handleApiV1Request(
           updatedAt: nowIso,
         };
         await dbSetDoc('api_keys', SMTP_CONFIG_DOC_ID, docPayload, false, firebaseToken);
+        setRuntimeSmtpPasswordOverride(nextEnabled ? effectivePlainPass : null);
         logAdminActivity({
           actorUid: authCheck.user.uid,
           actorEmail: authCheck.user.email,
@@ -5245,6 +5352,7 @@ export async function handleApiV1Request(
           message: authCheck.message,
         });
       }
+      await hydrateSmtpConfigFromFirestore(firebaseToken);
       const body = await parseBody(req);
       const targetEmail = String(body?.to || authCheck.user.email || SYSTEM_SENDER_EMAIL).trim().toLowerCase();
       const testOutcome = await dispatchUserNotificationAndEmail({
@@ -5521,6 +5629,17 @@ export async function handleApiV1Request(
           code: 'ACCOUNT_DELETED',
           message: 'This account has been deactivated or deleted.',
         });
+      }
+      if (caller.isSuperAdmin) {
+        void hydrateSmtpConfigFromFirestore(firebaseToken);
+        void resolveInstalipaConfig(firebaseToken)
+          .then((cfg) => {
+            if (cfg.enabled && cfg.apiKey) {
+              return retryPendingAirtimeOrders(firebaseToken);
+            }
+            return null;
+          })
+          .catch(() => {});
       }
 
       const body = req.method === 'POST' ? await parseBody(req) : {};
@@ -6428,6 +6547,16 @@ export async function handleApiV1Request(
       return send(200, { success: true, summary, subscriptions });
     }
 
+    // Public Hardcoded Instalipa Airtime Requirements Endpoint
+    if (pathname === '/api/v1/instalipa/defaults' && req.method === 'GET') {
+      const cfg = await resolveInstalipaConfig(firebaseToken).catch(() => getEnvInstalipaConfig());
+      return send(200, {
+        success: true,
+        defaults: DEFAULT_INSTALIPA_REQUIREMENTS,
+        gatewayReady: Boolean(cfg.enabled && cfg.apiKey),
+      });
+    }
+
     // 1a-ext. Super-Admin-Only Instalipa API Keys Management & Airtime Retry Routes
     if (pathname === '/api/v1/admin/instalipa-config') {
       const authCheck = await verifySuperAdminRequest(firebaseToken);
@@ -6444,6 +6573,7 @@ export async function handleApiV1Request(
         return send(200, {
           success: true,
           config: buildMaskedInstalipaSummary(cfg),
+          defaults: DEFAULT_INSTALIPA_REQUIREMENTS,
         });
       }
 
@@ -6465,46 +6595,100 @@ export async function handleApiV1Request(
         const nextApiUrl =
           typeof body.apiUrl === 'string' && body.apiUrl.trim()
             ? body.apiUrl.trim()
-            : current.apiUrl || DEFAULT_INSTALIPA_API_URL;
+            : current.apiUrl || DEFAULT_INSTALIPA_REQUIREMENTS.apiUrl;
         const nextEnvironment: 'sandbox' | 'production' =
-          body.environment === 'sandbox' ? 'sandbox' : body.environment === 'production' ? 'production' : current.environment || 'production';
+          body.environment === 'sandbox'
+            ? 'sandbox'
+            : body.environment === 'production'
+            ? 'production'
+            : current.environment || DEFAULT_INSTALIPA_REQUIREMENTS.environment;
         const nextEnabled = typeof body.enabled === 'boolean' ? body.enabled : current.enabled;
 
-        const updatedDoc: InstalipaRuntimeConfig = {
+        const cleanApiKey = nextApiKey.slice(0, 512);
+        const cleanSecretKey = nextSecretKey.slice(0, 512);
+        const encryptedDoc = {
           keyId: INSTALIPA_CONFIG_DOC_ID,
-          name: 'Instalipa Airtime Gateway',
+          name: DEFAULT_INSTALIPA_REQUIREMENTS.displayName,
           enabled: nextEnabled,
           environment: nextEnvironment,
           apiUrl: nextApiUrl.slice(0, 256),
-          apiKey: nextApiKey.slice(0, 512),
-          secretKey: nextSecretKey.slice(0, 512),
+          apiKey: cleanApiKey ? encryptStoreCredentialSecret(cleanApiKey) : '',
+          secretKey: cleanSecretKey ? encryptStoreCredentialSecret(cleanSecretKey) : '',
           accountId: nextAccountId.slice(0, 128),
           updatedBy: (authCheck.user.email || authCheck.user.uid).slice(0, 128),
           updatedAt: { __serverTimestamp: true },
         };
 
-        await dbSetDoc('api_keys', INSTALIPA_CONFIG_DOC_ID, updatedDoc, false, firebaseToken);
+        await dbSetDoc('api_keys', INSTALIPA_CONFIG_DOC_ID, encryptedDoc, false, firebaseToken);
         logAdminActivity({
           actorUid: authCheck.user.uid,
           actorEmail: authCheck.user.email,
           action: 'UPDATE_INSTALIPA_CONFIG',
           targetType: 'api_keys',
           targetId: INSTALIPA_CONFIG_DOC_ID,
-          details: { enabled: nextEnabled, environment: nextEnvironment },
+          details: { enabled: nextEnabled, environment: nextEnvironment, encrypted: true },
         });
         const cachedCfg: InstalipaRuntimeConfig = {
-          ...updatedDoc,
+          keyId: INSTALIPA_CONFIG_DOC_ID,
+          name: DEFAULT_INSTALIPA_REQUIREMENTS.displayName,
+          enabled: nextEnabled,
+          environment: nextEnvironment,
+          apiUrl: nextApiUrl.slice(0, 256),
+          apiKey: cleanApiKey,
+          secretKey: cleanSecretKey,
+          accountId: nextAccountId.slice(0, 128),
+          updatedBy: encryptedDoc.updatedBy,
           updatedAt: new Date().toISOString(),
         };
         setInstalipaMemoryCache(cachedCfg);
+
+        const retrySummary =
+          cachedCfg.enabled && cachedCfg.apiKey
+            ? await retryPendingAirtimeOrders(firebaseToken).catch(() => null)
+            : null;
+
         return send(200, {
           success: true,
-          message: 'Instalipa API configuration saved securely in Firestore (Super Admin only).',
+          message:
+            retrySummary && retrySummary.dispatched > 0
+              ? `Instalipa secret keys encrypted & saved in Firestore. Auto-dispatched ${retrySummary.dispatched} waiting airtime order(s).`
+              : 'Instalipa secret keys encrypted & saved securely in Firestore (Super Admin only).',
           config: buildMaskedInstalipaSummary(cachedCfg),
+          defaults: DEFAULT_INSTALIPA_REQUIREMENTS,
+          retrySummary,
         });
       }
 
       return send(405, { success: false, message: 'Method not allowed.' });
+    }
+
+    if (pathname === '/api/v1/admin/airtime/retry-pending' && req.method === 'POST') {
+      const authCheck = await verifySuperAdminRequest(firebaseToken);
+      if (!authCheck.ok) {
+        return send(authCheck.status, {
+          success: false,
+          error: authCheck.status === 401 ? 'Unauthorized' : 'Forbidden',
+          message: authCheck.message,
+        });
+      }
+      const retrySummary = await retryPendingAirtimeOrders(firebaseToken);
+      logAdminActivity({
+        actorUid: authCheck.user.uid,
+        actorEmail: authCheck.user.email,
+        action: 'RETRY_PENDING_AIRTIME',
+        targetType: 'orders',
+        targetId: 'airtime_batch',
+        details: retrySummary,
+      });
+      return send(retrySummary.skipped ? 400 : 200, {
+        success: !retrySummary.skipped,
+        ...retrySummary,
+        message: retrySummary.skipped
+          ? retrySummary.reason || 'Instalipa gateway keys are not active yet.'
+          : retrySummary.attempted === 0
+          ? 'No paid airtime orders waiting for dispatch.'
+          : `Processed ${retrySummary.attempted} paid airtime order(s): ${retrySummary.dispatched} dispatched, ${retrySummary.failed} failed.`,
+      });
     }
 
     if (pathname === '/api/v1/admin/airtime/dispatch' && req.method === 'POST') {
@@ -6642,11 +6826,11 @@ export async function handleApiV1Request(
       if (!caller.isAdmin && !caller.hasPermission('manage_orders')) {
         return send(403, { success: false, message: 'Administrator privileges required to reconcile payments.' });
       }
+      const body = await parseBody(req);
       await runPendingPaymentExpirySweep();
       const paymentId = decodeURIComponent(
         pathname.replace('/api/v1/admin/payments/', '').replace(/\/reconcile$/, '').trim()
       );
-      const body = await parseBody(req);
       const mpesaCode = sanitizeMpesaOrderId(body?.mpesaCode);
       if (!mpesaCode) {
         return send(400, { success: false, message: 'Valid M-Pesa transaction code is required for reconciliation.' });
@@ -6759,6 +6943,18 @@ export async function handleApiV1Request(
     }
 
     // 1c. Strict Three-Tier Backend <-> Firestore Gateway Routes
+    const RESTRICTED_DB_AUTH_COLLECTIONS = new Set([
+      'admins',
+      'deleted_accounts',
+      'store_wallets',
+      'wallet_transactions',
+      'admin_activity_logs',
+      'email_logs',
+      'store_subscriptions',
+      'account_change_requests',
+      'notifications',
+    ]);
+
     if (pathname === '/api/v1/db/query' && req.method === 'POST') {
       try {
         const body = await parseBody(req);
@@ -6770,7 +6966,18 @@ export async function handleApiV1Request(
             message: 'Collection name is required.',
           });
         }
-        if (['orders', 'payments', 'payment_callbacks'].includes(collectionName.toLowerCase())) {
+        const colLower = collectionName.toLowerCase();
+        if (colLower === 'api_keys') {
+          return send(403, {
+            success: false,
+            error: 'Forbidden',
+            message: 'Direct database access to api_keys is disabled; use the dedicated credential endpoints.',
+          });
+        }
+        if (RESTRICTED_DB_AUTH_COLLECTIONS.has(colLower)) {
+          await requireCaller(firebaseToken);
+        }
+        if (['orders', 'payments', 'payment_callbacks'].includes(colLower)) {
           await runPendingPaymentExpirySweep();
         }
         const docs = await dbQueryCollection(
@@ -6800,9 +7007,21 @@ export async function handleApiV1Request(
       const parts = rest.split('/').filter(Boolean);
       const collectionName = decodeURIComponent(parts[0] || '');
       const docId = parts[1] ? decodeURIComponent(parts[1]) : '';
+      const colLower = collectionName.toLowerCase();
+
+      if (colLower === 'api_keys') {
+        return send(403, {
+          success: false,
+          error: 'Forbidden',
+          message: 'Direct database access to api_keys is disabled; use the dedicated credential endpoints.',
+        });
+      }
+      if (RESTRICTED_DB_AUTH_COLLECTIONS.has(colLower)) {
+        await requireCaller(firebaseToken);
+      }
 
       if (req.method === 'GET' && docId) {
-        if (['orders', 'payments', 'payment_callbacks'].includes(collectionName.toLowerCase())) {
+        if (['orders', 'payments', 'payment_callbacks'].includes(colLower)) {
           await runPendingPaymentExpirySweep();
         }
         const result = await dbGetDoc(collectionName, docId, firebaseToken);
@@ -7934,7 +8153,7 @@ export async function handleApiV1Request(
       const caller = await requireCaller(firebaseToken);
       const requestedStoreId = (searchParams.get('storeId') || '').trim() || null;
       const store = await resolveAuthorizedStoreForCredentials(caller, requestedStoreId);
-      await hydrateStoreMpesaConfig(store.id);
+      await hydrateStoreMpesaConfig(store.id, firebaseToken);
       return send(200, {
         success: true,
         credentials: buildSafeStoreCredentialsSummary(store.id, String(store.data?.name || '')),
@@ -7945,7 +8164,7 @@ export async function handleApiV1Request(
       const caller = await requireCaller(firebaseToken);
       const body = await parseBody(req);
       const store = await resolveAuthorizedStoreForCredentials(caller, body?.storeId);
-      await hydrateStoreMpesaConfig(store.id);
+      await hydrateStoreMpesaConfig(store.id, firebaseToken);
       const existing = getRawStoreMpesaConfig(store.id);
 
       const clearKeys = Boolean(body?.clearKeys);
@@ -7961,7 +8180,7 @@ export async function handleApiV1Request(
       const nowIso = new Date().toISOString();
 
       if (clearKeys) {
-        await dbDeleteDoc('api_keys', docId, null, { system: true }).catch(() => {});
+        await dbDeleteDoc('api_keys', docId, firebaseToken, { system: true }).catch(() => {});
         STORE_MPESA_CONFIG_CACHE.set(store.id, { data: null });
         logAdminActivity({
           actorUid: caller.uid,
@@ -8077,7 +8296,7 @@ export async function handleApiV1Request(
         updatedAt: nowIso,
       };
 
-      await dbSetDoc('api_keys', docId, recordPayload, true, null, { system: true });
+      await dbSetDoc('api_keys', docId, recordPayload, true, firebaseToken, { system: true });
       STORE_MPESA_CONFIG_CACHE.set(store.id, {
         data: recordPayload,
         updatedAt: nowIso,
@@ -8106,7 +8325,7 @@ export async function handleApiV1Request(
       const caller = await requireCaller(firebaseToken);
       const requestedStoreId = (searchParams.get('storeId') || '').trim() || null;
       const store = await resolveAuthorizedStoreForCredentials(caller, requestedStoreId);
-      await dbDeleteDoc('api_keys', `${STORE_MPESA_CONFIG_DOC_PREFIX}${store.id}`, null, { system: true }).catch(() => {});
+      await dbDeleteDoc('api_keys', `${STORE_MPESA_CONFIG_DOC_PREFIX}${store.id}`, firebaseToken, { system: true }).catch(() => {});
       STORE_MPESA_CONFIG_CACHE.set(store.id, { data: null });
       logAdminActivity({
         actorUid: caller.uid,
@@ -8397,8 +8616,8 @@ export async function handleApiV1Request(
     // POST /api/v1/payments/manual - Initiate/record a pending manual Paybill or Till payment reference
     // CRITICAL: Never marks payment as confirmed merely because a customer enters an M-Pesa code.
     if (pathname === '/api/v1/payments/manual' && req.method === 'POST') {
-      await runPendingPaymentExpirySweep();
       const body = await parseBody(req);
+      await runPendingPaymentExpirySweep();
       const orderId = String(body?.orderId || '').trim();
       const paymentMethod = body?.paymentMethod === 'till' ? 'manual_till' : 'manual_paybill';
       const payerPhone = body?.payerPhone ? formatMpesaPhone(body.payerPhone) : null;
@@ -8524,8 +8743,8 @@ export async function handleApiV1Request(
 
     // POST /api/v1/payments/stk-push - Authoritative Customer Checkout STK Push
     if (pathname === '/api/v1/payments/stk-push' && req.method === 'POST') {
-      await runPendingPaymentExpirySweep();
       const body = await parseBody(req);
+      await runPendingPaymentExpirySweep();
       const {
         orderId,
         amount,
@@ -9515,8 +9734,8 @@ export async function handleApiV1Request(
 
     // POST /api/v1/payments/callback - Idempotent Safaricom M-Pesa STK Callback Webhook
     if (pathname === '/api/v1/payments/callback' && req.method === 'POST') {
-      await runPendingPaymentExpirySweep();
       const callbackData = await parseBody(req);
+      await runPendingPaymentExpirySweep();
       console.log('[M-Pesa Webhook Callback received]:', JSON.stringify(callbackData));
 
       const stkCallback = callbackData?.Body?.stkCallback;

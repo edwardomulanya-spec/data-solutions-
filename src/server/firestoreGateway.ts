@@ -653,22 +653,28 @@ export async function expireStalePendingPayments(): Promise<number> {
     const nowMs = Date.now();
     const nowIso = new Date(nowMs).toISOString();
     const pendingPayments = await fsRunQuery('payments', {
-      filters: [{ field: 'status', op: 'in', value: ['pending', 'processing'] }],
+      filters: [{ field: 'status', op: 'in', value: ['pending', 'processing', 'PENDING', 'PROCESSING'] }],
       limitCount: 100,
     }).catch(() => []);
 
+    const expiryMsg = 'Payment request expired after 2 hours without confirmation.';
     for (const p of pendingPayments) {
       if (isPaymentRequestExpired(p.data, nowMs)) {
         await fsPatchDoc('payments', p.id, {
-          status: 'failed',
-          failureMessage: 'Payment request expired after 2 hours without confirmation.',
+          status: 'FAILED',
+          failureReason: expiryMsg,
+          failureMessage: expiryMsg,
+          expiredAfter2Hours: true,
           updatedAt: isoToTimestampObj(nowIso),
         }).catch(() => {});
         expiredCount += 1;
         if (p.data?.orderId) {
           await fsPatchDoc('orders', String(p.data.orderId), {
             status: 'failed',
-            failureMessage: 'Payment request expired after 2 hours without confirmation.',
+            paymentStatus: 'FAILED',
+            fulfilmentStatus: 'FAILED',
+            failureMessage: expiryMsg,
+            expiredAfter2Hours: true,
             updatedAt: isoToTimestampObj(nowIso),
           }).catch(() => {});
         }
@@ -839,9 +845,15 @@ export async function getAdminDashboardStats(): Promise<Record<string, any>> {
     pendingOrders: pendingOrders.length,
     failedOrders: failedOrders.length,
     totalRevenue,
-    successfulPayments: payments.filter((p) => String(p.data?.status || '').toLowerCase() === 'completed').length,
-    pendingPayments: payments.filter((p) => ['pending', 'processing'].includes(String(p.data?.status || '').toLowerCase())).length,
-    failedPayments: payments.filter((p) => String(p.data?.status || '').toLowerCase() === 'failed').length,
+    successfulPayments: payments.filter((p) =>
+      ['completed', 'successful', 'paid'].includes(String(p.data?.status || '').toLowerCase())
+    ).length,
+    pendingPayments: payments.filter((p) =>
+      ['pending', 'processing', 'pending_payment'].includes(String(p.data?.status || '').toLowerCase())
+    ).length,
+    failedPayments: payments.filter((p) =>
+      ['failed', 'cancelled', 'insufficient_funds'].includes(String(p.data?.status || '').toLowerCase())
+    ).length,
   };
 }
 

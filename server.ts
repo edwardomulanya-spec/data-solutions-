@@ -25,6 +25,19 @@ async function startServer() {
     next();
   });
 
+  app.use('/api', express.json({ limit: '10mb' }));
+  app.use('/api', (err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err && (err.type === 'entity.parse.failed' || err instanceof SyntaxError)) {
+      res.status(400).json({
+        success: false,
+        error: 'Bad Request',
+        message: 'Invalid JSON request payload.',
+      });
+      return;
+    }
+    next(err);
+  });
+
   app.use('/api', async (req, res) => {
     const rawUrl = req.originalUrl || req.url || '/api/v1/health';
     const [pathname, queryString] = rawUrl.split('?');

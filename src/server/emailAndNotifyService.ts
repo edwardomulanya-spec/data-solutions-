@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import nodemailer from 'nodemailer';
-import { fsSetDoc, isoToTimestampObj } from './firestoreRest.js';
+import { fsGetDoc, fsSetDoc, isoToTimestampObj } from './firestoreRest.js';
 import { escapeHtml } from '../lib/securityUtils.js';
 
 export const SYSTEM_SENDER_EMAIL = 'bingwadatasolutions@gmail.com';
@@ -33,6 +33,28 @@ const EMAIL_OTP_STORE = new Map<string, InMemoryOtpRecord>();
 
 export function setRuntimeSmtpPasswordOverride(plainPass: string | null): void {
   runtimeSmtpPasswordOverride = plainPass ? normalizeGmailAppPassword(plainPass) : null;
+}
+
+export async function hydrateSmtpConfigFromFirestore(firebaseToken?: string | null): Promise<void> {
+  try {
+    const snap = await fsGetDoc('api_keys', SMTP_CONFIG_DOC_ID, firebaseToken || undefined).catch(() => null);
+    if (snap?.exists && snap.data) {
+      const enabled = snap.data.enabled !== false;
+      const encrypted = typeof snap.data.appPasswordEnc === 'string' ? snap.data.appPasswordEnc : '';
+      if (!enabled) {
+        setRuntimeSmtpPasswordOverride(null);
+        return;
+      }
+      if (encrypted) {
+        const plain = decryptGmailAppPassword(encrypted);
+        if (plain) {
+          setRuntimeSmtpPasswordOverride(plain);
+        }
+      }
+    }
+  } catch {
+    // Non-fatal hydration fallback
+  }
 }
 
 export type OtpPurpose =
