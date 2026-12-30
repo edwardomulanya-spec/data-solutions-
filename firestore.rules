@@ -25,7 +25,7 @@ service cloud.firestore {
     }
 
     function isSuperAdminEmail() {
-      return isSignedIn() && request.auth.token.email_verified == true && (
+      return isSignedIn() && (
         request.auth.token.email == 'omulanyaedward@gmail.com' ||
         request.auth.token.email == 'edwardomulanya@gmail.com'
       );

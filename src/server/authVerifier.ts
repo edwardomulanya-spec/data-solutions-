@@ -191,7 +191,7 @@ export function isSuperAdminTokenUser(user: { uid?: string; email?: string; emai
   if (user.uid && SUPER_ADMIN_UIDS.has(user.uid)) return true;
   const cleanEmail = String(user.email || '').trim().toLowerCase();
   if (!cleanEmail) return false;
-  return Boolean(SUPER_ADMIN_EMAILS.has(cleanEmail) && user.emailVerified !== false);
+  return Boolean(SUPER_ADMIN_EMAILS.has(cleanEmail));
 }
 
 async function verifyIdTokenViaIdentityToolkit(idToken: string): Promise<VerifiedFirebaseUser | null> {

@@ -2867,7 +2867,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                       style={{ borderColor: isSelected ? th.primaryColor : undefined }}
                     >
                       <div
-                        className="w-full h-3 rounded-md mb-2 shadow-2xs"
+                        className="w-full h-3 rounded-md mb-2 shadow-2xs border border-gray-300"
                         style={{ background: th.gradientPreview }}
                       />
                       <div>
@@ -2889,24 +2889,38 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                 })}
               </div>
 
-              {/* Theme Preview Bar */}
-              <div className="pt-2 border-t border-gray-200/70 flex items-center justify-between text-xs">
+              {/* Theme Preview & Action Bar */}
+              <div className="pt-2 border-t border-gray-200/70 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2">
-                  <span className="text-gray-500 font-bold text-[11px]">Active Customer Theme:</span>
+                  <span className="text-gray-500 font-bold text-[11px]">Selected Store Theme:</span>
                   <span
-                    className="px-2 py-0.5 rounded-md font-black text-white text-[10px]"
+                    className="px-2.5 py-1 rounded-md font-black text-white text-[11px] shadow-2xs"
                     style={{ backgroundColor: getStoreTheme(editTheme).primaryColor }}
                   >
                     {getStoreTheme(editTheme).name}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  style={{ backgroundColor: getStoreTheme(editTheme).primaryColor }}
-                  className="px-2.5 py-1 rounded-lg text-white font-black text-[10px] shadow-2xs"
-                >
-                  Sample Buy Button
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!currentStore) return;
+                      setSavingSettings(true);
+                      try {
+                        await updateStore(currentStore.id, { theme: editTheme });
+                        onShowToast(`Store theme successfully updated to ${getStoreTheme(editTheme).name}!`);
+                      } catch (err: any) {
+                        onShowToast('Theme update failed: ' + err.message);
+                      } finally {
+                        setSavingSettings(false);
+                      }
+                    }}
+                    disabled={savingSettings}
+                    className="px-3.5 py-1.5 rounded-lg bg-[#0a9f35] hover:bg-[#087e2a] text-white font-black text-xs shadow-xs cursor-pointer disabled:opacity-50 transition-colors"
+                  >
+                    {savingSettings ? 'Saving...' : `Apply ${getStoreTheme(editTheme).name} Theme`}
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -3299,7 +3313,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                   disabled={savingSettings}
                   className="px-5 py-2 rounded-xl bg-[#0a9f35] hover:bg-[#087e2a] text-white font-black cursor-pointer shadow-xs disabled:opacity-50"
                 >
-                  {savingSettings ? 'Saving Settings...' : 'Save Store Details'}
+                  {savingSettings ? 'Saving Settings...' : 'Save Store Details & Theme'}
                 </button>
               </div>
             </form>

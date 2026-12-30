@@ -4230,7 +4230,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                                 >
                                   <span>?store={s.slug}</span>
                                   <span className="text-[9px] uppercase px-1.5 py-0.2 rounded font-sans font-bold bg-gray-100 text-gray-600 border border-gray-200">
-                                    {s.theme || 'emerald'}
+                                    {s.theme || 'white'}
                                   </span>
                                 </div>
                               </td>

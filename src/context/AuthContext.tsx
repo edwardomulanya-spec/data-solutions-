@@ -340,18 +340,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   useEffect(() => {
-    let profileTimer: ReturnType<typeof setInterval> | null = null;
     let isDisposed = false;
 
-    const clearProfileTimer = () => {
-      if (profileTimer) {
-        clearInterval(profileTimer);
-        profileTimer = null;
-      }
-    };
-
     const unsubscribe = onAuthStateChanged(auth, async (currentUser) => {
-      clearProfileTimer();
 
       // While user is completing 6-digit Login OTP card verification, do not release dashboard session yet
       if (pendingOtpGateRef.current) {
@@ -516,7 +507,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
     return () => {
       isDisposed = true;
-      clearProfileTimer();
       unsubscribe();
     };
   }, []);

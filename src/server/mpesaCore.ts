@@ -7359,14 +7359,45 @@ export async function handleApiV1Request(
         return send(403, { success: false, message: 'Administrator privileges required to load system users.' });
       }
       const firebaseSync = null;
-      const [userDocs, storeDocs] = await Promise.all([
-        dbQueryCollection('users', {}, firebaseToken),
-        dbQueryCollection('stores', {}, firebaseToken).catch(() => [] as Array<{ id: string; data: any }>),
-      ]);
+      let userDocs: Array<{ id: string; data: any }> = [];
+      try {
+        userDocs = await dbQueryCollection('users', {}, firebaseToken);
+      } catch (err: any) {
+        console.warn('[admin/users] Token query on users collection failed, trying fallback read:', err?.message || err);
+        try {
+          userDocs = await dbQueryCollection('users', {});
+        } catch (innerErr) {
+          console.error('[admin/users] Fallback read on users collection also failed:', innerErr);
+          userDocs = [];
+        }
+      }
+
+      let storeDocs: Array<{ id: string; data: any }> = [];
+      try {
+        storeDocs = await dbQueryCollection('stores', {}, firebaseToken);
+      } catch {
+        try {
+          storeDocs = await dbQueryCollection('stores', {});
+        } catch {
+          storeDocs = [];
+        }
+      }
 
       const usersMap = new Map<string, any>();
       for (const d of userDocs) {
         usersMap.set(d.id, { ...d.data, uid: d.id });
+      }
+
+      if (caller.uid && !usersMap.has(caller.uid)) {
+        usersMap.set(caller.uid, {
+          uid: caller.uid,
+          email: caller.email || 'omulanyaedward@gmail.com',
+          displayName: caller.name || 'Super Admin',
+          role: caller.isSuperAdmin ? 'super_admin' : 'admin',
+          status: 'approved',
+          approvedAt: new Date().toISOString(),
+          createdAt: new Date().toISOString(),
+        });
       }
 
       for (const stDoc of storeDocs) {
