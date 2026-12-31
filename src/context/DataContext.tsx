@@ -633,7 +633,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         syncOrdersAndPrivateData().catch(() => {});
       }
       return orderId;
-    } catch (err) {
+    } catch (err: any) {
+      const status = Number(err?.status || 0);
+      if (status >= 400 && status < 500 && status !== 401 && err instanceof Error) {
+        throw err;
+      }
       handleFirestoreError(err, OperationType.CREATE, 'orders');
       throw err;
     }

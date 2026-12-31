@@ -4491,6 +4491,8 @@ function formatDarajaErrorMessage(
 async function computeAuthoritativeOrderPricing(params: {
   bundleId?: string | null;
   category?: string | null;
+  bundleName?: string | null;
+  network?: string | null;
   submittedAmount?: number;
   quantity?: number;
 }): Promise<{
@@ -4506,14 +4508,46 @@ async function computeAuthoritativeOrderPricing(params: {
   const qty = Math.max(1, Math.min(20, Math.round(Number(params.quantity || 1))));
   let unitPrice = Number(params.submittedAmount || 0);
   let resolvedBundleName: string | undefined;
-  let resolvedNetwork: string | undefined;
+  let resolvedNetwork: string | undefined = params.network ? String(params.network).trim().slice(0, 50) : undefined;
   let resolvedStoreId: string | null = null;
   let resolvedCategory: string | undefined = params.category ? String(params.category).slice(0, 50) : undefined;
   const cleanBundleId = params.bundleId ? String(params.bundleId).trim() : '';
+  const isSyntheticAirtimeId = /^airtime([_-]|$)|[_-]airtime$/i.test(cleanBundleId);
+  const isAirtimeCategory =
+    String(resolvedCategory || '').trim().toLowerCase() === 'airtime' ||
+    isSyntheticAirtimeId;
+
+  const validateAndFormatAirtime = () => {
+    const minKes = DEFAULT_INSTALIPA_REQUIREMENTS.minAmountKes;
+    const maxKes = DEFAULT_INSTALIPA_REQUIREMENTS.maxAmountKes;
+    if (!Number.isFinite(unitPrice) || unitPrice < minKes || unitPrice > maxKes) {
+      const err = new Error(`Airtime amount must be between KSh ${minKes} and KSh ${maxKes.toLocaleString()}.`) as Error & { code: string };
+      err.code = 'invalid-argument';
+      throw err;
+    }
+    unitPrice = Math.round(unitPrice);
+    const carrierSlug = cleanBundleId
+      .replace(/^airtime[_-]?/i, '')
+      .replace(/[_-]?airtime$/i, '')
+      .toLowerCase();
+    const carrierMap: Record<string, string> = {
+      safaricom: 'Safaricom',
+      airtel: 'Airtel',
+      telkom: 'Telkom',
+      equitel: 'Equitel',
+      jtl: 'JTL',
+      faiba: 'JTL',
+    };
+    resolvedCategory = 'airtime';
+    resolvedNetwork = carrierMap[carrierSlug] || resolvedNetwork || 'Safaricom';
+    resolvedBundleName = String(params.bundleName || '').trim().slice(0, 100) || `${resolvedNetwork} Airtime (KES ${unitPrice})`;
+  };
 
   if (cleanBundleId) {
-    // Check active offer in Cloud Firestore bundles collection
-    const offerSnap = await dbGetDoc('bundles', cleanBundleId, null, { system: true }).catch(() => null);
+    // Skip Firestore bundle lookup for known synthetic airtime-* IDs to save a round-trip and avoid false not-found errors
+    const offerSnap = isSyntheticAirtimeId
+      ? null
+      : await dbGetDoc('bundles', cleanBundleId, null, { system: true }).catch(() => null);
     if (offerSnap?.exists && offerSnap.data) {
       if (offerSnap.data.active === false) {
         const err = new Error('Selected offer is currently unavailable or inactive.') as Error & { code: string };
@@ -4531,26 +4565,8 @@ async function computeAuthoritativeOrderPricing(params: {
         unitPrice = Number(planSnap.data.price);
         resolvedBundleName = String(planSnap.data.name || '');
       }
-    } else if (resolvedCategory?.toLowerCase() === 'airtime' && /^airtime-/i.test(cleanBundleId)) {
-      // Dynamic direct airtime orders (e.g. airtime-safaricom, airtime-airtel, airtime-telkom, airtime-equitel, airtime-jtl)
-      const minKes = DEFAULT_INSTALIPA_REQUIREMENTS.minAmountKes;
-      const maxKes = DEFAULT_INSTALIPA_REQUIREMENTS.maxAmountKes;
-      if (!Number.isFinite(unitPrice) || unitPrice < minKes || unitPrice > maxKes) {
-        const err = new Error(`Airtime amount must be between KSh ${minKes} and KSh ${maxKes.toLocaleString()}.`) as Error & { code: string };
-        err.code = 'invalid-argument';
-        throw err;
-      }
-      unitPrice = Math.round(unitPrice);
-      const carrierSlug = cleanBundleId.replace(/^airtime-/i, '').toLowerCase();
-      const carrierMap: Record<string, string> = {
-        safaricom: 'Safaricom',
-        airtel: 'Airtel',
-        telkom: 'Telkom',
-        equitel: 'Equitel',
-        jtl: 'JTL',
-      };
-      resolvedNetwork = carrierMap[carrierSlug] || resolvedNetwork || 'Safaricom';
-      resolvedBundleName = `${resolvedNetwork} Airtime (KES ${unitPrice})`;
+    } else if (isAirtimeCategory) {
+      validateAndFormatAirtime();
     } else {
       const err = new Error('Selected offer could not be found in the database.') as Error & { code: string };
       err.code = 'not-found';
@@ -9866,6 +9882,8 @@ export async function handleApiV1Request(
       const pricing = await computeAuthoritativeOrderPricing({
         bundleId,
         category: safeCategory,
+        bundleName: safeBundleName,
+        network: safeNetwork,
         submittedAmount: Number(amount),
         quantity,
       });
