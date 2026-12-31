@@ -14,11 +14,16 @@ import {
   apiCreateOrder,
   apiDeleteDoc,
   apiDeleteOffer,
+  apiDeleteSubscriptionPlan,
   apiGetDoc,
   apiGetMyOrders,
   apiGetOffers,
+  apiGetSubscriptionPlans,
+  apiPatchSubscriptionPlan,
   apiQueryCollection,
   apiRequestContactChangeOtp,
+  apiRestoreDefaultSubscriptionPlans,
+  apiSaveSubscriptionPlan,
   apiSetDoc,
   apiUpdateDoc,
   apiUpdateOffer,
@@ -45,7 +50,6 @@ import {
   StoreSubscriptionPlan,
   UserProfile,
   SubscriptionPlanItem,
-  DEFAULT_SUBSCRIPTION_PLANS,
 } from '../types';
 import { DEFAULT_BUNDLES, DEFAULT_REVIEWS, DEFAULT_ROLES, DEFAULT_SITE_SETTINGS } from '../lib/initialData';
 import { useAuth, isSuperAdminIdentity } from './AuthContext';
@@ -131,9 +135,11 @@ interface DataContextType {
   clearSales: (target: 'all' | 'main' | string) => Promise<{ count: number; totalAmount: number }>;
   // Store Subscription Plans Actions (Admin manage plans)
   subscriptionPlans: SubscriptionPlanItem[];
-  saveSubscriptionPlan: (plan: SubscriptionPlanItem) => Promise<void>;
+  subscriptionPlansLoaded: boolean;
+  saveSubscriptionPlan: (plan: SubscriptionPlanItem & { originalId?: string }) => Promise<void>;
   deleteSubscriptionPlan: (planId: string) => Promise<void>;
   toggleSubscriptionPlanActive: (planId: string, active: boolean) => Promise<void>;
+  restoreDefaultSubscriptionPlans: () => Promise<void>;
   // Reviews & Ratings Actions
   addReview: (reviewData: {
     bundleId: string;
@@ -218,7 +224,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [storesLoading, setStoresLoading] = useState(false);
   const [storesError, setStoresError] = useState<string | null>(null);
   const [activeStoreSlug, setActiveStoreSlug] = useState<string | null>(null);
-  const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlanItem[]>(DEFAULT_SUBSCRIPTION_PLANS);
+  const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlanItem[]>([]);
+  const [subscriptionPlansLoaded, setSubscriptionPlansLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const syncedLookupUidsRef = useRef<Set<string>>(new Set());
   const storesRef = useRef<Store[]>([]);
@@ -254,7 +261,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         apiGetOffers<Bundle>({ includeInactive: true, storeId: 'all' }),
         apiQueryCollection<RoleDefinition>('roles', {}, false),
         apiQueryCollection<Store>('stores', { limitCount: 2000 }, false),
-        apiQueryCollection<SubscriptionPlanItem>('subscription_plans', {}, false),
+        apiGetSubscriptionPlans(false),
         apiQueryCollection<Review>(
           'reviews',
           viewAllReviews ? { limitCount: 1000 } : { filters: [{ field: 'hidden', op: '==', value: false }], limitCount: 1000 },
@@ -301,26 +308,20 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
 
       if (plansRes.status === 'fulfilled') {
-        if (plansRes.value.length > 0) {
-          const loaded = plansRes.value.map((d) => ({ ...d.data, id: d.id } as SubscriptionPlanItem));
-          loaded.sort((a, b) => (a.order || 0) - (b.order || 0) || a.price - b.price);
+        const loaded = (Array.isArray(plansRes.value) ? plansRes.value : []).map((p) => ({ ...p } as SubscriptionPlanItem));
+        loaded.sort((a, b) => (Number.isFinite(Number(a.order)) ? Number(a.order) : 99) - (Number.isFinite(Number(b.order)) ? Number(b.order) : 99) || Number(a.price ?? 0) - Number(b.price ?? 0));
+        setSubscriptionPlans(loaded);
+        setSubscriptionPlansLoaded(true);
+      } else {
+        try {
+          const fallbackDocs = await apiQueryCollection<SubscriptionPlanItem>('subscription_plans', {}, false);
+          const loaded = fallbackDocs.map((d) => ({ ...d.data, id: d.id } as SubscriptionPlanItem));
+          loaded.sort((a, b) => (Number.isFinite(Number(a.order)) ? Number(a.order) : 99) - (Number.isFinite(Number(b.order)) ? Number(b.order) : 99) || Number(a.price ?? 0) - Number(b.price ?? 0));
           setSubscriptionPlans(loaded);
-        } else {
-          setSubscriptionPlans(DEFAULT_SUBSCRIPTION_PLANS);
-          if (isAdmin) {
-            DEFAULT_SUBSCRIPTION_PLANS.forEach((plan) => {
-              apiSetDoc(
-                'subscription_plans',
-                plan.id,
-                cleanFirestoreData({
-                  ...plan,
-                  createdAt: SERVER_TIMESTAMP_SENTINEL,
-                  updatedAt: SERVER_TIMESTAMP_SENTINEL,
-                }),
-                true
-              ).catch((e) => console.warn('Seed plan notice:', e));
-            });
-          }
+        } catch {
+          // Keep current list on transient error
+        } finally {
+          setSubscriptionPlansLoaded(true);
         }
       }
 
@@ -1815,8 +1816,8 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return { success: false, message: 'Store not found.' };
       }
 
-      const planId = customPlanId || targetStore.subscription?.plan || 'starter';
-      const planObj = subscriptionPlans.find((p) => p.id === planId) || DEFAULT_SUBSCRIPTION_PLANS[0];
+      const planId = customPlanId || targetStore.subscription?.plan || subscriptionPlans[0]?.id || 'starter';
+      const planObj = subscriptionPlans.find((p) => p.id === planId) || subscriptionPlans[0];
       const durationDays = customDurationDays || planObj?.durationDays || 30;
 
       const res = await apiActivateStoreSubscription(targetStore.id, {
@@ -1868,67 +1869,66 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const saveSubscriptionPlan = async (plan: SubscriptionPlanItem) => {
-    const rawId = plan.id ? plan.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-') : '';
-    const planId = rawId || `plan_${Date.now()}`;
+  const sortPlansState = (list: SubscriptionPlanItem[]): SubscriptionPlanItem[] =>
+    [...list].sort(
+      (a, b) =>
+        (Number.isFinite(Number(a.order)) ? Number(a.order) : 99) -
+          (Number.isFinite(Number(b.order)) ? Number(b.order) : 99) ||
+        Number(a.price ?? 0) - Number(b.price ?? 0)
+    );
+
+  const saveSubscriptionPlan = async (plan: SubscriptionPlanItem & { originalId?: string }) => {
+    const rawId = plan.id ? plan.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^-+|-+$/g, '') : '';
+    const rawNameSlug = (plan.name || '').trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^-+|-+$/g, '');
+    const planId = rawId || rawNameSlug || `plan_${Date.now()}`;
+    const originalId = plan.originalId ? plan.originalId.trim() : undefined;
+    const parsedPrice = Number(plan.price);
     const cleanPlan: SubscriptionPlanItem = {
       ...plan,
       id: planId,
       name: plan.name.trim() || 'Store Plan',
-      price: Number(plan.price) >= 0 ? Number(plan.price) : 1000,
+      price: Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : 0,
       period: plan.period?.trim() || 'per month',
-      durationDays: Number(plan.durationDays) > 0 ? Number(plan.durationDays) : 30,
+      durationDays: Number(plan.durationDays) > 0 ? Math.round(Number(plan.durationDays)) : 30,
       features: Array.isArray(plan.features) ? plan.features.filter((f) => !!f && f.trim()) : [],
       active: plan.active ?? true,
       popular: !!plan.popular,
-      order: plan.order ?? 1,
+      order: Number.isFinite(Number(plan.order)) ? Number(plan.order) : 1,
     };
 
-    setSubscriptionPlans((prev) => {
-      const idx = prev.findIndex((p) => p.id === planId);
-      if (idx >= 0) {
-        const next = [...prev];
-        next[idx] = cleanPlan;
-        return next;
-      }
-      return [...prev, cleanPlan];
-    });
-
     try {
-      await apiSetDoc(
-        'subscription_plans',
-        planId,
-        cleanFirestoreData({
-          ...cleanPlan,
-          updatedAt: SERVER_TIMESTAMP_SENTINEL,
-        }),
-        true
-      );
-
-      const storesWithThisPlan = stores.filter((s) => s.subscription?.plan === planId);
-      for (const s of storesWithThisPlan) {
-        try {
-          await apiUpdateDoc('stores', s.id, {
-            'subscription.monthlyFee': cleanPlan.price,
-            'subscription.price': cleanPlan.price,
-            'subscription.planName': cleanPlan.name,
-            updatedAt: SERVER_TIMESTAMP_SENTINEL,
-          });
-        } catch (e) {
-          console.warn(`Sync price notice for store ${s.id}:`, e);
-        }
+      const res = await apiSaveSubscriptionPlan({ ...cleanPlan, originalId });
+      if (Array.isArray(res?.plans)) {
+        setSubscriptionPlans(sortPlansState(res.plans));
+      } else {
+        setSubscriptionPlans((prev) => {
+          const withoutOld = originalId && originalId !== planId ? prev.filter((p) => p.id !== originalId) : prev;
+          const idx = withoutOld.findIndex((p) => p.id === planId);
+          if (idx >= 0) {
+            const next = [...withoutOld];
+            next[idx] = res?.plan || cleanPlan;
+            return sortPlansState(next);
+          }
+          return sortPlansState([...withoutOld, res?.plan || cleanPlan]);
+        });
       }
+      setSubscriptionPlansLoaded(true);
 
+      const targetIds = new Set<string>([planId]);
+      if (originalId) targetIds.add(originalId);
       setStores((prev) =>
         prev.map((s) =>
-          s.subscription?.plan === planId
+          s.subscription?.plan && targetIds.has(s.subscription.plan)
             ? {
                 ...s,
                 subscription: {
                   ...s.subscription,
+                  plan: cleanPlan.id,
+                  planId: cleanPlan.id,
                   monthlyFee: cleanPlan.price,
                   price: cleanPlan.price,
                   planName: cleanPlan.name,
+                  durationDays: cleanPlan.durationDays,
                 },
               }
             : s
@@ -1941,27 +1941,48 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const deleteSubscriptionPlan = async (planId: string) => {
+    const previous = subscriptionPlans;
     setSubscriptionPlans((prev) => prev.filter((p) => p.id !== planId));
     try {
-      await apiDeleteDoc('subscription_plans', planId);
+      const res = await apiDeleteSubscriptionPlan(planId);
+      if (Array.isArray(res?.plans)) {
+        setSubscriptionPlans(sortPlansState(res.plans));
+      }
+      setSubscriptionPlansLoaded(true);
     } catch (err) {
+      setSubscriptionPlans(previous);
       handleFirestoreError(err, OperationType.DELETE, `subscription_plans/${planId}`);
       throw err;
     }
   };
 
   const toggleSubscriptionPlanActive = async (planId: string, active: boolean) => {
+    const previous = subscriptionPlans;
     setSubscriptionPlans((prev) =>
       prev.map((p) => (p.id === planId ? { ...p, active } : p))
     );
     try {
-      await apiUpdateDoc(
-        'subscription_plans',
-        planId,
-        cleanFirestoreData({ active, updatedAt: SERVER_TIMESTAMP_SENTINEL })
-      );
+      const res = await apiPatchSubscriptionPlan(planId, { active });
+      if (Array.isArray(res?.plans)) {
+        setSubscriptionPlans(sortPlansState(res.plans));
+      }
+      setSubscriptionPlansLoaded(true);
     } catch (err) {
+      setSubscriptionPlans(previous);
       handleFirestoreError(err, OperationType.UPDATE, `subscription_plans/${planId}`);
+      throw err;
+    }
+  };
+
+  const restoreDefaultSubscriptionPlans = async () => {
+    try {
+      const res = await apiRestoreDefaultSubscriptionPlans();
+      if (Array.isArray(res?.plans)) {
+        setSubscriptionPlans(sortPlansState(res.plans));
+      }
+      setSubscriptionPlansLoaded(true);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, 'subscription_plans');
       throw err;
     }
   };
@@ -2186,9 +2207,11 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         getStoreTotalSales,
         clearSales,
         subscriptionPlans,
+        subscriptionPlansLoaded,
         saveSubscriptionPlan,
         deleteSubscriptionPlan,
         toggleSubscriptionPlanActive,
+        restoreDefaultSubscriptionPlans,
         addReview,
         deleteReview,
         toggleHideReview,

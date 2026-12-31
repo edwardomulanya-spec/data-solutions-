@@ -1227,7 +1227,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
         payerPhone: cleanPhone,
         paymentMethodType: 'paybill',
         accountReference: renewAccountRef,
-        bundleId: `renew-${currentStore.id}`,
+        bundleId: matchedPlan?.id || targetPlanId || `renew-${currentStore.id}`,
         bundleName: `${planName} Renewal (${currentStore.name})`,
         network: 'M-Pesa',
         category: 'subscription',
@@ -3935,20 +3935,22 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                 )}
                 {subscriptionPlans.length > 0 && (
                   <div>
-                    <label className="block font-bold text-gray-700 mb-1">Select Subscription Plan</label>
+                    <label className="block font-bold text-gray-700 mb-1">Select Subscription Package</label>
                     <select
-                      value={renewPlanId || currentStore.subscription?.plan || subscriptionPlans[0]?.id}
+                      value={renewPlanId || currentStore.subscription?.plan || subscriptionPlans.find((p) => p.active !== false)?.id || subscriptionPlans[0]?.id}
                       onChange={(e) => setRenewPlanId(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl border border-gray-300 bg-white font-bold text-xs focus:outline-none focus:border-[#0a9f35]"
                     >
-                      {subscriptionPlans.map((pl) => {
-                        const fee = Number(pl.price ?? 0);
-                        return (
-                          <option key={pl.id} value={pl.id}>
-                            {pl.name} — KSh {fee.toLocaleString()} ({fee > 0 ? '100% Full Commission' : '50% Half Commission'})
-                          </option>
-                        );
-                      })}
+                      {subscriptionPlans
+                        .filter((pl) => pl.active !== false || pl.id === currentStore.subscription?.plan)
+                        .map((pl) => {
+                          const fee = Number(pl.price ?? 0);
+                          return (
+                            <option key={pl.id} value={pl.id}>
+                              {pl.name} — {fee <= 0 ? 'FREE (KSh 0)' : `KSh ${fee.toLocaleString()}`} / {pl.period || 'month'} ({pl.durationDays || 30}d • {fee > 0 ? '100% Full Commission' : '50% Half Commission'})
+                            </option>
+                          );
+                        })}
                     </select>
                   </div>
                 )}

@@ -2,7 +2,12 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { handleApiV1Request, runDailySalesReportSweepIfDue, runPendingPaymentExpirySweep } from './src/server/mpesaCore.js';
+import {
+  handleApiV1Request,
+  runDailySalesReportSweepIfDue,
+  runLivePaybillMonitorCycle,
+  runPendingPaymentExpirySweep,
+} from './src/server/mpesaCore.js';
 import { buildSecurityHeaders } from './src/server/inputSanitizer.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -149,6 +154,25 @@ export class ErrorOverlay {}
       runDailySalesReportSweepIfDue(false).catch(() => {});
     }, 25000);
     if (typeof initialTimer.unref === 'function') initialTimer.unref();
+
+    // Live background M-Pesa Paybill & B2C reader (refreshes every 10s for SIM Toolkit "Airtime" and "A<phone>" auto-awarding)
+    const paybillIntervalMs = Math.max(
+      5_000,
+      Number(process.env.mpesa_paybill_poll_interval_ms || process.env.MPESA_PAYBILL_POLL_INTERVAL_MS || 10_000) || 10_000
+    );
+    const initialPaybillTimer = setTimeout(() => {
+      void runLivePaybillMonitorCycle(false).catch((err: unknown) => {
+        console.warn('[Initial Live Paybill Monitor]:', err);
+      });
+    }, 2000);
+    if (typeof initialPaybillTimer.unref === 'function') initialPaybillTimer.unref();
+
+    const paybillMonitorTimer = setInterval(() => {
+      void runLivePaybillMonitorCycle(false).catch((err: unknown) => {
+        console.warn('[Live Paybill Monitor]:', err);
+      });
+    }, paybillIntervalMs);
+    if (typeof paybillMonitorTimer.unref === 'function') paybillMonitorTimer.unref();
   });
 }
 

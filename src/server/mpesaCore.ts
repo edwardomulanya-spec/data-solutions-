@@ -130,7 +130,76 @@ export interface VercelEnvKeyDescriptor {
 const PAYMENT_SESSIONS = new Map<string, any>();
 const MIGRATED_ORDER_IDS = new Map<string, string>();
 const AIRTIME_DISPATCH_LOCKS = new Map<string, Promise<any>>();
-const LOGIN_FAILURE_WINDOWS = new Map<string, { count: number; resetAt: number }>();
+const PENDING_AIRTIME_ORDER_IDS = new Set<string>();
+const C2B_TX_LOCKS = new Map<string, Promise<any>>();
+const PROCESSED_C2B_TX_IDS = new Set<string>();
+const DARAJA_OAUTH_CACHE = new Map<string, { accessToken: string; environment: 'sandbox' | 'production'; expiresAt: number }>();
+const PAYBILL_POLL_MIN_INTERVAL_MS = Math.max(
+  5_000,
+  Number(process.env.mpesa_paybill_poll_interval_ms || process.env.MPESA_PAYBILL_POLL_INTERVAL_MS || 10_000) || 10_000
+);
+let paybillPollInFlight: Promise<any> | null = null;
+const STK_BG_QUERY_LAST_AT = new Map<string, number>();
+const B2C_TX_STATUS_LAST_AT = new Map<string, number>();
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 8000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+interface PaybillMonitorEvent {
+  txId: string;
+  shortCode: string;
+  accountReference: string;
+  msisdn: string;
+  maskedPhone: string;
+  amount: number;
+  network: string;
+  source: 'c2b_webhook' | 'pull_api_background' | 'manual_poll' | 'b2c_webhook' | 'b2c_reconcile';
+  status: string;
+  airtimeStatus?: string;
+  airtimeDispatchRef?: string | null;
+  detectedAt: string;
+  message: string;
+}
+
+const PAYBILL_LIVE_MONITOR_STATE = {
+  active: true,
+  pollIntervalMs: PAYBILL_POLL_MIN_INTERVAL_MS,
+  lastPollAt: null as string | null,
+  lastSuccessAt: null as string | null,
+  lastB2cCheckAt: null as string | null,
+  lastError: null as string | null,
+  pollCount: 0,
+  pullApiSupported: null as boolean | null,
+  pullApiMessage: 'Live listener active every 10s (Paybill Pull + C2B + B2C + Manual Payments).',
+  b2cLiveStatus: 'Listening live every 10s (C2B + B2C + Pending Manual Payments).',
+  pendingPaymentsChecked: 0,
+  c2bRegisteredShortcodes: [] as string[],
+  pullRegisteredShortcodes: [] as string[],
+  totalScannedTx: 0,
+  totalAirtimeAwarded: 0,
+  recentEvents: [] as PaybillMonitorEvent[],
+};
+
+function recordPaybillMonitorEvent(ev: PaybillMonitorEvent) {
+  PAYBILL_LIVE_MONITOR_STATE.recentEvents = [
+    ev,
+    ...PAYBILL_LIVE_MONITOR_STATE.recentEvents.filter((item) => item.txId !== ev.txId),
+  ].slice(0, 50);
+}
 
 function cleanupExpiredInMemoryPaymentSessions(nowMs = Date.now()): void {
   const nowIso = new Date(nowMs).toISOString();
@@ -252,6 +321,8 @@ async function checkPaymentWindowExpiredAfter2Hours(params: {
     createdAtMs: earliestCreatedMs,
   };
 }
+
+const LOGIN_FAILURE_WINDOWS = new Map<string, { count: number; resetAt: number }>();
 
 function getClientIpAddress(req: IncomingMessage): string {
   const fwd = req.headers['x-forwarded-for'];
@@ -1470,6 +1541,33 @@ async function requireCaller(firebaseToken: string | null): Promise<CallerContex
   return caller;
 }
 
+function assertSafeInstalipaApiUrl(rawUrl: string): string {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return DEFAULT_INSTALIPA_API_URL;
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw new Error('Instalipa API URL must be a valid URL.');
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  if (parsed.protocol !== 'https:' && !(process.env.NODE_ENV !== 'production' && isLocal && parsed.protocol === 'http:')) {
+    throw new Error('Instalipa API URL must use HTTPS.');
+  }
+  if (
+    host === '0.0.0.0' ||
+    host === '169.254.169.254' ||
+    host.endsWith('.internal') ||
+    /^10\./.test(host) ||
+    /^192\.168\./.test(host) ||
+    /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+  ) {
+    throw new Error('Instalipa API URL cannot target private or internal network addresses.');
+  }
+  return parsed.toString();
+}
+
 function getEnvInstalipaConfig(): InstalipaRuntimeConfig {
   const apiKey = envStrAny(['instalipa_api_key', 'instalipa_consumer_key']);
   const secretKey = envStrAny([
@@ -1481,9 +1579,15 @@ function getEnvInstalipaConfig(): InstalipaRuntimeConfig {
     'instalipa_account_id',
     'instalipa_merchant_id',
   ]);
-  const apiUrl =
+  const rawApiUrl =
     envStrAny(['instalipa_airtime_url', 'instalipa_api_url']) ||
     DEFAULT_INSTALIPA_API_URL;
+  let apiUrl = DEFAULT_INSTALIPA_API_URL;
+  try {
+    apiUrl = assertSafeInstalipaApiUrl(rawApiUrl);
+  } catch {
+    apiUrl = DEFAULT_INSTALIPA_API_URL;
+  }
   const envRaw = envStrAny(['instalipa_env']).toLowerCase();
   const environment: 'sandbox' | 'production' = envRaw === 'sandbox' ? 'sandbox' : 'production';
   const enabledRaw = envStrAny(['instalipa_enabled']).toLowerCase();
@@ -1507,38 +1611,45 @@ function setInstalipaMemoryCache(cfg: InstalipaRuntimeConfig): void {
 }
 
 async function resolveInstalipaConfig(firebaseToken?: string | null): Promise<InstalipaRuntimeConfig> {
-  try {
-    const snap = await dbGetDoc('api_keys', INSTALIPA_CONFIG_DOC_ID, firebaseToken || null, { system: true }).catch(() => null);
-    if (snap?.exists && snap.data) {
-      const d = snap.data;
-      const plainApiKey = decryptStoreCredentialSecret(String(d.apiKey || ''));
-      const plainSecretKey = decryptStoreCredentialSecret(String(d.secretKey || ''));
-      const loaded: InstalipaRuntimeConfig = {
-        keyId: INSTALIPA_CONFIG_DOC_ID,
-        name: String(d.name || DEFAULT_INSTALIPA_REQUIREMENTS.displayName),
-        enabled: d.enabled !== false,
-        environment: d.environment === 'sandbox' ? 'sandbox' : DEFAULT_INSTALIPA_REQUIREMENTS.environment,
-        apiUrl: String(d.apiUrl || DEFAULT_INSTALIPA_REQUIREMENTS.apiUrl),
-        apiKey: plainApiKey,
-        secretKey: plainSecretKey,
-        accountId: String(d.accountId || ''),
-        updatedBy: d.updatedBy || null,
-        updatedAt: d.updatedAt || null,
-      };
-      if (loaded.apiKey || loaded.secretKey) {
-        INSTALIPA_RUNTIME_CONFIG = loaded;
-        return loaded;
+  if (firebaseToken) {
+    try {
+      const snap = await dbGetDoc('api_keys', INSTALIPA_CONFIG_DOC_ID, firebaseToken, { system: true }).catch(() => null);
+      if (snap?.exists && snap.data) {
+        const d = snap.data;
+        const plainApiKey = decryptStoreCredentialSecret(String(d.apiKey || ''));
+        const plainSecretKey = decryptStoreCredentialSecret(String(d.secretKey || ''));
+        const envFallback = getEnvInstalipaConfig();
+        const loaded: InstalipaRuntimeConfig = {
+          keyId: INSTALIPA_CONFIG_DOC_ID,
+          name: String(d.name || DEFAULT_INSTALIPA_REQUIREMENTS.displayName),
+          enabled: d.enabled !== false,
+          environment: d.environment === 'sandbox' ? 'sandbox' : DEFAULT_INSTALIPA_REQUIREMENTS.environment,
+          apiUrl: String(d.apiUrl || envFallback.apiUrl || DEFAULT_INSTALIPA_REQUIREMENTS.apiUrl),
+          apiKey: plainApiKey || envFallback.apiKey,
+          secretKey: plainSecretKey || envFallback.secretKey,
+          accountId: String(d.accountId || envFallback.accountId || ''),
+          updatedBy: d.updatedBy || null,
+          updatedAt: d.updatedAt || null,
+        };
+        if (loaded.apiKey || loaded.secretKey) {
+          INSTALIPA_RUNTIME_CONFIG = loaded;
+          return loaded;
+        }
       }
+    } catch {
+      // Fall through to in-memory cache or env
     }
-  } catch {
-    // Fall through
   }
 
   if (INSTALIPA_RUNTIME_CONFIG && (INSTALIPA_RUNTIME_CONFIG.apiKey || INSTALIPA_RUNTIME_CONFIG.secretKey)) {
     return INSTALIPA_RUNTIME_CONFIG;
   }
 
-  return getEnvInstalipaConfig();
+  const envCfg = getEnvInstalipaConfig();
+  if (envCfg.apiKey || envCfg.secretKey) {
+    INSTALIPA_RUNTIME_CONFIG = envCfg;
+  }
+  return envCfg;
 }
 
 function buildMaskedInstalipaSummary(cfg: InstalipaRuntimeConfig) {
@@ -1558,12 +1669,25 @@ function buildMaskedInstalipaSummary(cfg: InstalipaRuntimeConfig) {
   };
 }
 
-function normalizeAirtimeNetwork(raw?: string | null): string {
+export function detectKenyanNetworkFromPhone(phone?: string | null): 'Safaricom' | 'Airtel' | 'Telkom' | 'Equitel' | 'JTL' {
+  const msisdn = formatMpesaPhone(String(phone || ''));
+  if (/^254(?:7(?:3\d|5[0-6]|8\d)|10\d)\d{6}$/.test(msisdn)) return 'Airtel';
+  if (/^25477\d{7}$/.test(msisdn)) return 'Telkom';
+  if (/^25476[3-6]\d{6}$/.test(msisdn)) return 'Equitel';
+  if (/^254747\d{6}$/.test(msisdn)) return 'JTL';
+  return 'Safaricom';
+}
+
+function normalizeAirtimeNetwork(raw?: string | null, recipientPhone?: string | null): string {
   const clean = String(raw || '').trim().toLowerCase();
-  if (clean.includes('airtel')) return 'Airtel';
-  if (clean.includes('telkom')) return 'Telkom';
+  if (clean.includes('airtel') || clean === 'air') return 'Airtel';
+  if (clean.includes('telkom') || clean === 'tel') return 'Telkom';
   if (clean.includes('equitel')) return 'Equitel';
   if (clean.includes('jtl') || clean.includes('faiba')) return 'JTL';
+  if (clean.includes('safaricom') || clean === 'saf') return 'Safaricom';
+  if (recipientPhone) {
+    return detectKenyanNetworkFromPhone(recipientPhone);
+  }
   return 'Safaricom';
 }
 
@@ -1782,9 +1906,12 @@ export function isSafaricomMsisdn(phone: string): boolean {
 export function formatAccountReferencePhone(phone: string, fallback = 'VIDZIKO'): string {
   const digits = String(phone || '').replace(/[^0-9A-Za-z]/g, '');
   if (!digits) return fallback.slice(0, 12);
+  if (/^a(?:0|\+?254)?[17]\d{8}$/i.test(digits)) {
+    return `A${digits.slice(1)}`.slice(0, 16);
+  }
   if (digits.startsWith('254') && digits.length === 12) return digits;
   if (digits.startsWith('0') && digits.length === 10) return digits;
-  return digits.slice(0, 12);
+  return digits.slice(0, 16);
 }
 
 export function maskPhoneNumber(raw?: string | number | null): string {
@@ -1852,15 +1979,26 @@ async function getDarajaAccessToken(env: 'sandbox' | 'production', key: string, 
   if (!cleanKey || !cleanSecret) {
     throw new Error('Consumer Key and Consumer Secret are required to obtain an M-Pesa access token.');
   }
+  const cacheKey = `${env}:${crypto.createHash('sha256').update(`${cleanKey}:${cleanSecret}`).digest('hex').slice(0, 16)}`;
+  const cached = DARAJA_OAUTH_CACHE.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now() + 30_000) {
+    return cached.accessToken;
+  }
+
   const authString = Buffer.from(`${cleanKey}:${cleanSecret}`).toString('base64');
-  const res = await fetch(`https://${domain}/oauth/v1/generate?grant_type=client_credentials`, {
-    headers: {
-      Authorization: `Basic ${authString}`,
-      Accept: 'application/json',
-      'Cache-Control': 'no-cache',
+  const res = await fetchWithTimeout(
+    `https://${domain}/oauth/v1/generate?grant_type=client_credentials`,
+    {
+      headers: {
+        Authorization: `Basic ${authString}`,
+        Accept: 'application/json',
+        'Cache-Control': 'no-cache',
+      },
     },
-  });
+    8000
+  );
   if (!res.ok) {
+    DARAJA_OAUTH_CACHE.delete(cacheKey);
     let cleanMessage = `HTTP ${res.status}`;
     try {
       const errorJson = await res.json();
@@ -1875,8 +2013,15 @@ async function getDarajaAccessToken(env: 'sandbox' | 'production', key: string, 
   }
   const data = await res.json();
   if (!data.access_token) {
+    DARAJA_OAUTH_CACHE.delete(cacheKey);
     throw new Error(data.errorMessage || 'Invalid Daraja OAuth token response from Safaricom');
   }
+  const expiresSec = Math.max(120, Number(data.expires_in || 3599) || 3599);
+  DARAJA_OAUTH_CACHE.set(cacheKey, {
+    accessToken: data.access_token,
+    environment: env,
+    expiresAt: Date.now() + (expiresSec - 90) * 1000,
+  });
   return data.access_token;
 }
 
@@ -1912,6 +2057,1236 @@ async function getDarajaAccessTokenWithAutoEnv(creds: {
   }
 }
 
+interface LivePaybillTarget {
+  source: 'system' | 'store';
+  storeId: string | null;
+  shortCode: string;
+  environment: 'sandbox' | 'production';
+  explicitEnv: boolean;
+  consumerKey: string;
+  consumerSecret: string;
+  passkey: string;
+  callbackUrl: string;
+  hasValidCallbackUrl: boolean;
+}
+
+function resolveAllLivePaybillTargets(hostHeader?: string): LivePaybillTarget[] {
+  const targets: LivePaybillTarget[] = [];
+  const seenKeys = new Set<string>();
+
+  const sysPaybill = resolveMpesaCredentials('paybill', hostHeader);
+  if (sysPaybill.hasLiveCredentials && sysPaybill.paybillNumber) {
+    const dedupe = `${sysPaybill.paybillNumber}:${sysPaybill.consumerKey.slice(-6)}`;
+    seenKeys.add(dedupe);
+    targets.push({
+      source: 'system',
+      storeId: null,
+      shortCode: sysPaybill.paybillNumber,
+      environment: sysPaybill.environment,
+      explicitEnv: sysPaybill.explicitEnv,
+      consumerKey: sysPaybill.consumerKey,
+      consumerSecret: sysPaybill.consumerSecret,
+      passkey: sysPaybill.passkey,
+      callbackUrl: sysPaybill.callbackUrl,
+      hasValidCallbackUrl: sysPaybill.hasValidCallbackUrl,
+    });
+  }
+
+  for (const storeId of STORE_MPESA_CONFIG_CACHE.keys()) {
+    const cfg = getRawStoreMpesaConfig(storeId);
+    if (!cfg.effectiveEnabled) continue;
+    if (cfg.credentialMode !== 'paybill' && cfg.credentialMode !== 'both') continue;
+    if (!cfg.paybillConfigured || !cfg.paybill.shortCode) continue;
+    const dedupe = `${cfg.paybill.shortCode}:${cfg.paybill.consumerKey.slice(-6)}`;
+    if (seenKeys.has(dedupe)) continue;
+    seenKeys.add(dedupe);
+    const cbUrl = resolveCallbackUrl(hostHeader);
+    targets.push({
+      source: 'store',
+      storeId,
+      shortCode: cfg.paybill.shortCode,
+      environment: isSandboxShortcode(cfg.paybill.shortCode) ? 'sandbox' : cfg.environment,
+      explicitEnv: true,
+      consumerKey: cfg.paybill.consumerKey,
+      consumerSecret: cfg.paybill.consumerSecret,
+      passkey: cfg.paybill.passkey,
+      callbackUrl: cbUrl,
+      hasValidCallbackUrl: isPublicHttpsCallbackUrl(cbUrl),
+    });
+  }
+
+  return targets;
+}
+
+function formatNairobiDarajaDateTime(ms: number): string {
+  const nairobi = new Date(ms + 3 * 60 * 60 * 1000);
+  const yyyy = nairobi.getUTCFullYear();
+  const mm = String(nairobi.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(nairobi.getUTCDate()).padStart(2, '0');
+  const hh = String(nairobi.getUTCHours()).padStart(2, '0');
+  const mi = String(nairobi.getUTCMinutes()).padStart(2, '0');
+  const ss = String(nairobi.getUTCSeconds()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd} ${hh}:${mi}:${ss}`;
+}
+
+function parseAirtimeAccountMatch(accountRaw?: string | null): {
+  isAirtimeAccount: boolean;
+  matchMode: 'none' | 'sender' | 'account_phone';
+  explicitRecipientPhone: string | null;
+  cleanAccount: string;
+} {
+  const cleanAccount = String(accountRaw || '').trim().slice(0, 64);
+  if (!cleanAccount) {
+    return { isAirtimeAccount: false, matchMode: 'none', explicitRecipientPhone: null, cleanAccount: '' };
+  }
+  const lower = cleanAccount.toLowerCase();
+
+  // Rule 1: "airtime" or "Airtime" -> award airtime to the paying MSISDN
+  if (lower === 'airtime') {
+    return { isAirtimeAccount: true, matchMode: 'sender', explicitRecipientPhone: null, cleanAccount };
+  }
+
+  // Rule 2: "a0114429864" or "A0114429864" (constant A/a prefix + Kenyan phone number)
+  // Awards airtime strictly to the extracted phone number, NOT the payer.
+  const normalizeExtractedPhone = (rawPhoneToken: string): string | null => {
+    let candidate = String(rawPhoneToken || '').replace(/[\s\-./#*:]/g, '');
+    if (/^[17]\d{8}$/.test(candidate)) {
+      candidate = `0${candidate}`;
+    }
+    const formatted = formatMpesaPhone(candidate);
+    return /^254(?:7|1)\d{8}$/.test(formatted) ? formatted : null;
+  };
+
+  const prefixedAMatch = cleanAccount.match(/^a[\s:\-./#*]*((?:0|\+?254)?[17][\d\s-]{8,13})$/i);
+  if (prefixedAMatch && prefixedAMatch[1]) {
+    const recipient = normalizeExtractedPhone(prefixedAMatch[1]);
+    if (recipient) {
+      return {
+        isAirtimeAccount: true,
+        matchMode: 'account_phone',
+        explicitRecipientPhone: recipient,
+        cleanAccount,
+      };
+    }
+  }
+
+  // Also support "airtime <phone>" (e.g. "airtime 0114429864")
+  const explicitMatch = cleanAccount.match(/^airtime[\s:\-./#*]*((?:0|\+?254)?[17][\d\s-]{8,13})$/i);
+  if (explicitMatch && explicitMatch[1]) {
+    const recipient = normalizeExtractedPhone(explicitMatch[1]);
+    if (recipient) {
+      return {
+        isAirtimeAccount: true,
+        matchMode: 'account_phone',
+        explicitRecipientPhone: recipient,
+        cleanAccount,
+      };
+    }
+  }
+
+  return { isAirtimeAccount: false, matchMode: 'none', explicitRecipientPhone: null, cleanAccount };
+}
+
+async function resolveMsisdnFromPendingPayments(rawMsisdn: string, cleanAccount: string, paidAmount: number): Promise<string | null> {
+  const clean = String(rawMsisdn || '').trim();
+  const formatted = formatMpesaPhone(clean);
+  if (/^254(?:7|1)\d{8}$/.test(formatted)) {
+    return formatted;
+  }
+
+  const pendingPayments = await dbQueryCollection(
+    'payments',
+    { filters: [{ field: 'status', op: 'in', value: ['PENDING', 'PROCESSING', 'pending', 'processing'] }], limitCount: 100 },
+    null,
+    { system: true }
+  ).catch(() => []);
+
+  const isSha256Hex = /^[a-f0-9]{64}$/i.test(clean);
+  const cleanLowerHash = clean.toLowerCase();
+  const cleanAccountNorm = cleanAccount.replace(/\s+/g, '').toLowerCase();
+
+  for (const row of pendingPayments) {
+    const d = row.data || {};
+    const candidatePhone = formatMpesaPhone(String(d.payerPhone || d.recipientPhone || ''));
+    if (!/^254(?:7|1)\d{8}$/.test(candidatePhone)) continue;
+    if (isSha256Hex) {
+      const hash254 = crypto.createHash('sha256').update(candidatePhone).digest('hex').toLowerCase();
+      if (hash254 === cleanLowerHash) {
+        return candidatePhone;
+      }
+    }
+    const rowAcc = String(d.accountReference || '').trim().replace(/\s+/g, '').toLowerCase();
+    const rowAmt = Number(d.amount || 0);
+    if (cleanAccountNorm && rowAcc && rowAcc === cleanAccountNorm && paidAmount > 0 && Math.abs(rowAmt - paidAmount) < 0.01) {
+      return candidatePhone;
+    }
+  }
+
+  return null;
+}
+
+async function processIncomingPaybillC2BPayment(
+  rawTx: Record<string, any>,
+  opts: {
+    source: 'c2b_webhook' | 'pull_api_background' | 'manual_poll' | 'b2c_webhook' | 'b2c_reconcile';
+    storeId?: string | null;
+    expectedShortCode?: string | null;
+  }
+): Promise<{
+  handled: boolean;
+  isAirtime: boolean;
+  duplicate: boolean;
+  txId: string;
+  orderId?: string | null;
+  airtimeStatus?: string;
+  airtimeDispatchRef?: string | null;
+  recipientPhone?: string | null;
+  matchMode?: 'none' | 'sender' | 'account_phone';
+  message: string;
+}> {
+  const rawTransId = String(
+    rawTx?.TransID ||
+      rawTx?.transId ||
+      rawTx?.transactionId ||
+      rawTx?.TransactionID ||
+      rawTx?.MpesaReceiptNumber ||
+      rawTx?.ReceiptNo ||
+      rawTx?.receiptNumber ||
+      ''
+  ).trim();
+  const canonicalId = sanitizeMpesaOrderId(rawTransId);
+  if (!canonicalId) {
+    return { handled: false, isAirtime: false, duplicate: false, txId: '', message: 'Missing valid M-Pesa TransID.' };
+  }
+
+  const existingLock = C2B_TX_LOCKS.get(canonicalId);
+  if (existingLock) {
+    return existingLock;
+  }
+
+  const job = (async () => {
+    const paidAmount = Number(
+      rawTx?.TransAmount ?? rawTx?.amount ?? rawTx?.trxAmount ?? rawTx?.TransactionAmount ?? rawTx?.Amount ?? 0
+    );
+    const shortCode = normalizeStoreShortcode(
+      rawTx?.BusinessShortCode || rawTx?.ShortCode || rawTx?.shortCode || opts.expectedShortCode || ''
+    );
+    const billRefRaw = String(
+      rawTx?.BillRefNumber ||
+        rawTx?.billreference ||
+        rawTx?.billReference ||
+        rawTx?.BillRef ||
+        rawTx?.AccountReference ||
+        rawTx?.accountReference ||
+        rawTx?.accountNumber ||
+        ''
+    ).trim();
+    const rawMsisdn = String(
+      rawTx?.MSISDN ||
+        rawTx?.msisdn ||
+        rawTx?.PhoneNumber ||
+        rawTx?.phoneNumber ||
+        rawTx?.payerPhone ||
+        rawTx?.ReceiverPartyPublicName ||
+        ''
+    ).trim();
+    const txTime = String(
+      rawTx?.TransTime || rawTx?.trxDate || rawTx?.TransactionDate || rawTx?.TransactionCompletedDateTime || new Date().toISOString()
+    ).slice(0, 64);
+
+    if (!Number.isFinite(paidAmount) || paidAmount <= 0) {
+      return {
+        handled: false,
+        isAirtime: false,
+        duplicate: false,
+        txId: canonicalId,
+        message: `Ignored transaction ${canonicalId} with non-positive amount.`,
+      };
+    }
+
+    const { isAirtimeAccount, matchMode, explicitRecipientPhone, cleanAccount } = parseAirtimeAccountMatch(billRefRaw);
+
+    if (PROCESSED_C2B_TX_IDS.has(canonicalId)) {
+      return {
+        handled: true,
+        isAirtime: isAirtimeAccount,
+        duplicate: true,
+        txId: canonicalId,
+        orderId: canonicalId,
+        recipientPhone: explicitRecipientPhone || null,
+        matchMode,
+        message: `Transaction ${canonicalId} already processed.`,
+      };
+    }
+
+    const existingOrderSnap = await dbGetDoc('orders', canonicalId, null, { system: true }).catch(() => null);
+    if (existingOrderSnap?.exists && existingOrderSnap.data?.status === 'completed') {
+      PROCESSED_C2B_TX_IDS.add(canonicalId);
+      const existingOrd = existingOrderSnap.data;
+      const existingParsedAcc = parseAirtimeAccountMatch(cleanAccount || existingOrd.accountReference);
+      const existingIsAirtime =
+        isAirtimeAccount ||
+        existingParsedAcc.isAirtimeAccount ||
+        String(existingOrd.category || '').toLowerCase() === 'airtime';
+      const resolvedExistingRecipient =
+        explicitRecipientPhone ||
+        existingParsedAcc.explicitRecipientPhone ||
+        String(existingOrd.recipientPhone || '');
+      if (existingIsAirtime && existingOrd.airtimeStatus !== 'dispatched') {
+        const dispatchOutcome = await dispatchInstalipaAirtimeForOrder({
+          orderId: canonicalId,
+          checkoutRequestId: existingOrd.checkoutRequestId || null,
+          recipientPhone: resolvedExistingRecipient,
+          payerPhone: String(existingOrd.payerPhone || ''),
+          amount: Number(existingOrd.amount || paidAmount),
+          paidAmount,
+          network: String(existingOrd.network || ''),
+          mpesaRef: canonicalId,
+          accountReference: cleanAccount || existingOrd.accountReference || 'Airtime',
+          sourceChannel: opts.source,
+          forceRetry: true,
+        }).catch(() => null);
+        return {
+          handled: true,
+          isAirtime: true,
+          duplicate: true,
+          txId: canonicalId,
+          orderId: canonicalId,
+          airtimeStatus: dispatchOutcome?.airtimeStatus || existingOrd.airtimeStatus,
+          airtimeDispatchRef: dispatchOutcome?.airtimeDispatchRef || existingOrd.airtimeDispatchRef || null,
+          recipientPhone: resolvedExistingRecipient || null,
+          matchMode,
+          message: dispatchOutcome?.airtimeDispatchMessage || `Airtime order ${canonicalId} retried.`,
+        };
+      }
+      return {
+        handled: true,
+        isAirtime: existingIsAirtime,
+        duplicate: true,
+        txId: canonicalId,
+        orderId: canonicalId,
+        airtimeStatus: existingOrd.airtimeStatus,
+        airtimeDispatchRef: existingOrd.airtimeDispatchRef || null,
+        recipientPhone: resolvedExistingRecipient || null,
+        matchMode,
+        message: `Transaction ${canonicalId} already completed.`,
+      };
+    }
+
+    // 1. Direct SIM Toolkit / Paybill / B2C Airtime flow:
+    //    - Account "A<phone>" or "a<phone>" (e.g. A0114429864) -> awards airtime ONLY to <phone> (NOT payer)
+    //    - Account "Airtime" or "airtime" -> awards airtime to paying MSISDN
+    if (isAirtimeAccount) {
+      const resolvedSenderMsisdn = await resolveMsisdnFromPendingPayments(rawMsisdn, cleanAccount, paidAmount);
+      const recipientMsisdn =
+        matchMode === 'account_phone' && explicitRecipientPhone
+          ? explicitRecipientPhone
+          : resolvedSenderMsisdn || '';
+      const rawFormattedMsisdn = formatMpesaPhone(rawMsisdn);
+      const safePayerFallback =
+        resolvedSenderMsisdn ||
+        (/^254(?:7|1)\d{8}$/.test(rawFormattedMsisdn) ? rawFormattedMsisdn : '') ||
+        (rawMsisdn && rawMsisdn.length <= 25 ? rawMsisdn : '') ||
+        recipientMsisdn;
+      const payerMsisdn = safePayerFallback.slice(0, 25);
+
+      if (!/^254(?:7|1)\d{8}$/.test(recipientMsisdn)) {
+        recordPaybillMonitorEvent({
+          txId: canonicalId,
+          shortCode,
+          accountReference: cleanAccount || 'Airtime',
+          msisdn: rawMsisdn || 'unknown',
+          maskedPhone: maskPhoneNumber(rawMsisdn || 'unknown'),
+          amount: paidAmount,
+          network: 'Unknown',
+          source: opts.source,
+          status: 'unmatched_phone',
+          detectedAt: new Date().toISOString(),
+          message: `Detected Paybill Airtime payment ${canonicalId} (KSh ${paidAmount}, Acc: ${cleanAccount || 'Airtime'}), but Safaricom masked/hashed MSISDN could not be matched to a phone number yet.`,
+        });
+        return {
+          handled: false,
+          isAirtime: true,
+          duplicate: false,
+          txId: canonicalId,
+          matchMode,
+          message: `Detected Airtime payment ${canonicalId}, awaiting unmasked phone number.`,
+        };
+      }
+
+      const detectedNetwork = detectKenyanNetworkFromPhone(recipientMsisdn);
+      const exactAmount = Math.round(paidAmount * 100) / 100;
+      const cleanAccountNorm = cleanAccount.replace(/\s+/g, '').toLowerCase();
+
+      // Also link any matching pending airtime payment/order if customer started checkout in modal first
+      let matchedOrderId: string | null = null;
+      let matchedUserId: string | null = null;
+      let matchedUserEmail: string | null = null;
+      let matchedStoreId: string | null = opts.storeId || null;
+      let matchedStoreName: string | null = null;
+      let matchedBundleId: string | null = null;
+      let matchedBundleName: string | null = null;
+
+      const pendingPayments = await dbQueryCollection(
+        'payments',
+        { filters: [{ field: 'status', op: 'in', value: ['PENDING', 'PROCESSING', 'pending', 'processing'] }], limitCount: 100 },
+        null,
+        { system: true }
+      ).catch(() => []);
+
+      for (const pRow of pendingPayments) {
+        const pd = pRow.data || {};
+        const pdAccNorm = String(pd.accountReference || '').trim().replace(/\s+/g, '').toLowerCase();
+        const pdPayerPhone = formatMpesaPhone(String(pd.payerPhone || ''));
+        const pdAmt = Number(pd.amount || 0);
+        if (Math.abs(pdAmt - exactAmount) >= 0.01 || !pd.orderId) continue;
+
+        const matchesSenderAirtime =
+          matchMode === 'sender' && pdAccNorm === 'airtime' && pdPayerPhone === payerMsisdn;
+        const matchesAccountPhone =
+          matchMode === 'account_phone' &&
+          Boolean(explicitRecipientPhone) &&
+          (pdAccNorm === cleanAccountNorm || formatMpesaPhone(pdAccNorm.replace(/^a/i, '')) === explicitRecipientPhone);
+
+        if (matchesSenderAirtime || matchesAccountPhone) {
+          const ordSnap = await dbGetDoc('orders', String(pd.orderId), null, { system: true }).catch(() => null);
+          if (ordSnap?.exists && ordSnap.data && ordSnap.data.status === 'pending') {
+            matchedOrderId = String(pd.orderId);
+            matchedUserId = ordSnap.data.userId || null;
+            matchedUserEmail = ordSnap.data.userEmail || null;
+            matchedStoreId = ordSnap.data.storeId || matchedStoreId;
+            matchedStoreName = ordSnap.data.storeName || null;
+            matchedBundleId = ordSnap.data.bundleId || null;
+            matchedBundleName = ordSnap.data.bundleName || null;
+            break;
+          }
+        }
+      }
+
+      if (matchedOrderId) {
+        // Ensure recipientPhone on pending order honours A<phone> before promoting
+        if (matchMode === 'account_phone' && explicitRecipientPhone) {
+          await safeUpdateOrderInDb(matchedOrderId, {
+            recipientPhone: explicitRecipientPhone.slice(0, 25),
+            purchaseType: explicitRecipientPhone !== payerMsisdn ? 'other' : 'self',
+            accountReference: cleanAccount.slice(0, 32),
+            category: 'airtime',
+          }).catch(() => {});
+        }
+        const promotedId = await promoteOrderToMpesaReceipt(
+          matchedOrderId,
+          null,
+          canonicalId,
+          {
+            paidAmount: exactAmount,
+            callbackPhone: payerMsisdn,
+            transactionDate: txTime,
+            resultDesc:
+              matchMode === 'account_phone'
+                ? `Paybill SIM Toolkit Airtime for ${maskPhoneNumber(recipientMsisdn)} (Acc: ${cleanAccount})`
+                : `Paybill SIM Toolkit Airtime (${opts.source})`,
+            rawCallback: rawTx,
+          },
+          null
+        );
+        PROCESSED_C2B_TX_IDS.add(canonicalId);
+        const finalOrderSnap = await dbGetDoc('orders', promotedId, null, { system: true }).catch(() => null);
+        const finalOrderData = finalOrderSnap?.data || {};
+        PAYBILL_LIVE_MONITOR_STATE.totalAirtimeAwarded += 1;
+        recordPaybillMonitorEvent({
+          txId: canonicalId,
+          shortCode,
+          accountReference: cleanAccount || 'Airtime',
+          msisdn: recipientMsisdn,
+          maskedPhone: maskPhoneNumber(recipientMsisdn),
+          amount: exactAmount,
+          network: detectedNetwork,
+          source: opts.source,
+          status: 'awarded',
+          airtimeStatus: finalOrderData.airtimeStatus || 'pending',
+          airtimeDispatchRef: finalOrderData.airtimeDispatchRef || null,
+          detectedAt: new Date().toISOString(),
+          message:
+            finalOrderData.airtimeDispatchMessage ||
+            (matchMode === 'account_phone'
+              ? `Account ${cleanAccount}: Awarded KSh ${exactAmount} ${detectedNetwork} airtime to ${maskPhoneNumber(recipientMsisdn)} (not payer).`
+              : `Account ${cleanAccount || 'Airtime'}: Awarded KSh ${exactAmount} ${detectedNetwork} airtime to paying number ${maskPhoneNumber(recipientMsisdn)}.`),
+        });
+        return {
+          handled: true,
+          isAirtime: true,
+          duplicate: false,
+          txId: canonicalId,
+          orderId: promotedId,
+          airtimeStatus: finalOrderData.airtimeStatus,
+          airtimeDispatchRef: finalOrderData.airtimeDispatchRef || null,
+          recipientPhone: recipientMsisdn,
+          matchMode,
+          message: finalOrderData.airtimeDispatchMessage || `Matched & awarded airtime for ${canonicalId}.`,
+        };
+      }
+
+      // Create authoritative completed airtime order directly for manual SIM Toolkit Paybill payment
+      const directOrderPayload: Record<string, any> = {
+        customerType: matchedUserId ? 'registered' : 'guest',
+        userId: matchedUserId,
+        userEmail: matchedUserEmail,
+        purchaseType: matchMode === 'account_phone' && recipientMsisdn !== payerMsisdn ? 'other' : 'self',
+        recipientPhone: recipientMsisdn.slice(0, 25),
+        payerPhone: payerMsisdn.slice(0, 25),
+        bundleId: matchedBundleId,
+        bundleName: (
+          matchedBundleName ||
+          (matchMode === 'account_phone'
+            ? `Paybill Airtime (${cleanAccount} · KSh ${exactAmount})`
+            : `SIM Toolkit Airtime (KSh ${exactAmount})`)
+        ).slice(0, 100),
+        network: detectedNetwork.slice(0, 50),
+        category: 'airtime',
+        quantity: 1,
+        unitPrice: exactAmount,
+        amount: exactAmount,
+        discountAmount: 0,
+        paymentMethodType: 'paybill',
+        shortcodeUsed: shortCode || DEFAULT_PAYBILL_NUMBER,
+        accountReference: (cleanAccount || 'Airtime').slice(0, 32),
+        checkoutRequestId: null,
+        storeId: matchedStoreId,
+        storeName: matchedStoreName,
+        status: 'completed',
+        paymentStatus: 'PAID',
+        fulfilmentStatus: 'PROCESSING',
+        mpesaRef: canonicalId,
+        callbackConfirmed: true,
+        failureMessage: null,
+        metricsCounted: false,
+        airtimeStatus: 'pending',
+        airtimeProvider: 'instalipa',
+        createdAt: { __serverTimestamp: true },
+        updatedAt: { __serverTimestamp: true },
+      };
+
+      await dbSetDoc('orders', canonicalId, directOrderPayload, true, null, { system: true });
+
+      await upsertPaymentRecord({
+        id: canonicalId,
+        orderId: canonicalId,
+        userId: matchedUserId,
+        paymentMethod: 'mpesa_paybill_c2b',
+        amount: exactAmount,
+        mpesaCode: canonicalId,
+        receiptNumber: canonicalId,
+        payerPhone: payerMsisdn,
+        paybillOrTill: shortCode || DEFAULT_PAYBILL_NUMBER,
+        accountReference: cleanAccount || 'Airtime',
+        status: 'SUCCESSFUL',
+        callbackResponse: rawTx,
+        transactionDate: txTime,
+        verifiedAt: new Date().toISOString(),
+      });
+
+      await recordOrderStatusHistory({
+        orderId: canonicalId,
+        previousStatus: null,
+        newStatus: 'completed',
+        paymentStatus: 'PAID',
+        fulfilmentStatus: 'PROCESSING',
+        note: `Paybill payment (${shortCode || DEFAULT_PAYBILL_NUMBER} • Account: ${cleanAccount || 'Airtime'}) verified -> awarding ${maskPhoneNumber(recipientMsisdn)} (${opts.source})`,
+      });
+
+      await applyConfirmedOrderMetricsOnce(directOrderPayload, canonicalId).catch(() => {});
+
+      const dispatchOutcome = await dispatchInstalipaAirtimeForOrder({
+        orderId: canonicalId,
+        checkoutRequestId: null,
+        recipientPhone: recipientMsisdn,
+        payerPhone: payerMsisdn,
+        amount: exactAmount,
+        paidAmount: exactAmount,
+        network: detectedNetwork,
+        mpesaRef: canonicalId,
+        accountReference: cleanAccount || 'Airtime',
+        sourceChannel: opts.source,
+        forceRetry: false,
+      });
+
+      PROCESSED_C2B_TX_IDS.add(canonicalId);
+      PAYBILL_LIVE_MONITOR_STATE.totalAirtimeAwarded += 1;
+      recordPaybillMonitorEvent({
+        txId: canonicalId,
+        shortCode: shortCode || DEFAULT_PAYBILL_NUMBER,
+        accountReference: cleanAccount || 'Airtime',
+        msisdn: recipientMsisdn,
+        maskedPhone: maskPhoneNumber(recipientMsisdn),
+        amount: exactAmount,
+        network: detectedNetwork,
+        source: opts.source,
+        status: dispatchOutcome.airtimeStatus === 'dispatched' ? 'awarded' : dispatchOutcome.airtimeStatus,
+        airtimeStatus: dispatchOutcome.airtimeStatus,
+        airtimeDispatchRef: dispatchOutcome.airtimeDispatchRef || null,
+        detectedAt: new Date().toISOString(),
+        message: dispatchOutcome.airtimeDispatchMessage,
+      });
+
+      return {
+        handled: true,
+        isAirtime: true,
+        duplicate: false,
+        txId: canonicalId,
+        orderId: canonicalId,
+        airtimeStatus: dispatchOutcome.airtimeStatus,
+        airtimeDispatchRef: dispatchOutcome.airtimeDispatchRef || null,
+        recipientPhone: recipientMsisdn,
+        matchMode,
+        message: dispatchOutcome.airtimeDispatchMessage,
+      };
+    }
+
+    // 2. Also match pending manual Paybill orders (non-airtime) if BillRefNumber matches order accountReference
+    if (cleanAccount) {
+      const pendingPayments = await dbQueryCollection(
+        'payments',
+        { filters: [{ field: 'status', op: 'in', value: ['PENDING', 'PROCESSING', 'pending', 'processing'] }], limitCount: 100 },
+        null,
+        { system: true }
+      ).catch(() => []);
+
+      const accNorm = cleanAccount.replace(/\s+/g, '').toLowerCase();
+      const accPhoneNorm = formatMpesaPhone(cleanAccount);
+
+      for (const pRow of pendingPayments) {
+        const pd = pRow.data || {};
+        const pdAccRaw = String(pd.accountReference || '').trim();
+        if (!pdAccRaw) continue;
+        const pdAccNorm = pdAccRaw.replace(/\s+/g, '').toLowerCase();
+        const pdAccPhoneNorm = formatMpesaPhone(pdAccRaw);
+        const pdAmt = Number(pd.amount || 0);
+        const matchesAccount =
+          pdAccNorm === accNorm ||
+          (/^254\d{9}$/.test(accPhoneNorm) && accPhoneNorm === pdAccPhoneNorm);
+        if (matchesAccount && pd.orderId && paidAmount + 0.01 >= pdAmt) {
+          const promotedId = await promoteOrderToMpesaReceipt(
+            String(pd.orderId),
+            pd.checkoutRequestId || null,
+            canonicalId,
+            {
+              paidAmount,
+              callbackPhone: rawMsisdn || pd.payerPhone || null,
+              transactionDate: txTime,
+              resultDesc: `Paybill C2B settlement (${opts.source})`,
+              rawCallback: rawTx,
+            },
+            null
+          );
+          PROCESSED_C2B_TX_IDS.add(canonicalId);
+          return {
+            handled: true,
+            isAirtime: false,
+            duplicate: false,
+            txId: canonicalId,
+            orderId: promotedId,
+            message: `Reconciled pending Paybill order ${promotedId} from C2B payment ${canonicalId}.`,
+          };
+        }
+      }
+    }
+
+    PROCESSED_C2B_TX_IDS.add(canonicalId);
+    return {
+      handled: false,
+      isAirtime: false,
+      duplicate: false,
+      txId: canonicalId,
+      message: `Paybill transaction ${canonicalId} (Account: ${cleanAccount || 'none'}) skipped (not an Airtime account payment or matching pending order).`,
+    };
+  })().finally(() => {
+    C2B_TX_LOCKS.delete(canonicalId);
+  });
+
+  C2B_TX_LOCKS.set(canonicalId, job);
+  return job;
+}
+
+function resolveB2CEnvCredentials(hostHeader?: string) {
+  const b2cShortCode = normalizeStoreShortcode(
+    envStrAny(['mpesa_b2c_short_code', 'b2c_short_code', 'short_code']) || DEFAULT_PAYBILL_NUMBER
+  );
+  const initiatorName = envStrAny(['mpesa_initiator_name', 'initiator_name', 'b2c_initiator_name']);
+  const securityCredential = envStrAny(['mpesa_security_credential', 'security_credential', 'b2c_security_credential']);
+  const paybillCreds = resolveMpesaCredentials('paybill', hostHeader);
+  const consumerKey = envStrAny(['b2c_consumer_key']) || paybillCreds.consumerKey;
+  const consumerSecret = envStrAny(['b2c_consumer_secret_key']) || paybillCreds.consumerSecret;
+  const callbackOrigin = resolveHostingPlatformOrigin();
+  const baseCallbackUrl =
+    (paybillCreds.callbackUrl && paybillCreds.callbackUrl.replace(/\/api\/v1\/payments\/callback.*$/i, '')) ||
+    (callbackOrigin && isPublicHttpsCallbackUrl(callbackOrigin) ? callbackOrigin : '');
+
+  return {
+    shortCode: b2cShortCode,
+    initiatorName,
+    securityCredential,
+    consumerKey,
+    consumerSecret,
+    environment: paybillCreds.environment,
+    explicitEnv: paybillCreds.explicitEnv,
+    hasOAuthCreds: isValidDarajaCredential(consumerKey, consumerSecret),
+    hasTransactionStatusCreds:
+      isValidDarajaCredential(consumerKey, consumerSecret) &&
+      Boolean(initiatorName && securityCredential && b2cShortCode && baseCallbackUrl),
+    b2cResultUrl: baseCallbackUrl ? `${baseCallbackUrl}/api/v1/payments/b2c/result` : '',
+    b2cTimeoutUrl: baseCallbackUrl ? `${baseCallbackUrl}/api/v1/payments/b2c/timeout` : '',
+  };
+}
+
+async function processIncomingB2CResultWebhook(rawPayload: Record<string, any>): Promise<{
+  handled: boolean;
+  resultCode: number;
+  txId: string;
+  orderId?: string | null;
+  airtimeStatus?: string;
+  message: string;
+}> {
+  const result = rawPayload?.Result && typeof rawPayload.Result === 'object' ? rawPayload.Result : rawPayload;
+  const resultCode = Number(result?.ResultCode ?? -1);
+  const resultDesc = String(result?.ResultDesc || 'B2C callback received').trim();
+  const conversationId = String(result?.ConversationID || '').trim();
+  const originatorConversationId = String(result?.OriginatorConversationID || '').trim();
+  const rawParams = Array.isArray(result?.ResultParameters?.ResultParameter)
+    ? result.ResultParameters.ResultParameter
+    : Array.isArray(result?.ResultParameter)
+    ? result.ResultParameter
+    : [];
+
+  const paramMap = new Map<string, string>();
+  for (const item of rawParams) {
+    const k = String(item?.Key || '').trim();
+    const v = item?.Value !== undefined && item?.Value !== null ? String(item.Value).trim() : '';
+    if (k) paramMap.set(k, v);
+  }
+
+  const txId = sanitizeMpesaOrderId(
+    result?.TransactionID ||
+      paramMap.get('ReceiptNo') ||
+      paramMap.get('TransactionID') ||
+      paramMap.get('MpesaReceiptNumber') ||
+      ''
+  );
+  const amount = Number(
+    paramMap.get('Amount') ||
+      paramMap.get('TransactionAmount') ||
+      result?.Amount ||
+      0
+  );
+  const billRef = String(
+    paramMap.get('BillRefNumber') ||
+      paramMap.get('AccountReference') ||
+      result?.AccountReference ||
+      result?.Occasion ||
+      ''
+  ).trim();
+  const partyRaw = String(
+    paramMap.get('OriginatorConversationID') ||
+      paramMap.get('DebitPartyName') ||
+      paramMap.get('CreditPartyName') ||
+      paramMap.get('ReceiverPartyPublicName') ||
+      ''
+  ).trim();
+  const phoneMatch = partyRaw.match(/((?:254|\+?254|0)[17]\d{8})/);
+  const extractedPhone = phoneMatch ? phoneMatch[1] : '';
+  const txTime = String(
+    paramMap.get('FinalisedTime') ||
+      paramMap.get('TransactionCompletedDateTime') ||
+      paramMap.get('InitiatedTime') ||
+      new Date().toISOString()
+  );
+
+  // Store callback record safely
+  const cbDocId = sanitizeMpesaOrderId(conversationId || originatorConversationId || txId);
+  if (cbDocId) {
+    await dbSetDoc(
+      'payment_callbacks',
+      `b2c_${cbDocId}`,
+      {
+        checkoutRequestId: `b2c_${cbDocId}`,
+        conversationId: conversationId || null,
+        originatorConversationId: originatorConversationId || null,
+        resultCode,
+        resultDesc: resultDesc.slice(0, 256),
+        mpesaRef: txId || null,
+        paidAmount: Number.isFinite(amount) && amount > 0 ? amount : 0,
+        accountReference: billRef || null,
+        callbackConfirmed: resultCode === 0,
+        status: resultCode === 0 ? 'completed' : 'failed',
+        updatedAt: { __serverTimestamp: true },
+      },
+      true,
+      null,
+      { system: true }
+    ).catch(() => {});
+  }
+
+  if (resultCode !== 0 || !txId || !Number.isFinite(amount) || amount <= 0) {
+    return {
+      handled: false,
+      resultCode,
+      txId,
+      message: resultDesc || 'B2C callback acknowledged.',
+    };
+  }
+
+  const parsedAcc = parseAirtimeAccountMatch(billRef);
+  if (parsedAcc.isAirtimeAccount) {
+    const outcome = await processIncomingPaybillC2BPayment(
+      {
+        TransID: txId,
+        TransAmount: amount,
+        BillRefNumber: billRef,
+        MSISDN: extractedPhone,
+        BusinessShortCode: paramMap.get('DebitPartyPublicName') || DEFAULT_PAYBILL_NUMBER,
+        TransTime: txTime,
+      },
+      { source: 'b2c_webhook' }
+    );
+    return {
+      handled: outcome.handled,
+      resultCode: 0,
+      txId,
+      orderId: outcome.orderId,
+      airtimeStatus: outcome.airtimeStatus,
+      message: outcome.message,
+    };
+  }
+
+  // Also check if an existing pending manual payment matches txId (mpesaCode) or occasion/originator orderId
+  const pendingPayments = await dbQueryCollection(
+    'payments',
+    { filters: [{ field: 'status', op: 'in', value: ['PENDING', 'PROCESSING', 'pending', 'processing'] }], limitCount: 50 },
+    null,
+    { system: true }
+  ).catch(() => []);
+
+  for (const row of pendingPayments) {
+    const d = row.data || {};
+    const rowCode = sanitizeMpesaOrderId(d.mpesaCode || d.receiptNumber || '');
+    const matchesRef =
+      (rowCode && rowCode === txId) ||
+      (originatorConversationId && String(d.orderId || '') === originatorConversationId);
+    if (matchesRef && d.orderId) {
+      const promotedId = await promoteOrderToMpesaReceipt(
+        String(d.orderId),
+        d.checkoutRequestId || null,
+        txId,
+        {
+          paidAmount: amount,
+          callbackPhone: extractedPhone || d.payerPhone || null,
+          transactionDate: txTime,
+          resultCode: 0,
+          resultDesc: `Verified via Safaricom B2C/TransactionStatus (${resultDesc})`,
+          rawCallback: rawPayload,
+        },
+        null
+      );
+      return {
+        handled: true,
+        resultCode: 0,
+        txId,
+        orderId: promotedId,
+        message: `Reconciled order ${promotedId} from B2C/TransactionStatus ${txId}.`,
+      };
+    }
+  }
+
+  return {
+    handled: true,
+    resultCode: 0,
+    txId,
+    message: `B2C transaction ${txId} recorded (${resultDesc}).`,
+  };
+}
+
+async function reconcilePendingPaymentsAndB2C(targets: LivePaybillTarget[]): Promise<{
+  checked: number;
+  reconciled: number;
+}> {
+  let checked = 0;
+  let reconciled = 0;
+
+  try {
+    const pendingPayments = await dbQueryCollection(
+      'payments',
+      { filters: [{ field: 'status', op: 'in', value: ['PENDING', 'PROCESSING', 'pending', 'processing'] }], limitCount: 30 },
+      null,
+      { system: true }
+    ).catch(() => []);
+
+    const b2cCfg = resolveB2CEnvCredentials();
+    const nowMs = Date.now();
+
+    for (const row of pendingPayments) {
+      checked += 1;
+      const d = row.data || {};
+      const orderId = String(d.orderId || '').trim();
+      const checkoutRequestId = String(d.checkoutRequestId || '').trim();
+      const manualMpesaCode = sanitizeMpesaOrderId(d.mpesaCode || d.receiptNumber || '');
+
+      if (!orderId) continue;
+
+      // 1. Check if callback already confirmed this checkoutRequestId
+      if (checkoutRequestId) {
+        try {
+          const synced = await syncOrderFromCallbackRecord(orderId, checkoutRequestId, null);
+          if (synced?.status === 'completed') {
+            reconciled += 1;
+            continue;
+          }
+        } catch {
+          // Non-fatal
+        }
+
+        // Rate-limit active Daraja STK Push query to once every 20s per checkoutRequestId
+        const lastStkCheck = STK_BG_QUERY_LAST_AT.get(checkoutRequestId) || 0;
+        if (nowMs - lastStkCheck >= 20_000) {
+          STK_BG_QUERY_LAST_AT.set(checkoutRequestId, nowMs);
+          try {
+            const ordSnap = await dbGetDoc('orders', orderId, null, { system: true }).catch(() => null);
+            const ord = ordSnap?.data || {};
+            const mode: PaymentMode =
+              d.paymentMethod === 'mpesa_paybill_stk' || ord.paymentMethodType === 'paybill' ? 'paybill' : 'till';
+            const creds = resolveMpesaCredentials(mode);
+            if (creds.hasLiveCredentials) {
+              const { accessToken, environment: resolvedEnv } = await getDarajaAccessTokenWithAutoEnv(creds);
+              const domain = getDarajaDomain(resolvedEnv);
+              const { timestamp, password } = getDarajaTimestampAndPassword(creds.businessShortCode, creds.passkey);
+              const qRes = await fetchWithTimeout(
+                `https://${domain}/mpesa/stkpushquery/v1/query`,
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify({
+                    BusinessShortCode: creds.businessShortCode,
+                    Password: password,
+                    Timestamp: timestamp,
+                    CheckoutRequestID: checkoutRequestId,
+                  }),
+                },
+                8000
+              );
+              const qData = (await qRes.json().catch(() => ({}))) as Record<string, any>;
+              const rawCode = qData?.ResultCode;
+              if (rawCode === '0' || rawCode === 0) {
+                const syncedAfter = await syncOrderFromCallbackRecord(orderId, checkoutRequestId, null);
+                if (syncedAfter?.status === 'completed') {
+                  reconciled += 1;
+                }
+              }
+            }
+          } catch {
+            // Never allow transient STK query failure to interrupt 10s live loop
+          }
+        }
+      }
+
+      // 2. For manual payments where customer entered an M-Pesa code or Paybill account reference:
+      //    Check if TransactionStatus / B2C callback exists or issue Safaricom TransactionStatus query if B2C initiator credentials exist
+      if (manualMpesaCode) {
+        try {
+          const b2cCb = await dbGetDoc('payment_callbacks', `b2c_${manualMpesaCode}`, null, { system: true }).catch(() => null);
+          if (b2cCb?.exists && b2cCb.data?.callbackConfirmed && b2cCb.data?.status === 'completed') {
+            await promoteOrderToMpesaReceipt(
+              orderId,
+              checkoutRequestId || null,
+              manualMpesaCode,
+              {
+                paidAmount: Number(b2cCb.data.paidAmount || d.amount || 0),
+                callbackPhone: d.payerPhone || null,
+                resultCode: 0,
+                resultDesc: 'Verified from B2C/TransactionStatus callback',
+                rawCallback: b2cCb.data,
+              },
+              null
+            );
+            reconciled += 1;
+            continue;
+          }
+
+          if (b2cCfg.hasTransactionStatusCreds && b2cCfg.b2cResultUrl && b2cCfg.b2cTimeoutUrl) {
+            const lastB2cQ = B2C_TX_STATUS_LAST_AT.get(manualMpesaCode) || 0;
+            if (nowMs - lastB2cQ >= 30_000) {
+              B2C_TX_STATUS_LAST_AT.set(manualMpesaCode, nowMs);
+              const primaryTarget = targets[0];
+              const authSource = primaryTarget
+                ? {
+                    environment: primaryTarget.environment,
+                    explicitEnv: primaryTarget.explicitEnv,
+                    consumerKey: b2cCfg.consumerKey || primaryTarget.consumerKey,
+                    consumerSecret: b2cCfg.consumerSecret || primaryTarget.consumerSecret,
+                  }
+                : {
+                    environment: b2cCfg.environment,
+                    explicitEnv: b2cCfg.explicitEnv,
+                    consumerKey: b2cCfg.consumerKey,
+                    consumerSecret: b2cCfg.consumerSecret,
+                  };
+              const { accessToken, environment: resolvedEnv } = await getDarajaAccessTokenWithAutoEnv(authSource);
+              const domain = getDarajaDomain(resolvedEnv);
+              await fetchWithTimeout(
+                `https://${domain}/mpesa/transactionstatus/v1/query`,
+                {
+                  method: 'POST',
+                  headers: {
+                    Authorization: `Bearer ${accessToken}`,
+                    'Content-Type': 'application/json',
+                  },
+                  body: JSON.stringify({
+                    Initiator: b2cCfg.initiatorName,
+                    SecurityCredential: b2cCfg.securityCredential,
+                    CommandID: 'TransactionStatusQuery',
+                    TransactionID: manualMpesaCode,
+                    OriginatorConversationID: orderId,
+                    PartyA: primaryTarget?.shortCode || b2cCfg.shortCode,
+                    IdentifierType: '4',
+                    ResultURL: b2cCfg.b2cResultUrl,
+                    QueueTimeOutURL: b2cCfg.b2cTimeoutUrl,
+                    Remarks: `Manual payment check for ${orderId}`,
+                    Occasion: orderId,
+                  }),
+                },
+                8000
+              ).catch(() => {});
+            }
+          }
+        } catch {
+          // Never interrupt 10s live loop
+        }
+      }
+    }
+
+    PAYBILL_LIVE_MONITOR_STATE.pendingPaymentsChecked = checked;
+    PAYBILL_LIVE_MONITOR_STATE.lastB2cCheckAt = new Date().toISOString();
+    PAYBILL_LIVE_MONITOR_STATE.b2cLiveStatus = b2cCfg.hasTransactionStatusCreds
+      ? `Live 10s C2B + B2C TransactionStatus active (${checked} pending checked, ${reconciled} confirmed)`
+      : `Live 10s C2B Pull + B2C Webhooks + Manual Order Monitor active (${checked} pending checked)`;
+  } catch {
+    PAYBILL_LIVE_MONITOR_STATE.lastB2cCheckAt = new Date().toISOString();
+  }
+
+  return { checked, reconciled };
+}
+
+export function getLivePaybillMonitorSnapshot(hostHeader?: string) {
+  const targets = resolveAllLivePaybillTargets(hostHeader);
+  return {
+    ...PAYBILL_LIVE_MONITOR_STATE,
+    configuredTargetsCount: targets.length,
+    targets: targets.map((t) => ({
+      source: t.source,
+      storeId: t.storeId,
+      shortCode: t.shortCode,
+      environment: t.environment,
+      hasValidCallbackUrl: t.hasValidCallbackUrl,
+    })),
+    pendingAirtimeQueueSize: PENDING_AIRTIME_ORDER_IDS.size,
+  };
+}
+
+export async function runLivePaybillMonitorCycle(force = false): Promise<{
+  ran: boolean;
+  reason?: string;
+  scannedTransactions: number;
+  awardedCount: number;
+  errors: string[];
+  snapshot: ReturnType<typeof getLivePaybillMonitorSnapshot>;
+}> {
+  if (paybillPollInFlight) {
+    return paybillPollInFlight;
+  }
+
+  const lastMs = PAYBILL_LIVE_MONITOR_STATE.lastPollAt
+    ? Date.parse(PAYBILL_LIVE_MONITOR_STATE.lastPollAt)
+    : 0;
+  if (!force && lastMs > 0 && Date.now() - lastMs < PAYBILL_POLL_MIN_INTERVAL_MS - 1500) {
+    return {
+      ran: false,
+      reason: 'throttled',
+      scannedTransactions: 0,
+      awardedCount: 0,
+      errors: [],
+      snapshot: getLivePaybillMonitorSnapshot(),
+    };
+  }
+
+  const job = (async () => {
+    const nowIso = new Date().toISOString();
+    PAYBILL_LIVE_MONITOR_STATE.lastPollAt = nowIso;
+    PAYBILL_LIVE_MONITOR_STATE.pollCount += 1;
+
+    let scannedTransactions = 0;
+    let awardedCount = 0;
+    const errors: string[] = [];
+
+    try {
+      const targets = resolveAllLivePaybillTargets();
+
+      if (targets.length === 0) {
+        PAYBILL_LIVE_MONITOR_STATE.pullApiMessage =
+          'Live 10s listener active (B2C/C2B webhooks & pending order checks ready). Configure consumer_key, consumer_secret_key, pass_key, short_code for direct Daraja Pull API.';
+      } else {
+        const endMs = Date.now();
+        const startMs = endMs - 2 * 60 * 60 * 1000;
+        const startDateStr = formatNairobiDarajaDateTime(startMs);
+        const endDateStr = formatNairobiDarajaDateTime(endMs);
+
+        for (const target of targets) {
+          try {
+            const { accessToken, environment: resolvedEnv } = await getDarajaAccessTokenWithAutoEnv(target);
+            const domain = getDarajaDomain(resolvedEnv);
+
+            const pullRes = await fetchWithTimeout(
+              `https://${domain}/pulltransactions/v1/query`,
+              {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  ShortCode: target.shortCode,
+                  StartDate: startDateStr,
+                  EndDate: endDateStr,
+                  OffSetValue: '0',
+                }),
+              },
+              8000
+            );
+
+            const pullData = (await pullRes.json().catch(() => ({}))) as Record<string, any>;
+            const errMsg = String(pullData?.errorMessage || pullData?.ResponseDescription || '').trim();
+            const errLower = errMsg.toLowerCase();
+
+            if (!pullRes.ok || pullData?.errorCode) {
+              if (
+                errLower.includes('not registered') &&
+                !PAYBILL_LIVE_MONITOR_STATE.pullRegisteredShortcodes.includes(target.shortCode) &&
+                target.hasValidCallbackUrl
+              ) {
+                PAYBILL_LIVE_MONITOR_STATE.pullRegisteredShortcodes.push(target.shortCode);
+                const c2bConfirmUrl = target.callbackUrl.replace(
+                  /\/api\/v1\/payments\/callback.*$/i,
+                  '/api/v1/payments/c2b/confirmation'
+                );
+                await fetchWithTimeout(
+                  `https://${domain}/pulltransactions/v1/register`,
+                  {
+                    method: 'POST',
+                    headers: {
+                      Authorization: `Bearer ${accessToken}`,
+                      'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                      ShortCode: target.shortCode,
+                      RequestType: 'Pull',
+                      NominatedNumber: '254700000000',
+                      CallBackURL: c2bConfirmUrl,
+                    }),
+                  },
+                  8000
+                ).catch(() => {});
+              }
+              if (errMsg && !errLower.includes('no transactions')) {
+                PAYBILL_LIVE_MONITOR_STATE.pullApiSupported = false;
+                PAYBILL_LIVE_MONITOR_STATE.pullApiMessage = `Live 10s listener active · Pull API (${target.shortCode}): ${errMsg}`;
+                errors.push(`${target.shortCode}: ${errMsg}`);
+              } else {
+                PAYBILL_LIVE_MONITOR_STATE.lastSuccessAt = new Date().toISOString();
+                PAYBILL_LIVE_MONITOR_STATE.pullApiSupported = true;
+                PAYBILL_LIVE_MONITOR_STATE.pullApiMessage = `Live reading Paybill ${target.shortCode} (${resolvedEnv}) every 10s — awaiting SIM Toolkit & C2B/B2C transactions.`;
+              }
+              continue;
+            }
+
+            PAYBILL_LIVE_MONITOR_STATE.pullApiSupported = true;
+            PAYBILL_LIVE_MONITOR_STATE.lastSuccessAt = new Date().toISOString();
+            PAYBILL_LIVE_MONITOR_STATE.lastError = null;
+
+            const rawBuckets = Array.isArray(pullData?.Response)
+              ? pullData.Response
+              : Array.isArray(pullData?.transactions)
+              ? pullData.transactions
+              : Array.isArray(pullData?.Transactions)
+              ? pullData.Transactions
+              : [];
+            const txItems: Array<Record<string, any>> = [];
+            for (const item of rawBuckets) {
+              if (Array.isArray(item)) {
+                for (const nested of item) {
+                  if (nested && typeof nested === 'object') txItems.push(nested);
+                }
+              } else if (item && typeof item === 'object') {
+                txItems.push(item);
+              }
+            }
+
+            PAYBILL_LIVE_MONITOR_STATE.pullApiMessage = `Live reading Paybill ${target.shortCode} (${resolvedEnv}) every 10s — ${txItems.length} recent transaction(s) scanned.`;
+
+            for (const tx of txItems) {
+              scannedTransactions += 1;
+              PAYBILL_LIVE_MONITOR_STATE.totalScannedTx += 1;
+              try {
+                const outcome = await processIncomingPaybillC2BPayment(tx, {
+                  source: force ? 'manual_poll' : 'pull_api_background',
+                  storeId: target.storeId,
+                  expectedShortCode: target.shortCode,
+                });
+                if (outcome.handled && outcome.isAirtime && !outcome.duplicate) {
+                  awardedCount += 1;
+                }
+              } catch (txErr: any) {
+                errors.push(`tx: ${txErr?.message || 'processing skipped'}`);
+              }
+            }
+          } catch (err: any) {
+            const msg = err?.name === 'AbortError'
+              ? `Safaricom request timeout for ${target.shortCode} (retrying in 10s)`
+              : err?.message || 'Unable to poll Paybill transactions.';
+            errors.push(`${target.shortCode}: ${msg}`);
+            PAYBILL_LIVE_MONITOR_STATE.lastError = msg;
+          }
+        }
+      }
+
+      // Always reconcile pending STK / manual Paybill / B2C transactions every 10s without failing
+      const b2cOutcome = await reconcilePendingPaymentsAndB2C(targets).catch(() => ({
+        checked: 0,
+        reconciled: 0,
+      }));
+      awardedCount += b2cOutcome.reconciled;
+
+      // Retry any paid airtime orders waiting for Instalipa credentials/retry
+      if (PENDING_AIRTIME_ORDER_IDS.size > 0) {
+        await retryPendingAirtimeOrders(null).catch(() => {});
+      }
+    } catch (cycleErr: any) {
+      PAYBILL_LIVE_MONITOR_STATE.lastError = cycleErr?.message || 'Transient monitor cycle error (auto-recovering in 10s).';
+    }
+
+    return {
+      ran: true,
+      scannedTransactions,
+      awardedCount,
+      errors,
+      snapshot: getLivePaybillMonitorSnapshot(),
+    };
+  })().finally(() => {
+    paybillPollInFlight = null;
+  });
+
+  paybillPollInFlight = job;
+  return job;
+}
+
 function sanitizeMpesaOrderId(raw?: string | null): string {
   const clean = String(raw || '')
     .trim()
@@ -1927,8 +3302,10 @@ async function performInstalipaAirtimeDispatch(params: {
   payerPhone?: string | null;
   amount: number;
   paidAmount?: number | null;
-  network: string;
+  network?: string | null;
   mpesaRef: string;
+  accountReference?: string | null;
+  sourceChannel?: string | null;
   firebaseToken?: string | null;
   forceRetry?: boolean;
 }) {
@@ -1938,6 +3315,7 @@ async function performInstalipaAirtimeDispatch(params: {
     existingOrder?.exists &&
     existingOrder.data?.airtimeStatus === 'dispatched'
   ) {
+    PENDING_AIRTIME_ORDER_IDS.delete(params.orderId);
     return {
       airtimeStatus: 'dispatched' as const,
       airtimeProvider: 'instalipa',
@@ -1950,8 +3328,9 @@ async function performInstalipaAirtimeDispatch(params: {
 
   const exactAmount = Math.max(1, Math.round(Number(params.paidAmount || params.amount || 0)));
   const recipientMsisdn = formatMpesaPhone(params.recipientPhone);
+  const localRecipientPhone = recipientMsisdn.startsWith('254') ? `0${recipientMsisdn.slice(3)}` : recipientMsisdn;
   const payerMsisdn = params.payerPhone ? formatMpesaPhone(params.payerPhone) : recipientMsisdn;
-  const normalizedNetwork = normalizeAirtimeNetwork(params.network);
+  const normalizedNetwork = normalizeAirtimeNetwork(params.network, recipientMsisdn);
   const cfg = await resolveInstalipaConfig(params.firebaseToken);
 
   const persistStatus = async (outcome: {
@@ -1963,13 +3342,24 @@ async function performInstalipaAirtimeDispatch(params: {
     const cleanMsg = String(outcome.airtimeDispatchMessage || '').slice(0, 256);
     const cleanRef = outcome.airtimeDispatchRef ? String(outcome.airtimeDispatchRef).slice(0, 128) : null;
 
+    if (outcome.airtimeStatus === 'dispatched') {
+      PENDING_AIRTIME_ORDER_IDS.delete(params.orderId);
+    } else {
+      PENDING_AIRTIME_ORDER_IDS.add(params.orderId);
+    }
+
     await safeUpdateOrderInDb(params.orderId, {
       airtimeStatus: outcome.airtimeStatus,
       airtimeProvider: 'instalipa',
       airtimeDispatchRef: cleanRef,
       airtimeDispatchMessage: cleanMsg,
       airtimeDispatchedAmount: outcome.airtimeDispatchedAmount,
-      fulfilmentStatus: outcome.airtimeStatus === 'dispatched' ? 'FULFILLED' : 'PROCESSING',
+      fulfilmentStatus:
+        outcome.airtimeStatus === 'dispatched'
+          ? 'FULFILLED'
+          : outcome.airtimeStatus === 'failed'
+          ? 'FAILED'
+          : 'PROCESSING',
       updatedAt: { __serverTimestamp: true },
     }).catch(() => {});
 
@@ -2002,6 +3392,26 @@ async function performInstalipaAirtimeDispatch(params: {
       PAYMENT_SESSIONS.set(params.orderId, mem);
     }
 
+    if (outcome.airtimeStatus === 'dispatched' && existingOrder?.data && (existingOrder.data.userId || existingOrder.data.userEmail)) {
+      await dispatchUserNotificationAndEmail({
+        uid: existingOrder.data.userId ? String(existingOrder.data.userId) : null,
+        recipientEmail: existingOrder.data.userEmail ? String(existingOrder.data.userEmail) : null,
+        title: `Airtime Dispatched (KSh ${exactAmount})`,
+        message: `KSh ${exactAmount} ${normalizedNetwork} airtime has been sent to ${maskPhoneNumber(recipientMsisdn)} (M-Pesa: ${params.mpesaRef}).`,
+        type: 'success',
+        category: 'customer_order_paid',
+        badge: 'AIRTIME SENT',
+        cardTheme: 'emerald',
+        details: [
+          { label: 'M-Pesa Receipt', value: params.mpesaRef },
+          { label: 'Instalipa Ref', value: cleanRef || params.mpesaRef },
+          { label: 'Recipient', value: maskPhoneNumber(recipientMsisdn) },
+          { label: 'Network', value: normalizedNetwork },
+          { label: 'Airtime Amount', value: `KSh ${exactAmount}` },
+        ],
+      }).catch(() => {});
+    }
+
     return {
       airtimeProvider: 'instalipa',
       airtimeStatus: outcome.airtimeStatus,
@@ -2010,6 +3420,24 @@ async function performInstalipaAirtimeDispatch(params: {
       airtimeDispatchedAmount: outcome.airtimeDispatchedAmount,
     };
   };
+
+  if (!/^254(?:7|1)\d{8}$/.test(recipientMsisdn)) {
+    return persistStatus({
+      airtimeStatus: 'failed',
+      airtimeDispatchRef: null,
+      airtimeDispatchMessage: `Invalid Kenyan recipient phone number (${maskPhoneNumber(params.recipientPhone) || 'missing'}) for Instalipa airtime.`,
+      airtimeDispatchedAmount: exactAmount,
+    });
+  }
+
+  if (exactAmount < DEFAULT_INSTALIPA_REQUIREMENTS.minAmountKes || exactAmount > DEFAULT_INSTALIPA_REQUIREMENTS.maxAmountKes) {
+    return persistStatus({
+      airtimeStatus: 'failed',
+      airtimeDispatchRef: null,
+      airtimeDispatchMessage: `Airtime amount KSh ${exactAmount} is outside Instalipa limits (KSh ${DEFAULT_INSTALIPA_REQUIREMENTS.minAmountKes}–${DEFAULT_INSTALIPA_REQUIREMENTS.maxAmountKes}).`,
+      airtimeDispatchedAmount: exactAmount,
+    });
+  }
 
   if (!cfg.enabled || !cfg.apiKey) {
     const msg =
@@ -2024,23 +3452,45 @@ async function performInstalipaAirtimeDispatch(params: {
     });
   }
 
-  const instructionsText = `INSTAPAY AIRTIME DISBURSEMENT INSTRUCTION: Issue exactly KSh ${exactAmount} ${normalizedNetwork} airtime to recipient ${recipientMsisdn} matching confirmed M-Pesa transaction ${params.mpesaRef} (Paybill Account: Airtime).`;
+  const platformOrigin = resolveHostingPlatformOrigin();
+  const instalipaCallbackUrl =
+    platformOrigin && isPublicHttpsCallbackUrl(platformOrigin)
+      ? `${platformOrigin}/api/v1/instalipa/callback`
+      : undefined;
+
+  const instructionsText = `INSTAPAY AIRTIME DISBURSEMENT INSTRUCTION: Issue exactly KSh ${exactAmount} ${normalizedNetwork} airtime to recipient ${recipientMsisdn} matching confirmed M-Pesa transaction ${params.mpesaRef} (Paybill Account: ${params.accountReference || 'Airtime'}).`;
 
   const dispatchPayload = {
     provider: 'instalipa',
     action: 'send_airtime',
     environment: cfg.environment,
     account_id: cfg.accountId || undefined,
+    merchant_id: cfg.accountId || undefined,
     phone_number: recipientMsisdn,
+    phoneNumber: recipientMsisdn,
     recipient: recipientMsisdn,
+    recipient_phone: recipientMsisdn,
+    recipientNumber: recipientMsisdn,
     msisdn: recipientMsisdn,
+    local_phone: localRecipientPhone,
     amount: exactAmount,
     currency: 'KES',
     network: normalizedNetwork,
     carrier: normalizedNetwork,
     reference: params.mpesaRef,
+    transaction_ref: params.mpesaRef,
+    external_reference: params.orderId,
     mpesa_receipt: params.mpesaRef,
     paid_amount: exactAmount,
+    callback_url: instalipaCallbackUrl,
+    metadata: {
+      orderId: params.orderId,
+      mpesaRef: params.mpesaRef,
+      payerPhone: payerMsisdn,
+      recipientPhone: recipientMsisdn,
+      accountReference: params.accountReference || 'Airtime',
+      sourceChannel: params.sourceChannel || 'mpesa_checkout',
+    },
     instruction: instructionsText,
     disbursement_instructions: {
       type: 'INSTANT_AIRTIME',
@@ -2050,27 +3500,43 @@ async function performInstalipaAirtimeDispatch(params: {
       equal_to_paid_amount: true,
       network: normalizedNetwork,
       mpesa_transaction_code: params.mpesaRef,
-      payment_account_number: 'Airtime',
+      payment_account_number: params.accountReference || 'Airtime',
+      source: params.sourceChannel || 'mpesa_checkout',
     },
   };
 
   const rawBody = JSON.stringify(dispatchPayload);
+  const bearerToken = (cfg.secretKey || cfg.apiKey).trim();
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     Accept: 'application/json',
     'X-API-Key': cfg.apiKey.trim(),
     'Api-Key': cfg.apiKey.trim(),
+    Authorization: `Bearer ${bearerToken}`,
   };
   if (cfg.secretKey) {
     const cleanSecret = cfg.secretKey.trim();
-    headers['Authorization'] = `Bearer ${cleanSecret}`;
     headers['X-Secret-Key'] = cleanSecret;
     headers['X-Instalipa-Signature'] = crypto.createHmac('sha256', cleanSecret).update(rawBody).digest('hex');
   }
+  if (cfg.accountId) {
+    headers['X-Account-ID'] = cfg.accountId.trim();
+  }
 
-  const targetUrl = (cfg.apiUrl || DEFAULT_INSTALIPA_API_URL).trim();
+  let targetUrl: string;
+  try {
+    targetUrl = assertSafeInstalipaApiUrl(cfg.apiUrl || DEFAULT_INSTALIPA_API_URL);
+  } catch (urlErr: any) {
+    return persistStatus({
+      airtimeStatus: 'failed',
+      airtimeDispatchRef: null,
+      airtimeDispatchMessage: urlErr?.message || 'Invalid Instalipa API URL.',
+      airtimeDispatchedAmount: exactAmount,
+    });
+  }
+
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 12000);
+  const timeout = setTimeout(() => controller.abort(), DEFAULT_INSTALIPA_REQUIREMENTS.timeoutMs);
 
   try {
     const res = await fetch(targetUrl, {
@@ -2082,21 +3548,30 @@ async function performInstalipaAirtimeDispatch(params: {
     clearTimeout(timeout);
     const data = (await res.json().catch(() => ({}))) as Record<string, any>;
 
-    const explicitFalse = data?.success === false || String(data?.status || '').toLowerCase() === 'failed';
-    if (res.ok && !explicitFalse) {
+    const statusLower = String(data?.status || data?.state || '').trim().toLowerCase();
+    const explicitFailure =
+      data?.success === false ||
+      Boolean(data?.error) ||
+      ['failed', 'fail', 'error', 'declined', 'rejected', 'cancelled'].includes(statusLower);
+
+    if (res.ok && !explicitFailure) {
       const dispatchRef =
         String(
           data?.transactionId ||
+            data?.transaction_id ||
             data?.reference ||
             data?.requestId ||
+            data?.request_id ||
             data?.data?.transactionId ||
+            data?.data?.transaction_id ||
             data?.data?.reference ||
             params.mpesaRef
         ).trim() || params.mpesaRef;
       const msg =
         String(
           data?.message ||
-            `Instalipa/Instapay instructed: KSh ${exactAmount} ${normalizedNetwork} airtime sent to ${maskPhoneNumber(recipientMsisdn)}.`
+            data?.responseDescription ||
+            `Instalipa/Instapay dispatched KSh ${exactAmount} ${normalizedNetwork} airtime to ${maskPhoneNumber(recipientMsisdn)}.`
         ).trim();
       return persistStatus({
         airtimeStatus: 'dispatched',
@@ -2110,6 +3585,7 @@ async function performInstalipaAirtimeDispatch(params: {
       data?.message ||
       data?.error ||
       data?.errorMessage ||
+      data?.responseDescription ||
       `Instalipa gateway declined airtime instruction (HTTP ${res.status}).`;
     return persistStatus({
       airtimeStatus: 'failed',
@@ -2139,8 +3615,10 @@ async function dispatchInstalipaAirtimeForOrder(params: {
   payerPhone?: string | null;
   amount: number;
   paidAmount?: number | null;
-  network: string;
+  network?: string | null;
   mpesaRef: string;
+  accountReference?: string | null;
+  sourceChannel?: string | null;
   firebaseToken?: string | null;
   forceRetry?: boolean;
 }) {
@@ -2174,21 +3652,48 @@ async function retryPendingAirtimeOrders(firebaseToken?: string | null): Promise
     };
   }
 
-  const completedOrders = await dbQueryCollection(
-    'orders',
-    { filters: [{ field: 'status', op: '==', value: 'completed' }], limitCount: 100 },
-    firebaseToken || null,
-    { system: true }
-  ).catch(() => []);
+  const candidateRows = new Map<string, Record<string, any>>();
 
-  const candidates = completedOrders
+  if (firebaseToken) {
+    const completedOrders = await dbQueryCollection(
+      'orders',
+      { filters: [{ field: 'status', op: '==', value: 'completed' }], limitCount: 100 },
+      firebaseToken,
+      { system: true }
+    ).catch(() => []);
+    for (const row of completedOrders) {
+      if (row?.id && row?.data) {
+        candidateRows.set(row.id, row.data);
+      }
+    }
+  }
+
+  // Also check any waiting airtime order IDs tracked in memory (works even in background without user bearer token)
+  for (const trackedId of Array.from(PENDING_AIRTIME_ORDER_IDS)) {
+    if (candidateRows.has(trackedId)) continue;
+    const snap = await dbGetDoc('orders', trackedId, null, { system: true }).catch(() => null);
+    if (snap?.exists && snap.data) {
+      candidateRows.set(trackedId, snap.data);
+    } else {
+      PENDING_AIRTIME_ORDER_IDS.delete(trackedId);
+    }
+  }
+
+  const candidates = Array.from(candidateRows.entries())
+    .map(([id, data]) => ({ id, data }))
     .filter((row) => {
       const d = row.data || {};
+      if (String(d.status || '').toLowerCase() !== 'completed') return false;
+      const parsedOrdAcc = parseAirtimeAccountMatch(String(d.accountReference || ''));
       const isAirtime =
         String(d.category || '').toLowerCase() === 'airtime' ||
-        String(d.accountReference || '').toLowerCase() === 'airtime';
+        parsedOrdAcc.isAirtimeAccount;
       if (!isAirtime) return false;
       const airtimeSt = String(d.airtimeStatus || 'awaiting_credentials').toLowerCase();
+      if (airtimeSt === 'dispatched') {
+        PENDING_AIRTIME_ORDER_IDS.delete(row.id);
+        return false;
+      }
       return airtimeSt === 'awaiting_credentials' || airtimeSt === 'pending' || airtimeSt === 'failed';
     })
     .slice(0, 50);
@@ -2204,8 +3709,9 @@ async function retryPendingAirtimeOrders(firebaseToken?: string | null): Promise
       payerPhone: String(d.payerPhone || ''),
       amount: Number(d.amount || 0),
       paidAmount: Number(d.amount || 0),
-      network: String(d.network || 'Safaricom'),
+      network: String(d.network || ''),
       mpesaRef: String(d.mpesaRef || row.id),
+      accountReference: d.accountReference ? String(d.accountReference) : null,
       firebaseToken,
       forceRetry: true,
     }).catch(() => ({ airtimeStatus: 'failed' }));
@@ -2599,26 +4105,37 @@ async function promoteOrderToMpesaReceipt(
   );
   const resolvedCategory = String(baseDoc.category || memSourceSess?.category || 'data').slice(0, 50);
   const resolvedAccRef = baseDoc.accountReference ?? cbData?.accountReference ?? memSourceSess?.accountReference ?? null;
+  const parsedAccRef = parseAirtimeAccountMatch(resolvedAccRef ? String(resolvedAccRef) : '');
   const isAirtimeOrder =
     resolvedCategory.toLowerCase() === 'airtime' ||
-    String(resolvedAccRef || '').toLowerCase() === 'airtime';
+    parsedAccRef.isAirtimeAccount;
 
   const existingAirtimeStatus = existingTargetDoc?.airtimeStatus ?? baseDoc.airtimeStatus ?? cbData?.airtimeStatus ?? null;
   const existingAirtimeDispatchRef = existingTargetDoc?.airtimeDispatchRef ?? baseDoc.airtimeDispatchRef ?? cbData?.airtimeDispatchRef ?? null;
   const existingAirtimeDispatchMessage = existingTargetDoc?.airtimeDispatchMessage ?? baseDoc.airtimeDispatchMessage ?? cbData?.airtimeDispatchMessage ?? null;
   const existingAirtimeDispatchedAmount = existingTargetDoc?.airtimeDispatchedAmount ?? baseDoc.airtimeDispatchedAmount ?? cbData?.airtimeDispatchedAmount ?? null;
 
+  const resolvedPayerPhone = String(
+    baseDoc.payerPhone || memSourceSess?.payerPhone || cbData?.payerPhone || extras.callbackPhone || '0700000000'
+  ).slice(0, 25);
+  const resolvedRecipientPhone = String(
+    (parsedAccRef.matchMode === 'account_phone' && parsedAccRef.explicitRecipientPhone)
+      ? parsedAccRef.explicitRecipientPhone
+      : baseDoc.recipientPhone || memSourceSess?.recipientPhone || cbData?.recipientPhone || extras.callbackPhone || '0700000000'
+  ).slice(0, 25);
+
   const promotedPayload: Record<string, any> = {
     customerType: baseDoc.customerType === 'registered' || baseDoc.userId ? 'registered' : 'guest',
     userId: baseDoc.userId ?? null,
     userEmail: baseDoc.userEmail ?? null,
-    purchaseType: baseDoc.purchaseType === 'other' ? 'other' : 'self',
-    recipientPhone: String(
-      baseDoc.recipientPhone || memSourceSess?.recipientPhone || cbData?.recipientPhone || extras.callbackPhone || '0700000000'
-    ).slice(0, 25),
-    payerPhone: String(
-      baseDoc.payerPhone || memSourceSess?.payerPhone || cbData?.payerPhone || extras.callbackPhone || '0700000000'
-    ).slice(0, 25),
+    purchaseType:
+      parsedAccRef.matchMode === 'account_phone' && resolvedRecipientPhone !== resolvedPayerPhone
+        ? 'other'
+        : baseDoc.purchaseType === 'other'
+        ? 'other'
+        : 'self',
+    recipientPhone: resolvedRecipientPhone,
+    payerPhone: resolvedPayerPhone,
     bundleId: baseDoc.bundleId ?? null,
     bundleName: String(baseDoc.bundleName || memSourceSess?.bundleName || 'Telecom Bundle').slice(0, 100),
     network: String(baseDoc.network || memSourceSess?.network || 'Safaricom').slice(0, 50),
@@ -2832,7 +4349,7 @@ async function promoteOrderToMpesaReceipt(
     PAYMENT_SESSIONS.set(canonicalId, updatedSession);
   }
 
-  if (isAirtimeOrder && (!existingAirtimeStatus || existingAirtimeStatus === 'pending')) {
+  if (isAirtimeOrder && existingAirtimeStatus !== 'dispatched') {
     await dispatchInstalipaAirtimeForOrder({
       orderId: canonicalId,
       checkoutRequestId: cleanCheckoutId || null,
@@ -2842,7 +4359,10 @@ async function promoteOrderToMpesaReceipt(
       paidAmount: extras.paidAmount ?? cbData?.paidAmount ?? promotedPayload.amount,
       network: promotedPayload.network,
       mpesaRef: canonicalId,
+      accountReference: resolvedAccRef ? String(resolvedAccRef) : 'Airtime',
+      sourceChannel: promotedPayload.paymentMethodType === 'paybill' ? 'mpesa_paybill_stk' : 'mpesa_till_stk',
       firebaseToken,
+      forceRetry: existingAirtimeStatus === 'awaiting_credentials' || existingAirtimeStatus === 'failed',
     }).catch(() => {});
   }
 
@@ -3353,9 +4873,18 @@ export async function runDailySalesReportSweepIfDue(force = false): Promise<{
 }
 
 let lastServerlessSweepAt = 0;
+let lastServerlessPaybillSweepAt = 0;
 
 function runThrottledServerlessMaintenance(): void {
   const now = Date.now();
+  if (now - lastServerlessPaybillSweepAt >= PAYBILL_POLL_MIN_INTERVAL_MS - 1500) {
+    lastServerlessPaybillSweepAt = now;
+    try {
+      void runLivePaybillMonitorCycle(false).catch(() => {});
+    } catch {
+      // Non-blocking 10s live Paybill / B2C monitor
+    }
+  }
   if (now - lastServerlessSweepAt < 60_000) return;
   lastServerlessSweepAt = now;
   try {
@@ -3407,6 +4936,16 @@ export async function handleApiV1Request(
     const firebaseToken = await resolveWorkingAuthToken(req);
     return await runWithRequestAuth({ bearerToken: firebaseToken }, async () => {
     runThrottledServerlessMaintenance();
+    if (firebaseToken && (!INSTALIPA_RUNTIME_CONFIG || !INSTALIPA_RUNTIME_CONFIG.apiKey)) {
+      void verifyFirebaseIdToken(firebaseToken)
+        .then((verified) => {
+          if (isSuperAdminTokenUser(verified)) {
+            return resolveInstalipaConfig(firebaseToken);
+          }
+          return null;
+        })
+        .catch(() => {});
+    }
 
     // 1. Health check & System Status (verifies Cloud Firestore + Firebase Auth setup)
     if (pathname === '/api/v1/health' || pathname === '/api/health') {
@@ -3481,6 +5020,14 @@ export async function handleApiV1Request(
           'POST /api/v1/payments/stk-push',
           'POST /api/v1/payments/manual',
           'POST /api/v1/payments/callback',
+          'POST /api/v1/payments/c2b/validation',
+          'POST /api/v1/payments/c2b/confirmation',
+          'POST /api/v1/payments/b2c/result',
+          'POST /api/v1/payments/b2c/timeout',
+          'POST /api/v1/instalipa/callback',
+          'GET /api/v1/admin/mpesa/paybill-monitor',
+          'POST /api/v1/admin/mpesa/paybill-monitor/poll',
+          'POST /api/v1/admin/mpesa/c2b-register',
           'GET /api/v1/payments/:id',
           'GET /api/v1/admin/payments',
           'GET /api/v1/admin/dashboard',
@@ -6551,6 +8098,431 @@ export async function handleApiV1Request(
       return send(200, { success: true, summary, subscriptions });
     }
 
+    // Store Owner Subscription Packages (Admin-Editable & Dynamically Persisted in Firestore)
+    const DEFAULT_SEED_PLANS = [
+      {
+        id: 'free',
+        name: 'Free Store Plan',
+        price: 0,
+        period: 'per month',
+        durationDays: 30,
+        features: [
+          'Free KSh 0 store activation',
+          'Earns 50% (half) of product commission',
+          'Custom Store URL link',
+          'Direct M-Pesa STK processing',
+        ],
+        active: true,
+        order: 0,
+        popular: false,
+      },
+      {
+        id: 'starter',
+        name: 'Starter Store',
+        price: 1000,
+        period: 'per month',
+        durationDays: 30,
+        features: [
+          'Earns 100% full product commission',
+          'Custom Store URL link',
+          'Up to 25 custom products',
+          'Central M-Pesa processing',
+        ],
+        active: true,
+        order: 1,
+        popular: false,
+      },
+      {
+        id: 'pro',
+        name: 'Professional Store',
+        price: 2500,
+        period: 'per month',
+        durationDays: 30,
+        features: [
+          'Earns 100% full product commission',
+          'Unlimited custom products',
+          'Custom Paybill / Till badge',
+          'Live daily ledger & sales stats',
+        ],
+        active: true,
+        order: 2,
+        popular: true,
+      },
+      {
+        id: 'enterprise',
+        name: 'Enterprise Franchise',
+        price: 5000,
+        period: 'per month',
+        durationDays: 30,
+        features: [
+          'Earns 100% full product commission',
+          'Multi-agent team linking',
+          'Dedicated carrier routing',
+          '24/7 VIP technical account manager',
+        ],
+        active: true,
+        order: 3,
+        popular: false,
+      },
+    ];
+
+    const sortPlansList = (list: any[]) =>
+      [...list].sort(
+        (a, b) =>
+          (Number.isFinite(Number(a?.order)) ? Number(a.order) : 99) -
+            (Number.isFinite(Number(b?.order)) ? Number(b.order) : 99) ||
+          Number(a?.price ?? 0) - Number(b?.price ?? 0)
+      );
+
+    const loadPlansFromDb = async (forceRestoreDefaults = false, authToken: string | null = null) => {
+      const existingDocs = await dbQueryCollection(
+        'subscription_plans',
+        { fetchAll: true },
+        authToken
+      ).catch(() => [] as Array<{ id: string; data: any }>);
+
+      const seedMeta = await dbGetDoc('site_settings', 'plans_seed_state', authToken).catch(
+        () => ({ exists: false, id: 'plans_seed_state', data: null })
+      );
+
+      if (forceRestoreDefaults || (existingDocs.length === 0 && !seedMeta.exists && authToken)) {
+        for (const plan of DEFAULT_SEED_PLANS) {
+          await dbSetDoc(
+            'subscription_plans',
+            plan.id,
+            {
+              ...plan,
+              createdAt: { __serverTimestamp: true },
+              updatedAt: { __serverTimestamp: true },
+            },
+            true,
+            authToken
+          );
+        }
+        await dbSetDoc(
+          'site_settings',
+          'plans_seed_state',
+          { initialized: true, updatedAt: { __serverTimestamp: true } },
+          true,
+          authToken
+        ).catch(() => {});
+        const seededDocs = await dbQueryCollection(
+          'subscription_plans',
+          { fetchAll: true },
+          authToken
+        ).catch(() => []);
+        return sortPlansList(seededDocs.map((d) => ({ ...d.data, id: d.id })));
+      }
+
+      if (existingDocs.length > 0 && !seedMeta.exists && authToken) {
+        await dbSetDoc(
+          'site_settings',
+          'plans_seed_state',
+          { initialized: true, updatedAt: { __serverTimestamp: true } },
+          true,
+          authToken
+        ).catch(() => {});
+      }
+
+      return sortPlansList(existingDocs.map((d) => ({ ...d.data, id: d.id })));
+    };
+
+    const syncStoresForUpdatedPlan = async (
+      planObj: { id: string; name: string; price: number; durationDays: number },
+      previousId: string | null,
+      authToken: string | null
+    ): Promise<number> => {
+      const targetIds = new Set<string>([planObj.id]);
+      if (previousId && previousId !== planObj.id) targetIds.add(previousId);
+
+      const allStores = await dbQueryCollection('stores', { fetchAll: true }, authToken).catch(
+        () => [] as Array<{ id: string; data: any }>
+      );
+      let updatedCount = 0;
+      for (const st of allStores) {
+        const subPlanId = String(st.data?.subscription?.plan || st.data?.subscription?.planId || '').trim();
+        if (!subPlanId || !targetIds.has(subPlanId)) continue;
+        const nextSub = {
+          ...(st.data?.subscription || {}),
+          plan: planObj.id,
+          planId: planObj.id,
+          planName: planObj.name,
+          monthlyFee: planObj.price,
+          price: planObj.price,
+          durationDays: planObj.durationDays,
+        };
+        await dbUpdateDoc(
+          'stores',
+          st.id,
+          {
+            subscription: nextSub,
+            updatedAt: { __serverTimestamp: true },
+          },
+          authToken
+        ).catch(() => {});
+        updatedCount++;
+
+        const ownerUid = String(st.data?.ownerUid || '').trim();
+        if (ownerUid) {
+          const isPaid = planObj.price > 0;
+          await dbUpdateDoc(
+            'store_wallets',
+            ownerUid,
+            {
+              subscriptionPlan: planObj.id,
+              subscriptionPlanName: planObj.name,
+              subscriptionFee: planObj.price,
+              subscriptionTier: isPaid ? 'paid' : 'free',
+              commissionSharePercent: isPaid ? 100 : 50,
+              updatedAt: { __serverTimestamp: true },
+            },
+            authToken
+          ).catch(() => {});
+        }
+      }
+      return updatedCount;
+    };
+
+    if (pathname === '/api/v1/subscription-plans' && req.method === 'GET') {
+      const activeOnly = searchParams.get('activeOnly') === 'true';
+      let plans = await loadPlansFromDb(false, firebaseToken);
+      if (activeOnly) {
+        plans = plans.filter((p) => p.active !== false);
+      }
+      return send(200, {
+        success: true,
+        count: plans.length,
+        plans,
+      });
+    }
+
+    if (pathname === '/api/v1/admin/subscription-plans/restore-defaults' && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      if (!caller.isAdmin && !caller.hasPermission('approve_users') && !caller.hasPermission('manage_bundles')) {
+        return send(403, { success: false, message: 'Administrator privileges required to restore subscription plans.' });
+      }
+      const plans = await loadPlansFromDb(true, firebaseToken);
+      logAdminActivity({
+        actorUid: caller.uid,
+        actorEmail: caller.email,
+        action: 'RESTORE_DEFAULT_SUBSCRIPTION_PLANS',
+        targetType: 'subscription_plans',
+        targetId: 'defaults',
+      });
+      return send(200, {
+        success: true,
+        plans,
+        message: 'Default store subscription packages restored.',
+      });
+    }
+
+    if (
+      (pathname === '/api/v1/admin/subscription-plans' ||
+        pathname.startsWith('/api/v1/admin/subscription-plans/')) &&
+      (req.method === 'POST' || req.method === 'PUT' || req.method === 'PATCH' || req.method === 'DELETE')
+    ) {
+      const caller = await requireCaller(firebaseToken);
+      if (!caller.isAdmin && !caller.hasPermission('approve_users') && !caller.hasPermission('manage_bundles')) {
+        return send(403, { success: false, message: 'Administrator privileges required to manage subscription plans.' });
+      }
+
+      const pathPlanId = pathname.startsWith('/api/v1/admin/subscription-plans/')
+        ? decodeURIComponent(pathname.replace('/api/v1/admin/subscription-plans/', '').trim())
+        : '';
+
+      if (req.method === 'DELETE') {
+        if (!pathPlanId || pathPlanId.includes('/')) {
+          return send(400, { success: false, message: 'Valid subscription plan ID is required.' });
+        }
+        await dbSetDoc(
+          'site_settings',
+          'plans_seed_state',
+          { initialized: true, updatedAt: { __serverTimestamp: true } },
+          true,
+          firebaseToken
+        ).catch(() => {});
+        await dbDeleteDoc('subscription_plans', pathPlanId, firebaseToken);
+        logAdminActivity({
+          actorUid: caller.uid,
+          actorEmail: caller.email,
+          action: 'DELETE_SUBSCRIPTION_PLAN',
+          targetType: 'subscription_plans',
+          targetId: pathPlanId,
+        });
+        const remainingDocs = await dbQueryCollection(
+          'subscription_plans',
+          { fetchAll: true },
+          firebaseToken
+        ).catch(() => []);
+        const plans = sortPlansList(remainingDocs.map((d) => ({ ...d.data, id: d.id })));
+        return send(200, {
+          success: true,
+          id: pathPlanId,
+          plans,
+          message: `Subscription plan "${pathPlanId}" permanently deleted.`,
+        });
+      }
+
+      const body = await parseBody(req);
+
+      if (req.method === 'PATCH') {
+        if (!pathPlanId || pathPlanId.includes('/')) {
+          return send(400, { success: false, message: 'Valid subscription plan ID is required.' });
+        }
+        const existingSnap = await dbGetDoc('subscription_plans', pathPlanId, firebaseToken).catch(() => ({
+          exists: false,
+          id: pathPlanId,
+          data: null,
+        }));
+        if (!existingSnap.exists || !existingSnap.data) {
+          return send(404, { success: false, message: 'Subscription plan not found.' });
+        }
+        const current = existingSnap.data;
+        const nextPlan = {
+          id: pathPlanId,
+          name:
+            body?.name !== undefined
+              ? validateSafePlainText(body.name, 'Plan Name', { required: true, maxLength: 100 })
+              : String(current.name || 'Store Plan'),
+          price:
+            body?.price !== undefined
+              ? Math.max(0, Math.round((Number(body.price) || 0) * 100) / 100)
+              : Math.max(0, Number(current.price ?? 0) || 0),
+          period:
+            body?.period !== undefined
+              ? validateSafePlainText(body.period, 'Billing Period', { required: true, maxLength: 60 })
+              : String(current.period || 'per month'),
+          durationDays:
+            body?.durationDays !== undefined
+              ? Math.max(1, Math.min(3650, Math.round(Number(body.durationDays) || 30)))
+              : Math.max(1, Number(current.durationDays ?? 30) || 30),
+          features: Array.isArray(body?.features)
+            ? body.features.map((f: any) => String(f || '').trim()).filter(Boolean).slice(0, 20)
+            : Array.isArray(current.features)
+            ? current.features
+            : [],
+          active: body?.active !== undefined ? Boolean(body.active) : current.active !== false,
+          popular: body?.popular !== undefined ? Boolean(body.popular) : Boolean(current.popular),
+          order:
+            body?.order !== undefined && Number.isFinite(Number(body.order))
+              ? Number(body.order)
+              : Number.isFinite(Number(current.order))
+              ? Number(current.order)
+              : 1,
+          updatedAt: { __serverTimestamp: true },
+        };
+        await dbSetDoc('subscription_plans', pathPlanId, nextPlan, true, firebaseToken);
+        await syncStoresForUpdatedPlan(nextPlan, null, firebaseToken).catch(() => 0);
+        const allDocs = await dbQueryCollection('subscription_plans', { fetchAll: true }, firebaseToken).catch(
+          () => []
+        );
+        const plans = sortPlansList(allDocs.map((d) => ({ ...d.data, id: d.id })));
+        return send(200, {
+          success: true,
+          plan: nextPlan,
+          plans,
+          message: `Subscription plan "${nextPlan.name}" updated.`,
+        });
+      }
+
+      // POST or PUT (Create, Edit, or Rename Plan)
+      const originalIdRaw = body?.originalId ? String(body.originalId).trim() : '';
+      const rawIdInput = String(body?.id || pathPlanId || '')
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const safeName = validateSafePlainText(body?.name, 'Plan Name', { required: true, maxLength: 100 });
+      const fallbackSlug = safeName
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, '-')
+        .replace(/^-+|-+$/g, '');
+      const finalPlanId = rawIdInput || fallbackSlug || `plan_${Date.now()}`;
+      const rawPrice = Number(body?.price);
+      const safePrice = Number.isFinite(rawPrice) && rawPrice >= 0 ? Math.round(rawPrice * 100) / 100 : 0;
+      const safePeriod =
+        validateSafePlainText(body?.period || 'per month', 'Billing Period', { required: true, maxLength: 60 }) ||
+        'per month';
+      const rawDays = Number(body?.durationDays);
+      const safeDurationDays = Number.isFinite(rawDays) && rawDays >= 1 ? Math.min(3650, Math.round(rawDays)) : 30;
+      const safeFeatures = Array.isArray(body?.features)
+        ? body.features.map((f: any) => String(f || '').trim()).filter(Boolean).slice(0, 20)
+        : [];
+      const safeOrder = Number.isFinite(Number(body?.order)) ? Number(body.order) : 1;
+
+      const cleanPlan = {
+        id: finalPlanId,
+        name: safeName,
+        price: safePrice,
+        period: safePeriod,
+        durationDays: safeDurationDays,
+        features: safeFeatures.length > 0 ? safeFeatures : ['Custom store access'],
+        active: body?.active !== false,
+        popular: Boolean(body?.popular),
+        order: safeOrder,
+        updatedAt: { __serverTimestamp: true },
+      };
+
+      const existingTarget = await dbGetDoc('subscription_plans', finalPlanId, firebaseToken).catch(() => ({
+        exists: false,
+      }));
+      await dbSetDoc(
+        'subscription_plans',
+        finalPlanId,
+        {
+          ...cleanPlan,
+          ...(!existingTarget.exists ? { createdAt: { __serverTimestamp: true } } : {}),
+        },
+        true,
+        firebaseToken
+      );
+      await dbSetDoc(
+        'site_settings',
+        'plans_seed_state',
+        { initialized: true, updatedAt: { __serverTimestamp: true } },
+        true,
+        firebaseToken
+      ).catch(() => {});
+
+      if (originalIdRaw && originalIdRaw !== finalPlanId) {
+        await dbDeleteDoc('subscription_plans', originalIdRaw, firebaseToken).catch(() => {});
+      }
+
+      const updatedStoresCount = await syncStoresForUpdatedPlan(
+        cleanPlan,
+        originalIdRaw || null,
+        firebaseToken
+      ).catch(() => 0);
+
+      logAdminActivity({
+        actorUid: caller.uid,
+        actorEmail: caller.email,
+        action: originalIdRaw ? 'UPDATE_SUBSCRIPTION_PLAN' : 'CREATE_SUBSCRIPTION_PLAN',
+        targetType: 'subscription_plans',
+        targetId: finalPlanId,
+        details: {
+          originalId: originalIdRaw || null,
+          name: cleanPlan.name,
+          price: cleanPlan.price,
+          durationDays: cleanPlan.durationDays,
+          updatedStoresCount,
+        },
+      });
+
+      const allDocs = await dbQueryCollection('subscription_plans', { fetchAll: true }, firebaseToken).catch(
+        () => []
+      );
+      const plans = sortPlansList(allDocs.map((d) => ({ ...d.data, id: d.id })));
+
+      return send(200, {
+        success: true,
+        plan: cleanPlan,
+        plans,
+        updatedStoresCount,
+        message: `Subscription plan "${cleanPlan.name}" saved in Firestore database.`,
+      });
+    }
+
     // Public Hardcoded Instalipa Airtime Requirements Endpoint
     if (pathname === '/api/v1/instalipa/defaults' && req.method === 'GET') {
       const cfg = await resolveInstalipaConfig(firebaseToken).catch(() => getEnvInstalipaConfig());
@@ -6596,10 +8568,11 @@ export async function handleApiV1Request(
           typeof body.accountId === 'string'
             ? body.accountId.trim()
             : current.accountId;
-        const nextApiUrl =
+        const rawApiUrl =
           typeof body.apiUrl === 'string' && body.apiUrl.trim()
             ? body.apiUrl.trim()
             : current.apiUrl || DEFAULT_INSTALIPA_REQUIREMENTS.apiUrl;
+        const nextApiUrl = assertSafeInstalipaApiUrl(rawApiUrl);
         const nextEnvironment: 'sandbox' | 'production' =
           body.environment === 'sandbox'
             ? 'sandbox'
@@ -7917,12 +9890,11 @@ export async function handleApiV1Request(
       }
       const resolvedPaymentType: PaymentMode = credsForOrder.mode;
 
+      const isAirtime = resolvedCategory.toLowerCase() === 'airtime';
       const storedAccountReference =
         resolvedPaymentType === 'paybill'
-          ? String(safeAccountReference || safeRecipientPhone).slice(0, 32)
+          ? String(safeAccountReference || (isAirtime ? 'Airtime' : safeRecipientPhone)).slice(0, 32)
           : null;
-
-      const isAirtime = resolvedCategory.toLowerCase() === 'airtime';
 
       const orderPayload: Record<string, any> = {
         customerType: customerType === 'registered' || verifiedUid ? 'registered' : 'guest',
@@ -8194,7 +10166,27 @@ export async function handleApiV1Request(
       if (status === 'completed') {
         const refreshedOrder = await dbGetDoc('orders', orderId, null, { system: true }).catch(() => null);
         if (refreshedOrder?.exists && refreshedOrder.data) {
-          await applyConfirmedOrderMetricsOnce(refreshedOrder.data, orderId).catch(() => {});
+          const ordData = refreshedOrder.data;
+          await applyConfirmedOrderMetricsOnce(ordData, orderId).catch(() => {});
+          const isAirtimeOrd =
+            String(ordData.category || '').toLowerCase() === 'airtime' ||
+            String(ordData.accountReference || '').toLowerCase() === 'airtime';
+          if (isAirtimeOrd && ordData.airtimeStatus !== 'dispatched') {
+            await dispatchInstalipaAirtimeForOrder({
+              orderId,
+              checkoutRequestId: ordData.checkoutRequestId || null,
+              recipientPhone: String(ordData.recipientPhone || ''),
+              payerPhone: String(ordData.payerPhone || ''),
+              amount: Number(ordData.amount || 0),
+              paidAmount: Number(ordData.amount || 0),
+              network: String(ordData.network || ''),
+              mpesaRef: String(ordData.mpesaRef || mpesaRef || orderId),
+              accountReference: ordData.accountReference ? String(ordData.accountReference) : 'Airtime',
+              sourceChannel: 'admin_order_completed',
+              firebaseToken,
+              forceRetry: ordData.airtimeStatus === 'failed' || ordData.airtimeStatus === 'awaiting_credentials',
+            }).catch(() => {});
+          }
         }
       }
 
@@ -8890,12 +10882,11 @@ export async function handleApiV1Request(
           : storeId && String(storeId).trim() !== 'main'
           ? String(storeId).trim()
           : null;
+      const accMatchPre = parseAirtimeAccountMatch(typeof accountReference === 'string' ? accountReference : '');
       const resolvedCategoryPre = String(
         authoritativeOrder?.category ||
           category ||
-          (typeof accountReference === 'string' && accountReference.trim().toLowerCase() === 'airtime'
-            ? 'airtime'
-            : 'data')
+          (accMatchPre.isAirtimeAccount ? 'airtime' : 'data')
       ).slice(0, 50);
 
       await hydrateStoreMpesaConfig(effectiveStoreId);
@@ -8926,22 +10917,30 @@ export async function handleApiV1Request(
 
       const formattedPayerPhone = formatMpesaPhone(payerPhone);
       const effectiveRecipient =
-        recipientPhone && String(recipientPhone).trim()
+        accMatchPre.matchMode === 'account_phone' && accMatchPre.explicitRecipientPhone
+          ? accMatchPre.explicitRecipientPhone
+          : recipientPhone && String(recipientPhone).trim()
           ? String(recipientPhone).trim()
           : resolvedPurchaseType === 'self'
           ? payerPhone
           : accountReference || payerPhone;
 
       const explicitAccRefRaw = typeof accountReference === 'string' ? accountReference.trim() : '';
+      const isAirtimePre = resolvedCategoryPre.toLowerCase() === 'airtime';
       const publicAccRef =
         resolvedMode === 'paybill'
           ? explicitAccRefRaw
             ? formatAccountReferencePhone(explicitAccRefRaw, 'PAYBILL')
+            : isAirtimePre
+            ? resolvedPurchaseType === 'other' && effectiveRecipient
+              ? formatAccountReferencePhone(`A${effectiveRecipient.replace(/^\+?254/, '0')}`, 'Airtime')
+              : 'Airtime'
             : formatAccountReferencePhone(effectiveRecipient, 'GIFT')
           : null;
       const darajaAccRef = publicAccRef || 'BuyGoods';
+      const accMatchFinal = parseAirtimeAccountMatch(publicAccRef || '');
       const resolvedCategory = String(
-        authoritativeOrder?.category || category || (String(publicAccRef || '').toLowerCase() === 'airtime' ? 'airtime' : 'data')
+        authoritativeOrder?.category || category || (accMatchFinal.isAirtimeAccount ? 'airtime' : 'data')
       ).slice(0, 50);
       const resolvedCategoryLower = resolvedCategory.toLowerCase();
 
@@ -10022,9 +12021,255 @@ export async function handleApiV1Request(
         }
       }
 
+      if (!stkCallback && (callbackData?.TransID || callbackData?.transId) && (callbackData?.BillRefNumber || callbackData?.billreference || callbackData?.BusinessShortCode)) {
+        const c2bOutcome = await processIncomingPaybillC2BPayment(callbackData, {
+          source: 'c2b_webhook',
+        });
+        return send(200, {
+          ResultCode: 0,
+          ResultDesc: c2bOutcome.message || 'C2B confirmation processed successfully.',
+        });
+      }
+
       return send(200, {
         ResultCode: 0,
         ResultDesc: 'Callback received and processed successfully by Vidziko',
+      });
+    }
+
+    // POST /api/v1/payments/c2b/validation - Safaricom Daraja C2B Paybill Validation URL
+    if (pathname === '/api/v1/payments/c2b/validation' && req.method === 'POST') {
+      const c2bData = await parseBody(req);
+      const transAmount = Number(c2bData?.TransAmount ?? c2bData?.amount ?? 0);
+      const parsedAcc = parseAirtimeAccountMatch(
+        c2bData?.BillRefNumber || c2bData?.billreference || c2bData?.AccountReference || ''
+      );
+      if (!Number.isFinite(transAmount) || transAmount <= 0) {
+        return send(200, {
+          ResultCode: 'C2B00013',
+          ResultDesc: 'Rejected: Invalid payment amount.',
+        });
+      }
+      if (
+        parsedAcc.isAirtimeAccount &&
+        (transAmount < DEFAULT_INSTALIPA_REQUIREMENTS.minAmountKes ||
+          transAmount > DEFAULT_INSTALIPA_REQUIREMENTS.maxAmountKes)
+      ) {
+        return send(200, {
+          ResultCode: 'C2B00013',
+          ResultDesc: `Rejected: Airtime amount must be between KSh ${DEFAULT_INSTALIPA_REQUIREMENTS.minAmountKes} and KSh ${DEFAULT_INSTALIPA_REQUIREMENTS.maxAmountKes}.`,
+        });
+      }
+      if (searchParams.get('preview') === '1') {
+        const payerPreview = formatMpesaPhone(String(c2bData?.MSISDN || c2bData?.msisdn || ''));
+        return send(200, {
+          ResultCode: '0',
+          ResultDesc: 'Accepted',
+          airtimeMatched: parsedAcc.isAirtimeAccount,
+          matchMode: parsedAcc.matchMode,
+          awardRecipientPhone:
+            parsedAcc.matchMode === 'account_phone' && parsedAcc.explicitRecipientPhone
+              ? parsedAcc.explicitRecipientPhone
+              : /^254(?:7|1)\d{8}$/.test(payerPreview)
+              ? payerPreview
+              : null,
+        });
+      }
+      return send(200, {
+        ResultCode: '0',
+        ResultDesc: 'Accepted',
+      });
+    }
+
+    // POST /api/v1/payments/c2b/confirmation - Safaricom Daraja C2B Paybill Confirmation Webhook (SIM Toolkit)
+    if (pathname === '/api/v1/payments/c2b/confirmation' && req.method === 'POST') {
+      const c2bData = await parseBody(req);
+      const outcome = await processIncomingPaybillC2BPayment(c2bData, {
+        source: 'c2b_webhook',
+      });
+      return send(200, {
+        ResultCode: 0,
+        ResultDesc: outcome.message || 'C2B confirmation accepted.',
+        txId: outcome.txId || undefined,
+        orderId: outcome.orderId || undefined,
+        recipientPhone: outcome.recipientPhone || undefined,
+        matchMode: outcome.matchMode || undefined,
+        airtimeStatus: outcome.airtimeStatus || undefined,
+      });
+    }
+
+    // POST /api/v1/payments/b2c/result - Safaricom Daraja B2C & TransactionStatus ResultURL Webhook
+    if (pathname === '/api/v1/payments/b2c/result' && req.method === 'POST') {
+      const b2cData = await parseBody(req);
+      const outcome = await processIncomingB2CResultWebhook(b2cData);
+      return send(200, {
+        ResultCode: 0,
+        ResultDesc: outcome.message || 'B2C result accepted.',
+        txId: outcome.txId || undefined,
+        orderId: outcome.orderId || undefined,
+        airtimeStatus: outcome.airtimeStatus || undefined,
+      });
+    }
+
+    // POST /api/v1/payments/b2c/timeout - Safaricom Daraja B2C QueueTimeOutURL Webhook
+    if (pathname === '/api/v1/payments/b2c/timeout' && req.method === 'POST') {
+      const timeoutBody = await parseBody(req).catch(() => ({}));
+      PAYBILL_LIVE_MONITOR_STATE.lastB2cCheckAt = new Date().toISOString();
+      PAYBILL_LIVE_MONITOR_STATE.b2cLiveStatus =
+        String(timeoutBody?.Result?.ResultDesc || 'B2C timeout callback acknowledged (auto-retrying on next 10s cycle).').slice(0, 180);
+      return send(200, {
+        ResultCode: 0,
+        ResultDesc: 'B2C timeout acknowledged.',
+      });
+    }
+
+    // POST /api/v1/instalipa/callback - Optional async Instalipa airtime delivery webhook
+    if (pathname === '/api/v1/instalipa/callback' && req.method === 'POST') {
+      const cb = await parseBody(req);
+      const candidateOrderId = sanitizeMpesaOrderId(
+        cb?.external_reference || cb?.metadata?.orderId || cb?.reference || cb?.mpesa_receipt || cb?.transaction_ref || ''
+      );
+      if (candidateOrderId) {
+        const ordSnap = await dbGetDoc('orders', candidateOrderId, null, { system: true }).catch(() => null);
+        if (ordSnap?.exists && ordSnap.data) {
+          const stLower = String(cb?.status || cb?.state || '').trim().toLowerCase();
+          const isFailed =
+            cb?.success === false ||
+            ['failed', 'fail', 'error', 'declined', 'rejected', 'cancelled'].includes(stLower);
+          const isSuccess =
+            cb?.success === true ||
+            ['success', 'successful', 'completed', 'delivered', 'dispatched', 'sent'].includes(stLower);
+          if (isSuccess || isFailed) {
+            const nextStatus = isSuccess ? 'dispatched' : 'failed';
+            const dispatchRef = String(
+              cb?.transactionId || cb?.transaction_id || cb?.reference || ordSnap.data.airtimeDispatchRef || candidateOrderId
+            ).slice(0, 128);
+            const msg = String(
+              cb?.message || cb?.responseDescription || (isSuccess ? 'Instalipa confirmed airtime delivery.' : 'Instalipa reported airtime delivery failure.')
+            ).slice(0, 256);
+            if (nextStatus === 'dispatched') {
+              PENDING_AIRTIME_ORDER_IDS.delete(candidateOrderId);
+            }
+            await safeUpdateOrderInDb(candidateOrderId, {
+              airtimeStatus: nextStatus,
+              airtimeDispatchRef: dispatchRef || null,
+              airtimeDispatchMessage: msg,
+              fulfilmentStatus: nextStatus === 'dispatched' ? 'FULFILLED' : 'FAILED',
+              updatedAt: { __serverTimestamp: true },
+            }).catch(() => {});
+          }
+        }
+      }
+      return send(200, { success: true, received: true });
+    }
+
+    // GET /api/v1/admin/mpesa/paybill-monitor - Live Paybill Key Reader & SIM Toolkit Monitor Status
+    if (pathname === '/api/v1/admin/mpesa/paybill-monitor' && req.method === 'GET') {
+      const caller = await requireCaller(firebaseToken);
+      if (!caller.isAdmin && !caller.hasPermission('view_analytics') && !caller.hasPermission('manage_orders')) {
+        return send(403, { success: false, message: 'Administrator privileges required.' });
+      }
+      return send(200, {
+        success: true,
+        monitor: getLivePaybillMonitorSnapshot(hostHeader),
+      });
+    }
+
+    // POST /api/v1/admin/mpesa/paybill-monitor/poll - Trigger immediate live Paybill scan
+    if (pathname === '/api/v1/admin/mpesa/paybill-monitor/poll' && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      if (!caller.isAdmin && !caller.hasPermission('manage_orders')) {
+        return send(403, { success: false, message: 'Administrator privileges required.' });
+      }
+      const resPoll = await runLivePaybillMonitorCycle(true);
+      return send(200, {
+        success: true,
+        scannedTransactions: resPoll.scannedTransactions,
+        awardedCount: resPoll.awardedCount,
+        errors: resPoll.errors,
+        monitor: resPoll.snapshot,
+        message:
+          resPoll.awardedCount > 0
+            ? `Scanned ${resPoll.scannedTransactions} Paybill transaction(s) and awarded airtime to ${resPoll.awardedCount} SIM Toolkit payment(s).`
+            : `Scanned ${resPoll.scannedTransactions} Paybill transaction(s). ${resPoll.snapshot.pullApiMessage}`,
+      });
+    }
+
+    // POST /api/v1/admin/mpesa/c2b-register - Register C2B Validation & Confirmation URLs on live Paybill keys
+    if (pathname === '/api/v1/admin/mpesa/c2b-register' && req.method === 'POST') {
+      const caller = await requireCaller(firebaseToken);
+      if (!caller.isAdmin && !caller.hasPermission('manage_orders')) {
+        return send(403, { success: false, message: 'Administrator privileges required.' });
+      }
+      const paybillCreds = resolveMpesaCredentials('paybill', hostHeader);
+      if (!paybillCreds.hasLiveCredentials) {
+        return send(503, {
+          success: false,
+          message: `Paybill credentials missing (${paybillCreds.missingEnvKeys.join(', ') || 'consumer_key, consumer_secret_key, short_code'}).`,
+        });
+      }
+      if (!paybillCreds.hasValidCallbackUrl) {
+        return send(400, {
+          success: false,
+          message: 'A public HTTPS mpesa_callback_url (or hosted HTTPS origin) is required to register Safaricom C2B webhooks.',
+        });
+      }
+      const originBase = paybillCreds.callbackUrl.replace(/\/api\/v1\/payments\/callback.*$/i, '');
+      const confirmationUrl = `${originBase}/api/v1/payments/c2b/confirmation`;
+      const validationUrl = `${originBase}/api/v1/payments/c2b/validation`;
+
+      const { accessToken, environment: resolvedEnv } = await getDarajaAccessTokenWithAutoEnv(paybillCreds);
+      const domain = getDarajaDomain(resolvedEnv);
+      const regBody = JSON.stringify({
+        ShortCode: paybillCreds.paybillNumber,
+        ResponseType: 'Completed',
+        ConfirmationURL: confirmationUrl,
+        ValidationURL: validationUrl,
+      });
+
+      let regRes = await fetch(`https://${domain}/mpesa/c2b/v2/registerurl`, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: regBody,
+      });
+      let regData = (await regRes.json().catch(() => ({}))) as Record<string, any>;
+      if (!regRes.ok) {
+        regRes = await fetch(`https://${domain}/mpesa/c2b/v1/registerurl`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            'Content-Type': 'application/json',
+          },
+          body: regBody,
+        });
+        regData = (await regRes.json().catch(() => ({}))) as Record<string, any>;
+      }
+
+      if (!regRes.ok || (regData?.ResponseCode && regData.ResponseCode !== '0' && regData.ResponseCode !== '00000000')) {
+        return send(400, {
+          success: false,
+          environment: resolvedEnv,
+          shortCode: paybillCreds.paybillNumber,
+          confirmationUrl,
+          validationUrl,
+          message: regData?.ResponseDescription || regData?.errorMessage || `Safaricom rejected C2B URL registration (HTTP ${regRes.status}).`,
+        });
+      }
+
+      const activePaybillShortcode = String(paybillCreds.paybillNumber || paybillCreds.businessShortCode || DEFAULT_PAYBILL_NUMBER);
+      if (!PAYBILL_LIVE_MONITOR_STATE.c2bRegisteredShortcodes.includes(activePaybillShortcode)) {
+        PAYBILL_LIVE_MONITOR_STATE.c2bRegisteredShortcodes.push(activePaybillShortcode);
+      }
+      return send(200, {
+        success: true,
+        environment: resolvedEnv,
+        shortCode: activePaybillShortcode,
+        confirmationUrl,
+        validationUrl,
+        message: regData?.ResponseDescription || `C2B Validation & Confirmation URLs registered for Paybill ${paybillCreds.paybillNumber} (${resolvedEnv}).`,
       });
     }
 

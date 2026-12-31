@@ -699,6 +699,92 @@ export async function apiDispatchAirtime(orderId: string): Promise<{
   );
 }
 
+export interface PaybillMonitorEventItem {
+  txId: string;
+  shortCode: string;
+  accountReference: string;
+  msisdn: string;
+  maskedPhone: string;
+  amount: number;
+  network: string;
+  source: 'c2b_webhook' | 'pull_api_background' | 'manual_poll' | 'b2c_webhook' | 'b2c_reconcile';
+  status: string;
+  airtimeStatus?: string;
+  airtimeDispatchRef?: string | null;
+  detectedAt: string;
+  message: string;
+}
+
+export interface PaybillMonitorSnapshot {
+  active: boolean;
+  pollIntervalMs: number;
+  lastPollAt: string | null;
+  lastSuccessAt: string | null;
+  lastB2cCheckAt?: string | null;
+  lastError: string | null;
+  pollCount: number;
+  pullApiSupported: boolean | null;
+  pullApiMessage: string;
+  b2cLiveStatus?: string;
+  pendingPaymentsChecked?: number;
+  c2bRegisteredShortcodes: string[];
+  totalScannedTx: number;
+  totalAirtimeAwarded: number;
+  pendingAirtimeQueueSize: number;
+  configuredTargetsCount: number;
+  targets: Array<{
+    source: 'system' | 'store';
+    storeId: string | null;
+    shortCode: string;
+    environment: 'sandbox' | 'production';
+    hasValidCallbackUrl: boolean;
+  }>;
+  recentEvents: PaybillMonitorEventItem[];
+}
+
+export async function apiAdminGetPaybillMonitor(): Promise<{
+  success: boolean;
+  monitor: PaybillMonitorSnapshot;
+}> {
+  return requestJson('/api/v1/admin/mpesa/paybill-monitor', { method: 'GET' }, true);
+}
+
+export async function apiAdminPollPaybillNow(): Promise<{
+  success: boolean;
+  scannedTransactions: number;
+  awardedCount: number;
+  errors: string[];
+  monitor: PaybillMonitorSnapshot;
+  message: string;
+}> {
+  return requestJson(
+    '/api/v1/admin/mpesa/paybill-monitor/poll',
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+    true
+  );
+}
+
+export async function apiAdminRegisterC2BUrls(): Promise<{
+  success: boolean;
+  environment?: string;
+  shortCode?: string;
+  confirmationUrl?: string;
+  validationUrl?: string;
+  message: string;
+}> {
+  return requestJson(
+    '/api/v1/admin/mpesa/c2b-register',
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+    true
+  );
+}
+
 export async function apiSyncCurrentUser(payload: {
   email?: string | null;
   displayName?: string | null;
@@ -1536,3 +1622,87 @@ export async function apiTestStoreCredentials(payload: {
     true
   );
 }
+
+export async function apiGetSubscriptionPlans(activeOnly = false): Promise<import('../types').SubscriptionPlanItem[]> {
+  const qs = activeOnly ? '?activeOnly=true' : '';
+  const res = await requestJson<{
+    success: boolean;
+    plans?: import('../types').SubscriptionPlanItem[];
+  }>(`/api/v1/subscription-plans${qs}`, { method: 'GET' }, false);
+  return Array.isArray(res?.plans) ? res.plans : [];
+}
+
+export async function apiSaveSubscriptionPlan(
+  plan: import('../types').SubscriptionPlanItem & { originalId?: string }
+): Promise<{
+  success: boolean;
+  plan: import('../types').SubscriptionPlanItem;
+  plans: import('../types').SubscriptionPlanItem[];
+  updatedStoresCount?: number;
+  message?: string;
+}> {
+  const targetId = plan.originalId || plan.id;
+  if (targetId) {
+    return requestJson(
+      `/api/v1/admin/subscription-plans/${encodeURIComponent(targetId)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(plan),
+      },
+      true
+    );
+  }
+  return requestJson(
+    '/api/v1/admin/subscription-plans',
+    {
+      method: 'POST',
+      body: JSON.stringify(plan),
+    },
+    true
+  );
+}
+
+export async function apiPatchSubscriptionPlan(
+  planId: string,
+  updates: Partial<import('../types').SubscriptionPlanItem>
+): Promise<{
+  success: boolean;
+  plan: import('../types').SubscriptionPlanItem;
+  plans: import('../types').SubscriptionPlanItem[];
+  message?: string;
+}> {
+  return requestJson(
+    `/api/v1/admin/subscription-plans/${encodeURIComponent(planId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(updates),
+    },
+    true
+  );
+}
+
+export async function apiDeleteSubscriptionPlan(planId: string): Promise<{
+  success: boolean;
+  id: string;
+  plans: import('../types').SubscriptionPlanItem[];
+  message?: string;
+}> {
+  return requestJson(
+    `/api/v1/admin/subscription-plans/${encodeURIComponent(planId)}`,
+    { method: 'DELETE' },
+    true
+  );
+}
+
+export async function apiRestoreDefaultSubscriptionPlans(): Promise<{
+  success: boolean;
+  plans: import('../types').SubscriptionPlanItem[];
+  message?: string;
+}> {
+  return requestJson(
+    '/api/v1/admin/subscription-plans/restore-defaults',
+    { method: 'POST', body: JSON.stringify({}) },
+    true
+  );
+}
+

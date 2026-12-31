@@ -22,7 +22,7 @@ import {
   Eye,
   EyeOff
 } from 'lucide-react';
-import { ManualPaymentType, StoreSubscriptionPlan, SubscriptionPlanItem, DEFAULT_SUBSCRIPTION_PLANS } from '../types';
+import { ManualPaymentType, StoreSubscriptionPlan, SubscriptionPlanItem } from '../types';
 import { apiDeleteDoc, apiGetOrder, apiQueryCollection, apiSendEmailOtp, apiSendStoreDocumentsEmail, apiSetDoc, getBackendAuthHeaders, resolveApiUrl, SERVER_TIMESTAMP_SENTINEL } from '../lib/backendApi';
 import { validateHarshPassword, getBrokenPasswordStrength } from '../lib/passwordPolicy';
 import { cleanFirestoreData } from '../lib/firebase';
@@ -148,13 +148,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
     resetPasswordWithOtp,
     signUpWithEmail,
   } = useAuth();
-  const { stores, createStore, activateStoreSubscription, setActiveStoreSlug, subscriptionPlans, checkIdentityAvailability, createOrder, updateOrderStatus, promoteOrderId } = useData();
+  const { stores, createStore, activateStoreSubscription, setActiveStoreSlug, subscriptionPlans, subscriptionPlansLoaded, checkIdentityAvailability, createOrder, updateOrderStatus, promoteOrderId } = useData();
 
-  // Active plans configured by admin (falling back to standard defaults if empty)
-  const activePlans: SubscriptionPlanItem[] =
-    subscriptionPlans && subscriptionPlans.length > 0
-      ? subscriptionPlans.filter((p) => p.active !== false)
-      : DEFAULT_SUBSCRIPTION_PLANS;
+  // Active plans configured dynamically by admin
+  const activePlans: SubscriptionPlanItem[] = (subscriptionPlans || []).filter((p) => p.active !== false);
 
   // Mode: 'signin' | 'signup' | 'forgot_password'
   const [mode, setMode] = useState<'signin' | 'signup' | 'forgot_password'>(initialMode);
@@ -217,7 +214,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
   const [sendingStoreDocsEmail, setSendingStoreDocsEmail] = useState(false);
   const [storeDocsEmailedTo, setStoreDocsEmailedTo] = useState<string>('');
 
-  const [selectedPlan, setSelectedPlan] = useState<StoreSubscriptionPlan>('starter');
+  const [selectedPlan, setSelectedPlan] = useState<StoreSubscriptionPlan>('');
   const [subPhone, setSubPhone] = useState('');
   const [subPaymentStatus, setSubPaymentStatus] = useState<'idle' | 'initiating' | 'waiting' | 'success'>('idle');
   const [subTimer, setSubTimer] = useState(180);
@@ -225,6 +222,14 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
   const [subCheckoutRequestId, setSubCheckoutRequestId] = useState('');
   const [subLiveGateway, setSubLiveGateway] = useState(false);
   const [paybillDisplayNumber, setPaybillDisplayNumber] = useState('1446558');
+
+  useEffect(() => {
+    if (activePlans.length === 0) return;
+    if (!selectedPlan || !activePlans.some((p) => p.id === selectedPlan)) {
+      const preferred = activePlans.find((p) => p.popular) || activePlans[0];
+      if (preferred?.id) setSelectedPlan(preferred.id);
+    }
+  }, [activePlans, selectedPlan]);
 
   useEffect(() => {
     let active = true;
@@ -821,8 +826,8 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
   const selectedPlanObj =
     activePlans.find((p) => p.id === selectedPlan) ||
     activePlans[0] ||
-    DEFAULT_SUBSCRIPTION_PLANS[0];
-  const isSelectedPlanFree = Number(selectedPlanObj?.price ?? 0) <= 0;
+    null;
+  const isSelectedPlanFree = Boolean(selectedPlanObj && Number(selectedPlanObj.price ?? 0) <= 0);
 
   // Helper to find store strictly registered to a specific user email or UID
   const findRegisteredStore = async (userUid?: string, userEmail?: string | null) => {
@@ -1476,7 +1481,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
 
   // 5. Store Owner Subscription Payment & Provisioning
   const handleInitiateSubscriptionPayment = async () => {
-    const planInfo = activePlans.find((p) => p.id === selectedPlan) || activePlans[0] || DEFAULT_SUBSCRIPTION_PLANS[0];
+    const planInfo = activePlans.find((p) => p.id === selectedPlan) || activePlans[0];
+    if (!planInfo) {
+      setError('No active store subscription package is available. Please contact the administrator.');
+      return;
+    }
     const planFee = Number(planInfo.price ?? 0);
     const isFreePlan = planFee <= 0;
 
@@ -2893,61 +2902,73 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
             {signupStep === 'subscription' && (
               <div>
                 <p style={{ fontSize: '12px', color: '#666', marginBottom: '12px' }}>
-                  {isSelectedPlanFree
-                    ? 'Free plan selected — no payment is required. Click Create Store below to launch your store.'
-                    : 'Choose your monthly subscription plan to activate your store:'}
+                  {!selectedPlanObj
+                    ? 'Select an available store subscription package:'
+                    : isSelectedPlanFree
+                      ? 'Free plan selected — no payment is required. Click Create Store below to launch your store.'
+                      : 'Choose your subscription package to activate your store:'}
                 </p>
 
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '15px' }}>
-                  {activePlans.map((plan) => {
-                    const isSelected = selectedPlanObj?.id === plan.id;
-                    const planIsFree = Number(plan.price) <= 0;
-                    return (
-                      <div
-                        key={plan.id}
-                        onClick={() => {
-                          setSelectedPlan(plan.id);
-                          setError(null);
-                        }}
-                        style={{
-                          padding: '12px',
-                          borderRadius: '8px',
-                          border: isSelected ? '2px solid #0a9f35' : '1px solid #ddd',
-                          backgroundColor: isSelected ? '#f0fdf4' : '#fff',
-                          cursor: 'pointer',
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          position: 'relative',
-                        }}
-                      >
-                        <div style={{ paddingRight: '10px' }}>
-                          <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
-                            <span style={{ fontWeight: 'bold', fontSize: '14px', color: '#111' }}>{plan.name}</span>
-                            {plan.popular && (
-                              <span style={{ fontSize: '10px', fontWeight: 'bold', backgroundColor: '#fef3c7', color: '#92400e', padding: '1px 6px', borderRadius: '4px' }}>
-                                Popular
-                              </span>
-                            )}
+                {!subscriptionPlansLoaded && activePlans.length === 0 ? (
+                  <div style={{ padding: '16px', textAlign: 'center', fontSize: '12px', color: '#6b7280', border: '1px solid #e5e7eb', borderRadius: '8px', marginBottom: '15px' }}>
+                    Loading available subscription packages...
+                  </div>
+                ) : activePlans.length === 0 ? (
+                  <div style={{ padding: '14px', textAlign: 'center', fontSize: '12px', color: '#991b1b', backgroundColor: '#fef2f2', border: '1px solid #fecaca', borderRadius: '8px', marginBottom: '15px', fontWeight: 600 }}>
+                    No active store subscription packages are currently offered. Please contact the administrator.
+                  </div>
+                ) : (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', marginBottom: '15px' }}>
+                    {activePlans.map((plan) => {
+                      const isSelected = selectedPlanObj?.id === plan.id;
+                      const planIsFree = Number(plan.price) <= 0;
+                      return (
+                        <div
+                          key={plan.id}
+                          onClick={() => {
+                            setSelectedPlan(plan.id);
+                            setError(null);
+                          }}
+                          style={{
+                            padding: '12px',
+                            borderRadius: '8px',
+                            border: isSelected ? '2px solid #0a9f35' : '1px solid #ddd',
+                            backgroundColor: isSelected ? '#f0fdf4' : '#fff',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            position: 'relative',
+                          }}
+                        >
+                          <div style={{ paddingRight: '10px' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                              <span style={{ fontWeight: 'bold', fontSize: '14px', color: '#111' }}>{plan.name}</span>
+                              {plan.popular && (
+                                <span style={{ fontSize: '10px', fontWeight: 'bold', backgroundColor: '#fef3c7', color: '#92400e', padding: '1px 6px', borderRadius: '4px' }}>
+                                  Popular
+                                </span>
+                              )}
+                            </div>
+                            <div style={{ fontSize: '11px', color: '#666', marginTop: '3px', lineHeight: 1.4 }}>
+                              {plan.features?.join(' • ')}
+                            </div>
                           </div>
-                          <div style={{ fontSize: '11px', color: '#666', marginTop: '3px', lineHeight: 1.4 }}>
-                            {plan.features?.join(' • ')}
+                          <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                            <div style={{ fontWeight: 900, fontSize: '15px', color: '#0a9f35' }}>
+                              {planIsFree ? 'FREE (KSh 0)' : `KSh ${Number(plan.price ?? 0).toLocaleString()}`}
+                            </div>
+                            <div style={{ fontSize: '10px', color: '#777' }}>
+                              {plan.period} ({plan.durationDays || 30} days)
+                            </div>
                           </div>
                         </div>
-                        <div style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
-                          <div style={{ fontWeight: 900, fontSize: '15px', color: '#0a9f35' }}>
-                            {planIsFree ? 'FREE (KSh 0)' : `KSh ${plan.price.toLocaleString()}`}
-                          </div>
-                          <div style={{ fontSize: '10px', color: '#777' }}>
-                            {plan.period} ({plan.durationDays || 30} days)
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
 
-                {!isSelectedPlanFree && (
+                {selectedPlanObj && !isSelectedPlanFree && (
                   <div style={{ marginBottom: '15px' }}>
                     <div
                       style={{
@@ -3087,28 +3108,30 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                   <button
                     type="button"
                     onClick={handleInitiateSubscriptionPayment}
-                    disabled={loading || subPaymentStatus === 'initiating' || subPaymentStatus === 'waiting'}
+                    disabled={!selectedPlanObj || loading || subPaymentStatus === 'initiating' || subPaymentStatus === 'waiting'}
                     style={{
                       flex: 2,
                       padding: '10px',
-                      backgroundColor: '#0a9f35',
+                      backgroundColor: !selectedPlanObj ? '#9ca3af' : '#0a9f35',
                       border: 'none',
                       color: 'white',
                       fontSize: '14px',
                       fontWeight: 'bold',
                       borderRadius: '4px',
-                      cursor: loading || subPaymentStatus === 'initiating' || subPaymentStatus === 'waiting' ? 'not-allowed' : 'pointer',
+                      cursor: !selectedPlanObj || loading || subPaymentStatus === 'initiating' || subPaymentStatus === 'waiting' ? 'not-allowed' : 'pointer',
                     }}
                   >
-                    {isSelectedPlanFree
-                      ? subPaymentStatus === 'initiating'
-                        ? 'Creating Store...'
-                        : 'Create Store'
-                      : subPaymentStatus === 'waiting'
-                        ? 'Verifying Payment...'
-                        : subPaymentStatus === 'initiating'
-                          ? 'Initiating Payment...'
-                          : `Pay KSh ${Number(selectedPlanObj?.price ?? 1000).toLocaleString()} & Activate Store`}
+                    {!selectedPlanObj
+                      ? 'Unavailable'
+                      : isSelectedPlanFree
+                        ? subPaymentStatus === 'initiating'
+                          ? 'Creating Store...'
+                          : 'Create Store'
+                        : subPaymentStatus === 'waiting'
+                          ? 'Verifying Payment...'
+                          : subPaymentStatus === 'initiating'
+                            ? 'Initiating Payment...'
+                            : `Pay KSh ${Number(selectedPlanObj?.price ?? 0).toLocaleString()} & Activate Store`}
                   </button>
                 </div>
               </div>
@@ -3541,7 +3564,11 @@ export const AuthModal: React.FC<AuthModalProps> = ({ isOpen, initialMode = 'sig
                       type="button"
                       disabled={sendingStoreDocsEmail}
                       onClick={() => {
-                        const matched = activePlans.find((p) => p.id === selectedPlan) || activePlans[0] || DEFAULT_SUBSCRIPTION_PLANS[0];
+                        const matched = activePlans.find((p) => p.id === selectedPlan) || activePlans[0] || {
+                          id: selectedPlan || 'custom',
+                          name: storeDetailsDoc?.planName || 'Store Subscription',
+                          durationDays: 30,
+                        };
                         dispatchCreatedStoreDocumentsEmail({
                           storeId: createdStoreDocId,
                           storeSlug: createdStoreSlug,

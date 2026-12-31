@@ -100,6 +100,12 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
   const [activeLiveGateway, setActiveLiveGateway] = useState<boolean>(false);
   const [activePaymentMethodType, setActivePaymentMethodType] = useState<'till' | 'paybill'>(initialMode === 'other' ? 'paybill' : 'till');
   const [activeAccountReference, setActiveAccountReference] = useState<string>('');
+  const [airtimeDeliveryInfo, setAirtimeDeliveryInfo] = useState<{
+    airtimeStatus?: string | null;
+    airtimeDispatchRef?: string | null;
+    airtimeDispatchMessage?: string | null;
+    airtimeDispatchedAmount?: number | null;
+  } | null>(null);
   const [tillDisplayNumber, setTillDisplayNumber] = useState<string>('4979027');
   const [paybillDisplayNumber, setPaybillDisplayNumber] = useState<string>('1446558');
   const [storeCapabilities, setStoreCapabilities] = useState<StoreMpesaCapabilities | null>(null);
@@ -157,6 +163,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     setFailureDetail('');
     setMpesaReceiptNo('');
     setActiveCheckoutRequestId('');
+    setAirtimeDeliveryInfo(null);
 
     const savedSelf = readRememberedPhone(REMEMBER_SELF_ENABLED_KEY, REMEMBER_SELF_PHONE_KEY);
     setRememberSelfPhone(savedSelf.enabled);
@@ -226,10 +233,22 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           mpesaRef?: string;
           failureMessage?: string;
           callbackConfirmed?: boolean;
+          airtimeStatus?: string | null;
+          airtimeDispatchRef?: string | null;
+          airtimeDispatchMessage?: string | null;
+          airtimeDispatchedAmount?: number | null;
         }>(createdOrderId, activeCheckoutRequestId || undefined).catch(() => null);
 
         if (isMounted && orderSnap?.exists && orderSnap.order) {
           const ordStatus = orderSnap.order.status;
+          if (orderSnap.order.airtimeStatus) {
+            setAirtimeDeliveryInfo({
+              airtimeStatus: orderSnap.order.airtimeStatus,
+              airtimeDispatchRef: orderSnap.order.airtimeDispatchRef || null,
+              airtimeDispatchMessage: orderSnap.order.airtimeDispatchMessage || null,
+              airtimeDispatchedAmount: orderSnap.order.airtimeDispatchedAmount ?? null,
+            });
+          }
           if (ordStatus === 'completed' && orderSnap.order.mpesaRef) {
             const realOrderId = orderSnap.order.id || orderSnap.order.mpesaRef;
             setMpesaReceiptNo(orderSnap.order.mpesaRef);
@@ -271,6 +290,14 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
 
           if (data.status === 'completed' && data.callbackConfirmed && data.mpesaRef) {
             if (isMounted) {
+              if (data.airtimeStatus) {
+                setAirtimeDeliveryInfo({
+                  airtimeStatus: data.airtimeStatus,
+                  airtimeDispatchRef: data.airtimeDispatchRef || null,
+                  airtimeDispatchMessage: data.airtimeDispatchMessage || null,
+                  airtimeDispatchedAmount: data.airtimeDispatchedAmount ?? null,
+                });
+              }
               const realOrderId = data.orderId || data.mpesaRef;
               setMpesaReceiptNo(data.mpesaRef);
               setCreatedOrderId(realOrderId);
@@ -435,14 +462,23 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       return pType === 'other' ? 'paybill' : 'till';
     };
 
+    const isAirtimeBundle = String(bundle.category || '').toLowerCase() === 'airtime';
     const paymentMethodType: 'till' | 'paybill' = resolveEffectiveMethod(purchaseType);
-    const accountRefToSend: string | null = paymentMethodType === 'paybill' ? targetRecipient : null;
+    const accountRefToSend: string | null =
+      paymentMethodType === 'paybill'
+        ? isAirtimeBundle
+          ? purchaseType === 'other' && targetRecipient
+            ? `A${targetRecipient}`
+            : 'Airtime'
+          : targetRecipient
+        : null;
 
     setActivePayerPhone(targetPayer);
     setActivePaymentMethodType(paymentMethodType);
     setActiveAccountReference(accountRefToSend || '');
     setFailureDetail('');
     setMpesaReceiptNo('');
+    setAirtimeDeliveryInfo(null);
     setIsSubmitting(true);
 
     try {
@@ -480,6 +516,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           recipientPhone: targetRecipient,
           bundleName: bundle.name,
           network: bundle.networkName,
+          category: bundle.category,
           purchaseType,
           paymentMethodType,
           accountReference: accountRefToSend,
@@ -527,7 +564,15 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           ? 'paybill'
           : 'till';
       const retryRecipient = purchaseType === 'self' ? activePayerPhone : cleanKenyanPhone(recipientPhone);
-      const retryAccountRef: string | null = retryMode === 'paybill' ? retryRecipient : null;
+      const isAirtimeBundle = String(bundle?.category || '').toLowerCase() === 'airtime';
+      const retryAccountRef: string | null =
+        retryMode === 'paybill'
+          ? isAirtimeBundle
+            ? purchaseType === 'other' && retryRecipient
+              ? `A${retryRecipient}`
+              : 'Airtime'
+            : retryRecipient
+          : null;
 
       const retryHeaders = await getBackendAuthHeaders();
       const retryRes = await fetch(resolveApiUrl('/api/v1/payments/stk-push'), {
@@ -540,6 +585,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           recipientPhone: retryRecipient,
           bundleName: bundle.name,
           network: bundle.networkName,
+          category: bundle.category,
           purchaseType,
           paymentMethodType: retryMode,
           accountReference: retryAccountRef,
@@ -599,15 +645,23 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     setIsSubmitting(true);
     try {
       let ordId = createdOrderId;
+      const isAirtimeBundle = String(bundle.category || '').toLowerCase() === 'airtime';
       const mode: 'till' | 'paybill' =
         storeCapabilities?.customCredentialsEnabled && storeCapabilities.credentialMode === 'paybill'
           ? 'paybill'
           : storeCapabilities?.customCredentialsEnabled && storeCapabilities.credentialMode === 'till'
           ? 'till'
-          : purchaseType === 'other'
+          : isAirtimeBundle || purchaseType === 'other'
           ? 'paybill'
           : 'till';
-      const accRef = mode === 'paybill' ? targetRecipient : null;
+      const accRef =
+        mode === 'paybill'
+          ? isAirtimeBundle
+            ? purchaseType === 'other' && targetRecipient
+              ? `A${targetRecipient}`
+              : 'Airtime'
+            : targetRecipient
+          : null;
       if (!ordId) {
         ordId = await createOrder({
           customerType: user ? 'registered' : 'guest',
@@ -958,7 +1012,7 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                 </div>
               )}
 
-              {/* 6. Pay Button */}
+              {/* 6. Pay Button & SIM Toolkit Airtime Option */}
               <button
                 type="submit"
                 disabled={
@@ -969,6 +1023,20 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
               >
                 {isSubmitting ? 'Processing...' : 'Pay'}
               </button>
+
+              {String(bundle.category || '').toLowerCase() === 'airtime' &&
+                storeCapabilities?.credentialMode !== 'till' && (
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={handleManualPaybill}
+                    className="w-full py-2 px-3 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-xs font-bold cursor-pointer transition-colors disabled:opacity-50"
+                  >
+                    {purchaseType === 'other'
+                      ? `Or Pay via SIM Toolkit: Paybill ${paybillDisplayNumber} · Account: A${cleanKenyanPhone(recipientPhone) || '07xxxxxxxx'}`
+                      : `Or Pay via SIM Toolkit: Paybill ${paybillDisplayNumber} · Account: Airtime`}
+                  </button>
+                )}
             </form>
           </div>
         )}
@@ -1339,7 +1407,9 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                 <div className="flex justify-between">
                   <span className="text-gray-500 font-medium">Account Number:</span>
                   <span className="font-mono font-bold text-gray-900">
-                    {maskedAccountReference || maskPhoneNumber(cleanKenyanPhone(recipientPhone))}
+                    {String(bundle.category || '').toLowerCase() === 'airtime'
+                      ? activeAccountReference || 'Airtime'
+                      : maskedAccountReference || maskPhoneNumber(cleanKenyanPhone(recipientPhone))}
                   </span>
                 </div>
               ) : (
@@ -1356,6 +1426,37 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                   {purchaseType === 'self' ? maskedPayerNumber : maskPhoneNumber(cleanKenyanPhone(recipientPhone))}
                 </span>
               </div>
+              {String(bundle.category || '').toLowerCase() === 'airtime' && airtimeDeliveryInfo && (
+                <div className="pt-1.5 mt-1.5 border-t border-gray-200 space-y-1">
+                  <div className="flex justify-between items-center">
+                    <span className="text-gray-500 font-medium">Instalipa Airtime:</span>
+                    <span
+                      className={`font-bold uppercase text-[10px] px-2 py-0.5 rounded-full ${
+                        airtimeDeliveryInfo.airtimeStatus === 'dispatched'
+                          ? 'bg-emerald-100 text-emerald-800'
+                          : airtimeDeliveryInfo.airtimeStatus === 'failed'
+                          ? 'bg-red-100 text-red-800'
+                          : 'bg-amber-100 text-amber-800'
+                      }`}
+                    >
+                      {airtimeDeliveryInfo.airtimeStatus || 'processing'}
+                    </span>
+                  </div>
+                  {airtimeDeliveryInfo.airtimeDispatchRef && (
+                    <div className="flex justify-between">
+                      <span className="text-gray-500 font-medium">Instalipa Ref:</span>
+                      <span className="font-mono font-bold text-gray-900">
+                        {airtimeDeliveryInfo.airtimeDispatchRef}
+                      </span>
+                    </div>
+                  )}
+                  {airtimeDeliveryInfo.airtimeDispatchMessage && (
+                    <p className="text-[11px] text-gray-600 leading-snug pt-0.5">
+                      {airtimeDeliveryInfo.airtimeDispatchMessage}
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
 
             <button

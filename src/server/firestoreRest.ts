@@ -608,6 +608,28 @@ export async function fsAddDoc(
   return { id };
 }
 
+function expandDottedUpdates(updates: Record<string, any>): Record<string, any> {
+  const expanded: Record<string, any> = {};
+  for (const [k, v] of Object.entries(updates || {})) {
+    if (v === undefined) continue;
+    if (!k.includes('.')) {
+      expanded[k] = v;
+      continue;
+    }
+    const parts = k.split('.').filter(Boolean);
+    let cursor = expanded;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const part = parts[i];
+      if (!cursor[part] || typeof cursor[part] !== 'object' || Array.isArray(cursor[part])) {
+        cursor[part] = {};
+      }
+      cursor = cursor[part];
+    }
+    cursor[parts[parts.length - 1]] = v;
+  }
+  return expanded;
+}
+
 export async function fsPatchDoc(
   collection: string,
   docId: string,
@@ -620,11 +642,12 @@ export async function fsPatchDoc(
   for (const key of keys) {
     qs.append('updateMask.fieldPaths', key);
   }
+  const expandedUpdates = expandDottedUpdates(updates);
   const url = appendApiKey(`${encodeDocPath(collection, docId)}?${qs.toString()}`);
   const res = await fetch(url, {
     method: 'PATCH',
     headers: buildRestHeaders(bearerToken),
-    body: JSON.stringify({ fields: toFirestoreFields(updates) }),
+    body: JSON.stringify({ fields: toFirestoreFields(expandedUpdates) }),
   });
   if (!res.ok) {
     throw await parseFsResponseError(res, `Failed to update ${collection}/${docId}`);

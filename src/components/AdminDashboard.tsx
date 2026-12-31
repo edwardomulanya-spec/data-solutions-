@@ -39,6 +39,10 @@ import {
   apiDispatchAirtime,
   apiAdminGetPayments,
   apiAdminReconcilePayment,
+  apiAdminGetPaybillMonitor,
+  apiAdminPollPaybillNow,
+  apiAdminRegisterC2BUrls,
+  PaybillMonitorSnapshot,
   apiAdminGetActivities,
   apiAdminGetWallets,
   apiAdminCreditStoreWallet,
@@ -260,9 +264,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     clearAllBundles,
     wipeAllSystemContents,
     subscriptionPlans,
+    subscriptionPlansLoaded,
     saveSubscriptionPlan,
     deleteSubscriptionPlan,
     toggleSubscriptionPlanActive,
+    restoreDefaultSubscriptionPlans,
     adminUpdateUserContact,
   } = useData();
 
@@ -495,7 +501,13 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
   // Store Owner Subscription Plan Management State (Admin edit, add, delete plans)
   const [planModalOpen, setPlanModalOpen] = useState(false);
   const [editingPlan, setEditingPlan] = useState<Partial<SubscriptionPlanItem> | null>(null);
+  const [editingPlanOriginalId, setEditingPlanOriginalId] = useState<string | null>(null);
+  const [planPriceInput, setPlanPriceInput] = useState('1000');
+  const [planDurationInput, setPlanDurationInput] = useState('30');
+  const [planOrderInput, setPlanOrderInput] = useState('1');
   const [featuresInput, setFeaturesInput] = useState('');
+  const [savingPlan, setSavingPlan] = useState(false);
+  const [restoringDefaultPlans, setRestoringDefaultPlans] = useState(false);
 
   // Server M-Pesa (Till + Paybill) Vercel Environment Keys Status & Live Tester
   const [vercelMpesaStatus, setVercelMpesaStatus] = useState<{
@@ -649,6 +661,52 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
   const [instalipaEnvInput, setInstalipaEnvInput] = useState<'sandbox' | 'production'>('production');
   const [instalipaEnabledInput, setInstalipaEnabledInput] = useState(true);
   const [retryingAirtimeOrderId, setRetryingAirtimeOrderId] = useState<string | null>(null);
+  const [paybillMonitor, setPaybillMonitor] = useState<PaybillMonitorSnapshot | null>(null);
+  const [loadingPaybillMonitor, setLoadingPaybillMonitor] = useState(false);
+  const [pollingPaybillNow, setPollingPaybillNow] = useState(false);
+  const [registeringC2B, setRegisteringC2B] = useState(false);
+
+  const fetchPaybillMonitor = async () => {
+    setLoadingPaybillMonitor(true);
+    try {
+      const res = await apiAdminGetPaybillMonitor();
+      if (res?.monitor) setPaybillMonitor(res.monitor);
+    } catch (err) {
+      console.warn('Paybill monitor status notice:', err);
+    } finally {
+      setLoadingPaybillMonitor(false);
+    }
+  };
+
+  const handlePollPaybillNow = async () => {
+    setPollingPaybillNow(true);
+    try {
+      const res = await apiAdminPollPaybillNow();
+      if (res?.monitor) setPaybillMonitor(res.monitor);
+      onShowToast(res?.message || 'Paybill live scan completed.');
+      if ((res?.awardedCount || 0) > 0) {
+        refreshAdminData();
+        fetchAdminPaymentsLedger();
+      }
+    } catch (err: any) {
+      onShowToast('Paybill live scan error: ' + (err?.message || 'Failed'));
+    } finally {
+      setPollingPaybillNow(false);
+    }
+  };
+
+  const handleRegisterC2BUrls = async () => {
+    setRegisteringC2B(true);
+    try {
+      const res = await apiAdminRegisterC2BUrls();
+      onShowToast(res?.message || 'C2B Paybill webhooks registered.');
+      fetchPaybillMonitor();
+    } catch (err: any) {
+      onShowToast('C2B URL registration error: ' + (err?.message || 'Failed'));
+    } finally {
+      setRegisteringC2B(false);
+    }
+  };
 
   const fetchInstalipaConfig = async () => {
     if (!isSuperAdminAccount) return;
@@ -889,6 +947,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
     if (isOpen && activeTab === 'mpesa') {
       fetchVercelMpesaConfig();
       fetchAdminPaymentsLedger();
+      fetchPaybillMonitor();
       if (isSuperAdminAccount) {
         fetchInstalipaConfig();
       }
@@ -989,6 +1048,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
       '# === shared daraja, firebase & hosting settings ===',
       'mpesa_env=production',
       'mpesa_callback_url=https://your-domain.com/api/v1/payments/callback',
+      'mpesa_paybill_poll_interval_ms=10000',
       'firebase_database_id=ai-studio-0daa8f1c-c522-4f0c-8a84-1ae044b207ae',
       'firebase_project_id=gen-lang-client-0570892458',
       'vite_api_base_url=',
@@ -1403,30 +1463,59 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
   // Store Owner Subscription Plan Actions (Admin Add/Edit/Delete)
   const handleOpenAddPlan = () => {
+    const nextOrder =
+      subscriptionPlans.length > 0
+        ? Math.max(...subscriptionPlans.map((p) => (Number.isFinite(Number(p.order)) ? Number(p.order) : 0))) + 1
+        : 1;
+    setEditingPlanOriginalId(null);
     setEditingPlan({
       id: '',
       name: '',
       price: 1500,
       period: 'per month',
       durationDays: 30,
-      features: ['Custom Store URL link', 'Unlimited custom products', 'Central M-Pesa processing'],
+      features: ['Earns 100% full product commission', 'Custom Store URL link', 'Central M-Pesa processing'],
       active: true,
       popular: false,
-      order: (subscriptionPlans.length || 0) + 1,
+      order: nextOrder,
     });
-    setFeaturesInput('Custom Store URL link\nUnlimited custom products\nCentral M-Pesa processing');
+    setPlanPriceInput('1500');
+    setPlanDurationInput('30');
+    setPlanOrderInput(String(nextOrder));
+    setFeaturesInput('Earns 100% full product commission\nCustom Store URL link\nCentral M-Pesa processing');
     setPlanModalOpen(true);
   };
 
   const handleOpenEditPlan = (plan: SubscriptionPlanItem) => {
-    setEditingPlan(plan);
+    setEditingPlanOriginalId(plan.id);
+    setEditingPlan({ ...plan });
+    setPlanPriceInput(String(plan.price ?? 0));
+    setPlanDurationInput(String(plan.durationDays ?? 30));
+    setPlanOrderInput(String(Number.isFinite(Number(plan.order)) ? Number(plan.order) : 1));
     setFeaturesInput(plan.features?.join('\n') || '');
     setPlanModalOpen(true);
   };
 
   const handleSavePlanSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!editingPlan || !editingPlan.name || editingPlan.price === undefined) return;
+    if (!editingPlan || !editingPlan.name?.trim()) {
+      onShowToast('Please enter a package name.');
+      return;
+    }
+    const parsedPrice = planPriceInput.trim() === '' ? 0 : Number(planPriceInput.trim());
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      onShowToast('Please enter a valid non-negative price (KSh).');
+      return;
+    }
+    const parsedDuration = planDurationInput.trim() === '' ? 30 : Math.round(Number(planDurationInput.trim()));
+    if (!Number.isFinite(parsedDuration) || parsedDuration < 1) {
+      onShowToast('Duration must be at least 1 day.');
+      return;
+    }
+    const parsedOrder = planOrderInput.trim() === '' ? 1 : Number(planOrderInput.trim());
+    const finalOrder = Number.isFinite(parsedOrder) ? parsedOrder : 1;
+
+    setSavingPlan(true);
     try {
       const parsedFeatures = featuresInput
         .split('\n')
@@ -1434,37 +1523,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
         .filter((f) => f.length > 0);
 
       const generatedId = editingPlan.id?.trim()
-        ? editingPlan.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-')
-        : editingPlan.name.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-');
+        ? editingPlan.id.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^-+|-+$/g, '')
+        : editingPlan.name.trim().toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^-+|-+$/g, '');
 
       await saveSubscriptionPlan({
-        id: generatedId,
+        id: generatedId || `plan_${Date.now()}`,
+        originalId: editingPlanOriginalId || undefined,
         name: editingPlan.name.trim(),
-        price: Number(editingPlan.price),
-        period: editingPlan.period?.trim() || 'per month',
-        durationDays: Number(editingPlan.durationDays) || 30,
+        price: Math.round(parsedPrice * 100) / 100,
+        period: (editingPlan.period ?? '').trim() || 'per month',
+        durationDays: Math.min(3650, Math.max(1, parsedDuration)),
         features: parsedFeatures.length > 0 ? parsedFeatures : ['Custom store access'],
         active: editingPlan.active !== false,
         popular: !!editingPlan.popular,
-        order: editingPlan.order || 1,
+        order: finalOrder,
       });
 
-      onShowToast(`Subscription plan "${editingPlan.name}" saved successfully!`);
+      onShowToast(`Subscription package "${editingPlan.name.trim()}" saved successfully!`);
       setPlanModalOpen(false);
       setEditingPlan(null);
+      setEditingPlanOriginalId(null);
     } catch (err: any) {
       onShowToast('Plan save error: ' + err.message);
+    } finally {
+      setSavingPlan(false);
     }
   };
 
   const handleDeletePlan = async (planId: string, name: string) => {
-    if (confirm(`Delete subscription plan "${name}"? Store owners will no longer be able to select this plan when creating their stores.`)) {
+    if (confirm(`Delete subscription package "${name}"? Store owners will no longer be able to select this package when creating or renewing stores.`)) {
       try {
         await deleteSubscriptionPlan(planId);
-        onShowToast(`Subscription plan "${name}" deleted.`);
+        onShowToast(`Subscription package "${name}" deleted.`);
       } catch (err: any) {
         onShowToast('Delete plan error: ' + err.message);
       }
+    }
+  };
+
+  const handleRestoreDefaultPlans = async () => {
+    if (!confirm('Restore the default store owner subscription packages (Free, Starter, Professional, Enterprise)? Existing custom packages will stay intact unless they share the same ID.')) {
+      return;
+    }
+    setRestoringDefaultPlans(true);
+    try {
+      await restoreDefaultSubscriptionPlans();
+      onShowToast('Default store subscription packages restored.');
+    } catch (err: any) {
+      onShowToast('Restore defaults error: ' + (err?.message || 'Error'));
+    } finally {
+      setRestoringDefaultPlans(false);
     }
   };
 
@@ -4466,109 +4574,171 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       </h4>
                     </div>
                     <p className="text-xs text-gray-500 mt-1">
-                      Manage the subscription packages offered to store owners during store registration. Add, edit, change pricing, duration, or delete plans. Changes sync in real-time.
+                      Edit package names, prices, durations, features, ordering, or delete/create custom packages. All changes save to the database and apply to store registration and renewals.
                     </p>
                   </div>
-                  <button
-                    onClick={handleOpenAddPlan}
-                    className="inline-flex items-center gap-2 px-4 py-2 bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-black rounded-xl shadow-xs transition-colors cursor-pointer self-start sm:self-auto"
-                  >
-                    <Plus className="w-3.5 h-3.5" />
-                    <span>Add New Plan</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                    <button
+                      type="button"
+                      disabled={restoringDefaultPlans}
+                      onClick={handleRestoreDefaultPlans}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-bold rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+                      title="Restore preset Free, Starter, Professional & Enterprise packages"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${restoringDefaultPlans ? 'animate-spin' : ''}`} />
+                      <span>{restoringDefaultPlans ? 'Restoring...' : 'Restore Defaults'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleOpenAddPlan}
+                      className="inline-flex items-center gap-2 px-4 py-2 bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-black rounded-xl shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Add New Plan</span>
+                    </button>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-                  {subscriptionPlans.map((plan) => (
-                    <div
-                      key={plan.id}
-                      className={`relative rounded-2xl p-4.5 border transition-all flex flex-col justify-between ${
-                        plan.active
-                          ? plan.popular
-                            ? 'bg-linear-to-b from-emerald-50/60 to-white border-emerald-300 ring-2 ring-emerald-500/20'
-                            : 'bg-white border-gray-200 shadow-xs'
-                          : 'bg-gray-50/80 border-dashed border-gray-300 opacity-75'
-                      }`}
-                    >
-                      {plan.popular && (
-                        <div className="absolute -top-2.5 right-4 bg-emerald-600 text-white text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full shadow-xs">
-                          Most Popular
-                        </div>
-                      )}
-
-                      <div>
-                        <div className="flex items-center justify-between gap-2">
-                          <h5 className="font-extrabold text-gray-900 text-base">{plan.name}</h5>
-                          <span
-                            className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
-                              plan.active
-                                ? 'bg-emerald-100 text-emerald-800'
-                                : 'bg-gray-200 text-gray-600'
-                            }`}
-                          >
-                            {plan.active ? 'Active' : 'Disabled'}
-                          </span>
-                        </div>
-
-                        <div className="mt-2 flex items-baseline gap-1">
-                          <span className="text-2xl font-black text-gray-900">
-                            {Number(plan.price) <= 0 ? 'FREE (KSh 0)' : `KSh ${plan.price.toLocaleString()}`}
-                          </span>
-                          <span className="text-xs text-gray-500 font-medium">/{plan.period || 'month'}</span>
-                        </div>
-
-                        <div className="mt-1 text-[11px] font-bold text-emerald-700 bg-emerald-50 inline-block px-2 py-0.5 rounded-md">
-                          ⏱ {plan.durationDays || 30} Days Validity
-                        </div>
-
-                        <div className="mt-3 pt-3 border-t border-gray-100 space-y-1.5">
-                          <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
-                            Included Features:
-                          </div>
-                          {plan.features?.map((f, i) => (
-                            <div key={i} className="text-xs text-gray-600 flex items-start gap-1.5">
-                              <span className="text-emerald-500 font-bold shrink-0">✓</span>
-                              <span>{f}</span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-
-                      <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => toggleSubscriptionPlanActive(plan.id, !plan.active)}
-                          className={`text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer transition-colors ${
+                {!subscriptionPlansLoaded && subscriptionPlans.length === 0 ? (
+                  <div className="py-10 text-center text-xs font-bold text-gray-400">
+                    Loading store subscription packages...
+                  </div>
+                ) : subscriptionPlans.length === 0 ? (
+                  <div className="py-10 px-4 text-center rounded-2xl border border-dashed border-gray-300 bg-gray-50/70 space-y-3">
+                    <p className="text-sm font-bold text-gray-700">No subscription packages configured</p>
+                    <p className="text-xs text-gray-500 max-w-md mx-auto">
+                      You have removed all subscription packages. Create your own custom packages or restore the starter presets.
+                    </p>
+                    <div className="flex items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={handleOpenAddPlan}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-[#0a9f35] hover:bg-[#087e2a] text-white text-xs font-black rounded-xl cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Create Custom Package</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={restoringDefaultPlans}
+                        onClick={handleRestoreDefaultPlans}
+                        className="inline-flex items-center gap-1.5 px-4 py-2 bg-white border border-gray-300 hover:bg-gray-100 text-gray-700 text-xs font-bold rounded-xl cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Restore Default Packages</span>
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                    {subscriptionPlans.map((plan) => {
+                      const planPrice = Number(plan.price ?? 0);
+                      const isFree = planPrice <= 0;
+                      return (
+                        <div
+                          key={plan.id}
+                          className={`relative rounded-2xl p-4.5 border transition-all flex flex-col justify-between ${
                             plan.active
-                              ? 'bg-amber-50 text-amber-700 hover:bg-amber-100'
-                              : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                              ? plan.popular
+                                ? 'bg-linear-to-b from-emerald-50/60 to-white border-emerald-300 ring-2 ring-emerald-500/20'
+                                : 'bg-white border-gray-200 shadow-xs'
+                              : 'bg-gray-50/80 border-dashed border-gray-300 opacity-75'
                           }`}
                         >
-                          {plan.active ? 'Disable' : 'Enable'}
-                        </button>
+                          {plan.popular && (
+                            <div className="absolute -top-2.5 right-4 bg-emerald-600 text-white text-[10px] font-black uppercase tracking-wider px-2 py-0.5 rounded-full shadow-xs">
+                              Most Popular
+                            </div>
+                          )}
 
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenEditPlan(plan)}
-                            className="p-1.5 text-gray-600 hover:text-black hover:bg-gray-100 rounded-lg cursor-pointer transition-colors"
-                            title="Edit Plan"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeletePlan(plan.id, plan.name)}
-                            className="p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg cursor-pointer transition-colors"
-                            title="Delete Plan"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
+                          <div>
+                            <div className="flex items-start justify-between gap-2">
+                              <div>
+                                <h5 className="font-extrabold text-gray-900 text-base">{plan.name}</h5>
+                                <div className="flex items-center gap-1.5 mt-0.5 text-[10px] text-gray-400 font-mono">
+                                  <span>Key: {plan.id}</span>
+                                  <span>•</span>
+                                  <span>Order: #{Number.isFinite(Number(plan.order)) ? Number(plan.order) : 1}</span>
+                                </div>
+                              </div>
+                              <span
+                                className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full shrink-0 ${
+                                  plan.active
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-gray-200 text-gray-600'
+                                }`}
+                              >
+                                {plan.active ? 'Active' : 'Disabled'}
+                              </span>
+                            </div>
+
+                            <div className="mt-2.5 flex items-baseline gap-1">
+                              <span className="text-2xl font-black text-gray-900 tabular-nums">
+                                {isFree ? 'FREE (KSh 0)' : `KSh ${planPrice.toLocaleString()}`}
+                              </span>
+                              <span className="text-xs text-gray-500 font-medium">/{plan.period || 'per month'}</span>
+                            </div>
+
+                            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] font-bold text-emerald-700 bg-emerald-50 inline-block px-2 py-0.5 rounded-md">
+                                {plan.durationDays || 30} Days Validity
+                              </span>
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-md ${isFree ? 'bg-amber-50 text-amber-800' : 'bg-blue-50 text-blue-800'}`}>
+                                {isFree ? '50% Half Commission' : '100% Full Commission'}
+                              </span>
+                            </div>
+
+                            <div className="mt-3 pt-3 border-t border-gray-100 space-y-1.5">
+                              <div className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">
+                                Included Features:
+                              </div>
+                              {plan.features?.map((f, i) => (
+                                <div key={i} className="text-xs text-gray-600 flex items-start gap-1.5">
+                                  <span className="text-emerald-500 font-bold shrink-0">✓</span>
+                                  <span>{f}</span>
+                                </div>
+                              ))}
+                            </div>
+                          </div>
+
+                          <div className="mt-4 pt-3 border-t border-gray-100 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => toggleSubscriptionPlanActive(plan.id, !plan.active)}
+                              className={`text-[11px] font-bold px-2.5 py-1 rounded-lg cursor-pointer transition-colors ${
+                                plan.active
+                                  ? 'bg-amber-50 text-amber-700 hover:bg-amber-100'
+                                  : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                              }`}
+                            >
+                              {plan.active ? 'Disable' : 'Enable'}
+                            </button>
+
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => handleOpenEditPlan(plan)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-gray-700 hover:text-black bg-gray-100 hover:bg-gray-200 rounded-lg cursor-pointer transition-colors"
+                                title="Edit Plan"
+                              >
+                                <Edit2 className="w-3 h-3" />
+                                <span>Edit</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDeletePlan(plan.id, plan.name)}
+                                className="p-1.5 text-red-500 hover:text-red-700 hover:bg-red-50 rounded-lg cursor-pointer transition-colors"
+                                title="Delete Plan"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
                         </div>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -6237,6 +6407,144 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       </div>
                     )}
                   </div>
+                </div>
+              </div>
+
+              {/* LIVE PAYBILL SIM TOOLKIT READER & AUTO AIRTIME MONITOR */}
+              <div className="bg-white rounded-2xl border border-sky-200 shadow-xs overflow-hidden">
+                <div className="p-5 sm:p-6 border-b border-sky-100 flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-gradient-to-r from-sky-50 via-white to-emerald-50">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Smartphone className="w-5 h-5 text-sky-700" />
+                      <h4 className="text-base sm:text-lg font-extrabold text-gray-900">
+                        Live Paybill Reader &amp; SIM Toolkit Auto-Airtime Monitor
+                      </h4>
+                      <span
+                        className={`text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full ${
+                          (paybillMonitor?.configuredTargetsCount || 0) > 0
+                            ? 'bg-emerald-100 text-emerald-800'
+                            : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {(paybillMonitor?.configuredTargetsCount || 0) > 0 ? 'Live Background Active' : 'Awaiting Paybill Keys'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-gray-600 mt-1 max-w-3xl">
+                      Always listening live every{' '}
+                      <strong className="font-mono">{Math.round((paybillMonitor?.pollIntervalMs || 10000) / 1000)}s</strong>{' '}
+                      across Daraja Paybill Pull, C2B, B2C webhooks &amp; manual payments. Account{' '}
+                      <code className="font-mono bg-gray-100 px-1 rounded">Airtime</code> or{' '}
+                      <code className="font-mono bg-gray-100 px-1 rounded">airtime</code> awards airtime to the paying phone, while{' '}
+                      <code className="font-mono bg-gray-100 px-1 rounded">A0114429864</code> or{' '}
+                      <code className="font-mono bg-gray-100 px-1 rounded">a0114429864</code> (<code className="font-mono">A</code> + number) awards airtime directly to that entered number instead of the payer.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={fetchPaybillMonitor}
+                      disabled={loadingPaybillMonitor}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 font-bold text-xs cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${loadingPaybillMonitor ? 'animate-spin' : ''}`} />
+                      <span>Refresh</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handlePollPaybillNow}
+                      disabled={pollingPaybillNow}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${pollingPaybillNow ? 'animate-spin' : ''}`} />
+                      <span>{pollingPaybillNow ? 'Scanning...' : 'Scan Paybill Now'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleRegisterC2BUrls}
+                      disabled={registeringC2B}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-gray-900 hover:bg-black text-white font-bold text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      <span>{registeringC2B ? 'Registering...' : 'Register C2B Webhooks'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                <div className="p-5 sm:p-6 space-y-4">
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                    <div className="bg-gray-50 border border-gray-200 rounded-xl p-3">
+                      <div className="text-gray-500 font-semibold">Live Paybill Targets</div>
+                      <div className="font-mono font-bold text-gray-900 mt-0.5">
+                        {paybillMonitor?.targets?.length
+                          ? paybillMonitor.targets.map((t) => `${t.shortCode} (${t.environment})`).join(', ')
+                          : 'None configured'}
+                      </div>
+                    </div>
+                    <div className="bg-gray-50 border border-gray-200 rounded-xl p-3">
+                      <div className="text-gray-500 font-semibold">Background Polls / Scanned</div>
+                      <div className="font-mono font-bold text-gray-900 mt-0.5">
+                        {paybillMonitor?.pollCount ?? 0} polls · {paybillMonitor?.totalScannedTx ?? 0} tx
+                      </div>
+                    </div>
+                    <div className="bg-gray-50 border border-gray-200 rounded-xl p-3">
+                      <div className="text-gray-500 font-semibold">SIM Toolkit Airtime Awarded</div>
+                      <div className="font-mono font-bold text-emerald-700 mt-0.5">
+                        {paybillMonitor?.totalAirtimeAwarded ?? 0} order(s)
+                      </div>
+                    </div>
+                    <div className="bg-gray-50 border border-gray-200 rounded-xl p-3">
+                      <div className="text-gray-500 font-semibold">Last Background Scan</div>
+                      <div className="font-mono font-bold text-gray-900 mt-0.5 truncate">
+                        {paybillMonitor?.lastPollAt
+                          ? new Date(paybillMonitor.lastPollAt).toLocaleTimeString()
+                          : 'Pending first scan'}
+                      </div>
+                    </div>
+                  </div>
+
+                  {paybillMonitor?.pullApiMessage && (
+                    <div className="text-xs bg-sky-50 border border-sky-200 rounded-xl px-3.5 py-2.5 text-sky-950 font-medium space-y-1">
+                      <div>{paybillMonitor.pullApiMessage}</div>
+                      {paybillMonitor?.b2cLiveStatus && (
+                        <div className="text-[11px] text-emerald-800 font-semibold">
+                          B2C &amp; Manual Reconciliation: {paybillMonitor.b2cLiveStatus}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {paybillMonitor && paybillMonitor.recentEvents.length > 0 && (
+                    <div className="space-y-2">
+                      <div className="text-[11px] font-extrabold uppercase text-gray-500">
+                        Recent SIM Toolkit Paybill Airtime Events ({paybillMonitor.recentEvents.length})
+                      </div>
+                      <div className="divide-y divide-gray-100 border border-gray-200 rounded-xl overflow-hidden text-xs">
+                        {paybillMonitor.recentEvents.slice(0, 8).map((ev) => (
+                          <div key={ev.txId} className="p-3 bg-white flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <div>
+                              <div className="font-mono font-bold text-gray-900">
+                                {ev.txId} · Paybill {ev.shortCode} · Acc: {ev.accountReference} · {ev.maskedPhone}
+                              </div>
+                              <div className="text-[11px] text-gray-600">{ev.message}</div>
+                            </div>
+                            <div className="flex items-center gap-2 shrink-0">
+                              <span className="font-black text-gray-900 tabular-nums">KSh {ev.amount.toLocaleString()}</span>
+                              <span
+                                className={`text-[10px] font-black uppercase px-2 py-0.5 rounded-full ${
+                                  ev.airtimeStatus === 'dispatched' || ev.status === 'awarded'
+                                    ? 'bg-emerald-100 text-emerald-800'
+                                    : ev.status === 'unmatched_phone' || ev.airtimeStatus === 'failed'
+                                    ? 'bg-red-100 text-red-800'
+                                    : 'bg-amber-100 text-amber-800'
+                                }`}
+                              >
+                                {ev.airtimeStatus || ev.status}
+                              </span>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -9002,7 +9310,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   
                   const expiresAt = new Date(Date.now() + expiryDays * 24 * 60 * 60 * 1000).toISOString();
                   const selectedPlanObj = subscriptionPlans.find((p) => p.id === plan) || subscriptionPlans[0];
-                  const price = selectedPlanObj?.price ?? 1000;
+                  const price = Number(selectedPlanObj?.price ?? editingStoreSub.subscription?.monthlyFee ?? 0);
 
                   try {
                     await updateStore(editingStoreSub.id, {
@@ -9032,12 +9340,19 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   <label className="block font-bold text-gray-700 mb-1">Subscription Plan</label>
                   <select
                     name="plan"
-                    defaultValue={editingStoreSub.subscription?.plan || subscriptionPlans[0]?.id || 'starter'}
+                    defaultValue={editingStoreSub.subscription?.plan || subscriptionPlans[0]?.id || ''}
+                    onChange={(e) => {
+                      const picked = subscriptionPlans.find((pl) => pl.id === e.target.value);
+                      const expiryInput = e.currentTarget.form?.elements.namedItem('expiryDays') as HTMLInputElement | null;
+                      if (picked && expiryInput) {
+                        expiryInput.value = String(picked.durationDays || 30);
+                      }
+                    }}
                     className="w-full px-3.5 py-2.5 rounded-xl border border-gray-300 font-bold bg-white focus:outline-none focus:border-[#0a9f35]"
                   >
                     {subscriptionPlans.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.name} — KSh {p.price.toLocaleString()} / {p.period || 'month'} ({p.durationDays || 30} days)
+                        {p.name} — KSh {Number(p.price ?? 0).toLocaleString()} / {p.period || 'month'} ({p.durationDays || 30} days)
                       </option>
                     ))}
                   </select>
@@ -9121,14 +9436,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
         {/* MODAL: SUBSCRIPTION PLAN EDIT / CREATE */}
         {planModalOpen && editingPlan && (
           <div className="fixed inset-0 z-70 w-full h-[100dvh] bg-white flex flex-col overflow-hidden animate-in fade-in">
-            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto">
+            <div className="w-full h-full bg-white p-5 sm:p-8 space-y-5 overflow-y-auto max-w-3xl mx-auto">
               <div className="flex items-center justify-between pb-3 border-b border-gray-100">
                 <div>
                   <h4 className="text-xl font-black text-gray-900 tracking-tight">
-                    {editingPlan.id ? 'Edit Subscription Plan' : 'Create New Subscription Plan'}
+                    {editingPlanOriginalId ? 'Edit Subscription Package' : 'Create New Subscription Package'}
                   </h4>
                   <p className="text-xs text-gray-500 mt-0.5">
-                    Configure package pricing and duration for store owners creating their stores.
+                    Configure every package detail including name, price, billing cycle, validity duration, order, and features.
                   </p>
                 </div>
                 <button
@@ -9136,6 +9451,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                   onClick={() => {
                     setPlanModalOpen(false);
                     setEditingPlan(null);
+                    setEditingPlanOriginalId(null);
                   }}
                   className="p-1.5 text-gray-400 hover:text-black hover:bg-gray-100 rounded-full cursor-pointer transition-colors"
                 >
@@ -9146,42 +9462,53 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
               <form onSubmit={handleSavePlanSubmit} className="space-y-4 text-xs">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
-                    <label className="block font-bold text-gray-700 mb-1">Plan Identifier (Key)</label>
-                    <input
-                      type="text"
-                      value={editingPlan.id || ''}
-                      onChange={(e) => setEditingPlan({ ...editingPlan, id: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '-') })}
-                      placeholder="e.g. starter, pro, vip-store"
-                      className="w-full px-3 py-2 rounded-xl border border-gray-300 font-mono text-xs focus:outline-none focus:border-[#0a9f35]"
-                    />
-                    <p className="text-[10px] text-gray-400 mt-0.5">Unique ID in the system</p>
-                  </div>
-
-                  <div>
-                    <label className="block font-bold text-gray-700 mb-1">Plan Name *</label>
+                    <label className="block font-bold text-gray-700 mb-1">Package Name *</label>
                     <input
                       type="text"
                       required
-                      value={editingPlan.name || ''}
+                      value={editingPlan.name ?? ''}
                       onChange={(e) => setEditingPlan({ ...editingPlan, name: e.target.value })}
                       placeholder="e.g. Starter Store, Pro Vendor"
                       className="w-full px-3 py-2 rounded-xl border border-gray-300 font-bold focus:outline-none focus:border-[#0a9f35]"
                     />
                   </div>
+
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Plan Identifier (Key)</label>
+                    <input
+                      type="text"
+                      value={editingPlan.id ?? ''}
+                      onChange={(e) =>
+                        setEditingPlan({
+                          ...editingPlan,
+                          id: e.target.value.toLowerCase().replace(/[^a-z0-9_-]/g, '-'),
+                        })
+                      }
+                      placeholder="Auto-generated from name if blank (e.g. starter)"
+                      className="w-full px-3 py-2 rounded-xl border border-gray-300 font-mono text-xs focus:outline-none focus:border-[#0a9f35]"
+                    />
+                    <p className="text-[10px] text-gray-400 mt-0.5">
+                      Unique key in Firestore; renaming safely updates existing stores on this plan
+                    </p>
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
                   <div>
                     <label className="block font-bold text-gray-700 mb-1">Price (KSh) *</label>
                     <input
                       type="number"
                       required
                       min={0}
-                      step={1}
-                      value={editingPlan.price ?? 1000}
-                      onChange={(e) => setEditingPlan({ ...editingPlan, price: Math.max(0, Number(e.target.value)) })}
+                      step="any"
+                      value={planPriceInput}
+                      onChange={(e) => setPlanPriceInput(e.target.value)}
+                      placeholder="0 for Free"
                       className="w-full px-3 py-2 rounded-xl border border-gray-300 font-bold text-emerald-700 focus:outline-none focus:border-[#0a9f35]"
                     />
+                    <p className="text-[10px] text-gray-500 mt-1">
+                      {(Number(planPriceInput) || 0) <= 0 ? 'Free tier: 50% commission' : 'Paid tier: 100% commission'}
+                    </p>
                   </div>
 
                   <div>
@@ -9189,9 +9516,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                     <input
                       type="text"
                       required
-                      value={editingPlan.period || 'per month'}
+                      value={editingPlan.period ?? ''}
                       onChange={(e) => setEditingPlan({ ...editingPlan, period: e.target.value })}
-                      placeholder="e.g. per month, per year"
+                      placeholder="e.g. per month, per week"
                       className="w-full px-3 py-2 rounded-xl border border-gray-300 font-medium focus:outline-none focus:border-[#0a9f35]"
                     />
                   </div>
@@ -9202,11 +9529,36 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       type="number"
                       required
                       min={1}
-                      max={1825}
-                      value={editingPlan.durationDays ?? 30}
-                      onChange={(e) => setEditingPlan({ ...editingPlan, durationDays: Number(e.target.value) })}
+                      max={3650}
+                      value={planDurationInput}
+                      onChange={(e) => setPlanDurationInput(e.target.value)}
                       className="w-full px-3 py-2 rounded-xl border border-gray-300 font-bold focus:outline-none focus:border-[#0a9f35]"
                     />
+                    <div className="flex flex-wrap gap-1 mt-1">
+                      {[7, 14, 30, 90, 365].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setPlanDurationInput(String(d))}
+                          className="px-1.5 py-0.5 rounded bg-gray-100 hover:bg-gray-200 text-[10px] font-bold text-gray-700 cursor-pointer"
+                        >
+                          {d}d
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block font-bold text-gray-700 mb-1">Display Order</label>
+                    <input
+                      type="number"
+                      step={1}
+                      value={planOrderInput}
+                      onChange={(e) => setPlanOrderInput(e.target.value)}
+                      placeholder="0, 1, 2..."
+                      className="w-full px-3 py-2 rounded-xl border border-gray-300 font-bold focus:outline-none focus:border-[#0a9f35]"
+                    />
+                    <p className="text-[10px] text-gray-400 mt-1">Lower shows first</p>
                   </div>
                 </div>
 
@@ -9234,7 +9586,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       onChange={(e) => setEditingPlan({ ...editingPlan, popular: e.target.checked })}
                       className="w-4 h-4 text-[#0a9f35] rounded focus:ring-0 cursor-pointer"
                     />
-                    <span>Highlight as "Most Popular"</span>
+                    <span>Highlight as &quot;Most Popular&quot;</span>
                   </label>
 
                   <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-gray-800">
@@ -9244,26 +9596,29 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                       onChange={(e) => setEditingPlan({ ...editingPlan, active: e.target.checked })}
                       className="w-4 h-4 text-[#0a9f35] rounded focus:ring-0 cursor-pointer"
                     />
-                    <span>Active & Available for New Stores</span>
+                    <span>Active &amp; Available for Store Owners</span>
                   </label>
                 </div>
 
                 <div className="flex gap-2 pt-2">
                   <button
                     type="button"
+                    disabled={savingPlan}
                     onClick={() => {
                       setPlanModalOpen(false);
                       setEditingPlan(null);
+                      setEditingPlanOriginalId(null);
                     }}
-                    className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold cursor-pointer hover:bg-gray-50 transition-colors"
+                    className="flex-1 py-2.5 rounded-xl border border-gray-200 font-bold cursor-pointer hover:bg-gray-50 transition-colors disabled:opacity-50"
                   >
                     Cancel
                   </button>
                   <button
                     type="submit"
-                    className="flex-1 py-2.5 rounded-xl bg-[#0a9f35] text-white font-black hover:bg-[#087e2a] cursor-pointer shadow-sm transition-colors"
+                    disabled={savingPlan}
+                    className="flex-1 py-2.5 rounded-xl bg-[#0a9f35] text-white font-black hover:bg-[#087e2a] cursor-pointer shadow-sm transition-colors disabled:opacity-60"
                   >
-                    Save Plan
+                    {savingPlan ? 'Saving Package...' : editingPlanOriginalId ? 'Save Package Changes' : 'Create Package'}
                   </button>
                 </div>
               </form>
