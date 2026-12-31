@@ -863,6 +863,7 @@ export async function apiCreateManualPayment(payload: {
   paymentMethod?: 'paybill' | 'till';
   payerPhone?: string;
   mpesaCode?: string;
+  accountReference?: string | null;
 }): Promise<{
   success: boolean;
   paymentId: string;

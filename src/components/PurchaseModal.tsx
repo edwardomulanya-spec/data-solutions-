@@ -118,6 +118,8 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     exactAmount: number;
     instructions: string[];
   } | null>(null);
+  const [manualMpesaCode, setManualMpesaCode] = useState<string>('');
+  const [isCheckingManual, setIsCheckingManual] = useState<boolean>(false);
 
   // 3 Minutes (180 seconds) countdown timer
   const TOTAL_WAIT_SECONDS = 180;
@@ -340,7 +342,9 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         // completion is confirmed exclusively by Daraja Callback.
         if (activeLiveGateway && activeCheckoutRequestId && pollCount >= 12 && pollCount % 6 === 0) {
           const qRes = await fetch(
-            `/api/v1/payments/query-stk/${encodeURIComponent(activeCheckoutRequestId)}?mode=${activePaymentMethodType}&orderId=${encodeURIComponent(createdOrderId)}${effectiveStoreId ? `&storeId=${encodeURIComponent(effectiveStoreId)}` : ''}`,
+            resolveApiUrl(
+              `/api/v1/payments/query-stk/${encodeURIComponent(activeCheckoutRequestId)}?mode=${activePaymentMethodType}&orderId=${encodeURIComponent(createdOrderId)}${effectiveStoreId ? `&storeId=${encodeURIComponent(effectiveStoreId)}` : ''}`
+            ),
             { headers: authHdrs }
           );
           if (qRes.ok) {
@@ -350,10 +354,22 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                 const realOrderId = qData.orderId || qData.mpesaRef;
                 setMpesaReceiptNo(qData.mpesaRef);
                 setCreatedOrderId(realOrderId);
+                if (qData.airtimeStatus || qData.airtimeDispatchRef || qData.airtimeDispatchMessage) {
+                  setAirtimeDeliveryInfo({
+                    airtimeStatus: qData.airtimeStatus || null,
+                    airtimeDispatchRef: qData.airtimeDispatchRef || null,
+                    airtimeDispatchMessage: qData.airtimeDispatchMessage || null,
+                    airtimeDispatchedAmount: typeof qData.airtimeDispatchedAmount === 'number' ? qData.airtimeDispatchedAmount : null,
+                  });
+                }
                 promoteOrderId(createdOrderId, realOrderId, {
                   mpesaRef: qData.mpesaRef,
                   status: 'completed',
                   callbackConfirmed: true,
+                  airtimeStatus: qData.airtimeStatus,
+                  airtimeDispatchRef: qData.airtimeDispatchRef,
+                  airtimeDispatchMessage: qData.airtimeDispatchMessage,
+                  airtimeDispatchedAmount: qData.airtimeDispatchedAmount,
                 });
                 setOrderStage('completed');
                 onShowToast(`Payment confirmed via M-Pesa callback (${qData.mpesaRef})! ${bundle?.name || 'Package'} activated.`);
@@ -463,6 +479,10 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
     };
 
     const isAirtimeBundle = String(bundle.category || '').toLowerCase() === 'airtime';
+    if (isAirtimeBundle && (finalPrice < 5 || finalPrice > 50000)) {
+      onShowToast('Airtime amount must be between KSh 5 and KSh 50,000.');
+      return;
+    }
     const paymentMethodType: 'till' | 'paybill' = resolveEffectiveMethod(purchaseType);
     const accountRefToSend: string | null =
       paymentMethodType === 'paybill'
@@ -642,10 +662,14 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
       }
     }
 
+    const isAirtimeBundle = String(bundle.category || '').toLowerCase() === 'airtime';
+    if (isAirtimeBundle && (finalPrice < 5 || finalPrice > 50000)) {
+      onShowToast('Airtime amount must be between KSh 5 and KSh 50,000.');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
-      let ordId = createdOrderId;
-      const isAirtimeBundle = String(bundle.category || '').toLowerCase() === 'airtime';
       const mode: 'till' | 'paybill' =
         storeCapabilities?.customCredentialsEnabled && storeCapabilities.credentialMode === 'paybill'
           ? 'paybill'
@@ -662,6 +686,8 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
               : 'Airtime'
             : targetRecipient
           : null;
+      // Always create a fresh order from the input stage so changed recipient/mode never reuses a stale order
+      let ordId = orderStage === 'manual_pending' ? createdOrderId : null;
       if (!ordId) {
         ordId = await createOrder({
           customerType: user ? 'registered' : 'guest',
@@ -678,8 +704,8 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
           category: bundle.category,
           amount: finalPrice,
           discountAmount: 0,
-          storeId: bundle.storeId || currentStore?.id || null,
-          storeName: bundle.storeId ? (currentStore?.name || null) : null,
+          storeId: effectiveStoreId,
+          storeName: effectiveStoreId ? (currentStore?.name || null) : null,
         });
         setCreatedOrderId(ordId);
       }
@@ -690,15 +716,66 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
         orderId: ordId,
         paymentMethod: mode,
         payerPhone: targetPayer,
+        accountReference: accRef,
       });
       setManualPaymentInfo(manualRes);
       setActiveAccountReference(manualRes.accountReference || accRef || '');
+      setManualMpesaCode('');
       setOrderStage('manual_pending');
       onShowToast('Manual payment instructions generated. Order remains pending until Safaricom verification.');
     } catch (err: any) {
       onShowToast(err?.message || 'Unable to generate manual payment reference.');
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleVerifyManualPayment = async () => {
+    if (!createdOrderId || !manualPaymentInfo) return;
+    setIsCheckingManual(true);
+    try {
+      const cleanedCode = manualMpesaCode.trim().toUpperCase();
+      if (cleanedCode) {
+        await apiCreateManualPayment({
+          orderId: createdOrderId,
+          paymentMethod: manualPaymentInfo.paymentMethod === 'manual_till' ? 'till' : 'paybill',
+          payerPhone: activePayerPhone || undefined,
+          mpesaCode: cleanedCode,
+          accountReference: manualPaymentInfo.accountReference || activeAccountReference || null,
+        });
+      }
+      const orderSnap = await apiGetOrder<any>(createdOrderId);
+      if (orderSnap?.exists && orderSnap.order && String(orderSnap.order.status || '').toLowerCase() === 'completed') {
+        const ord = orderSnap.order;
+        const receipt = ord.mpesaRef || orderSnap.order.id || createdOrderId;
+        setMpesaReceiptNo(receipt);
+        setCreatedOrderId(ord.id || receipt);
+        if (ord.airtimeStatus || ord.airtimeDispatchRef || ord.airtimeDispatchMessage) {
+          setAirtimeDeliveryInfo({
+            airtimeStatus: ord.airtimeStatus || null,
+            airtimeDispatchRef: ord.airtimeDispatchRef || null,
+            airtimeDispatchMessage: ord.airtimeDispatchMessage || null,
+            airtimeDispatchedAmount: typeof ord.airtimeDispatchedAmount === 'number' ? ord.airtimeDispatchedAmount : null,
+          });
+        }
+        promoteOrderId(createdOrderId, ord.id || receipt, {
+          mpesaRef: receipt,
+          status: 'completed',
+          callbackConfirmed: true,
+        });
+        setOrderStage('completed');
+        onShowToast(`Payment confirmed (${receipt})!`);
+      } else {
+        onShowToast(
+          cleanedCode
+            ? 'Code recorded for verification. We will confirm automatically as soon as Safaricom posts the payment.'
+            : 'Still awaiting Safaricom confirmation. We check automatically every 10 seconds.'
+        );
+      }
+    } catch (err: any) {
+      onShowToast(err?.message || 'Unable to verify payment status right now.');
+    } finally {
+      setIsCheckingManual(false);
     }
   };
 
@@ -1106,6 +1183,34 @@ export const PurchaseModal: React.FC<PurchaseModalProps> = ({
                 <li key={idx}>{step}</li>
               ))}
             </ol>
+
+            <div className="space-y-1.5">
+              <label className="block text-[11px] font-semibold text-gray-700">
+                Optional: Enter M-Pesa Code for faster check
+              </label>
+              <div className="flex gap-1.5">
+                <input
+                  type="text"
+                  value={manualMpesaCode}
+                  onChange={(e) => setManualMpesaCode(e.target.value.toUpperCase())}
+                  placeholder="e.g. UA12BC34DE"
+                  maxLength={16}
+                  className="flex-1 px-2.5 py-2 rounded-lg border border-gray-300 text-xs font-mono font-bold uppercase text-gray-900 focus:outline-none focus:border-[#0a9f35]"
+                />
+                <button
+                  type="button"
+                  onClick={handleVerifyManualPayment}
+                  disabled={isCheckingManual}
+                  className="px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${isCheckingManual ? 'animate-spin' : ''}`} />
+                  <span>{isCheckingManual ? 'Checking' : 'Verify'}</span>
+                </button>
+              </div>
+              <p className="text-[10px] text-gray-500">
+                Payments are verified strictly against Safaricom records every 10 seconds.
+              </p>
+            </div>
 
             <div className="space-y-2">
               <button

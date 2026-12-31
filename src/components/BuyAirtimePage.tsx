@@ -17,6 +17,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useData } from '../context/DataContext';
 import {
+  apiCreateManualPayment,
   apiGetInstalipaDefaults,
   apiGetOrder,
   apiGetPublicMpesaConfig,
@@ -107,6 +108,7 @@ const TOTAL_WAIT_SECONDS = 180;
 type AirtimePageStage =
   | 'carriers'
   | 'form'
+  | 'manual_pending'
   | 'stk_waiting'
   | 'completed'
   | 'cancelled'
@@ -176,10 +178,29 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   const [airtimeDispatchRef, setAirtimeDispatchRef] = useState<string | null>(null);
   const [airtimeDispatchMessage, setAirtimeDispatchMessage] = useState<string>('');
   const [airtimeDispatchedAmount, setAirtimeDispatchedAmount] = useState<number | null>(null);
+  const [activeAccountRefDisplay, setActiveAccountRefDisplay] = useState<string>('Airtime');
+  const [manualMpesaCode, setManualMpesaCode] = useState<string>('');
+  const [manualPaymentInfo, setManualPaymentInfo] = useState<{
+    paymentId: string;
+    paymentMethod: string;
+    paybillNumber: string | null;
+    tillNumber: string | null;
+    accountReference: string | null;
+    exactAmount: number;
+    instructions: string[];
+  } | null>(null);
 
   const isCustomTillOnly = Boolean(
     storeCapabilities?.customCredentialsEnabled && storeCapabilities.credentialMode === 'till'
   );
+  const isSafaricomCarrier = selectedCarrier?.id === 'safaricom';
+  const effectiveSameNumberMode = isSafaricomCarrier && (sameNumberMode || isCustomTillOnly);
+  const resolvedAirtimePaymentMethod: 'till' | 'paybill' =
+    effectiveSameNumberMode &&
+    storeCapabilities?.customCredentialsEnabled &&
+    (storeCapabilities.credentialMode === 'till' || storeCapabilities.credentialMode === 'both')
+      ? 'till'
+      : 'paybill';
 
   useEffect(() => {
     let active = true;
@@ -310,7 +331,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
       const rec = await apiReconcilePayment({
         orderId: orderId || undefined,
         checkoutRequestId: checkoutRequestId || undefined,
-        mode: 'paybill',
+        mode: resolvedAirtimePaymentMethod,
         markDefinitiveFailure: true,
       });
       if (rec.normalizedStatus === 'completed' && rec.mpesaRef) {
@@ -441,7 +462,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
   };
 
   const pollOnce = async (forceDarajaQuery = false): Promise<boolean> => {
-    if (!orderId || stageRef.current !== 'stk_waiting') return false;
+    if (!orderId || (stageRef.current !== 'stk_waiting' && stageRef.current !== 'manual_pending')) return false;
     try {
       const orderSnap = await apiGetOrder<{
         status?: OrderStatus;
@@ -455,7 +476,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
         airtimeDispatchedAmount?: number;
       }>(orderId, checkoutRequestId || undefined).catch(() => null);
 
-      if (stageRef.current !== 'stk_waiting') return false;
+      if (stageRef.current !== 'stk_waiting' && stageRef.current !== 'manual_pending') return false;
 
       if (orderSnap?.exists && orderSnap.order) {
         const ord = orderSnap.order;
@@ -478,11 +499,13 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
       }
 
       const authHdrs = await getBackendAuthHeaders();
-      const statusUrl = checkoutRequestId
-        ? `/api/v1/payments/status/${encodeURIComponent(orderId)}?checkoutRequestId=${encodeURIComponent(checkoutRequestId)}`
-        : `/api/v1/payments/status/${encodeURIComponent(orderId)}`;
+      const statusUrl = resolveApiUrl(
+        checkoutRequestId
+          ? `/api/v1/payments/status/${encodeURIComponent(orderId)}?checkoutRequestId=${encodeURIComponent(checkoutRequestId)}`
+          : `/api/v1/payments/status/${encodeURIComponent(orderId)}`
+      );
       const stRes = await fetch(statusUrl, { headers: authHdrs });
-      if (stageRef.current !== 'stk_waiting') return false;
+      if (stageRef.current !== 'stk_waiting' && stageRef.current !== 'manual_pending') return false;
       if (stRes.ok) {
         const stData = await stRes.json().catch(() => ({}));
         if (stData.status === 'completed' && stData.callbackConfirmed && stData.mpesaRef) {
@@ -509,14 +532,10 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
       }
 
       if (forceDarajaQuery && liveGateway && checkoutRequestId) {
-        const activeQueryMode =
-          effectiveSameNumberMode &&
-          storeCapabilities?.customCredentialsEnabled &&
-          (storeCapabilities.credentialMode === 'till' || storeCapabilities.credentialMode === 'both')
-            ? 'till'
-            : 'paybill';
         const qRes = await fetch(
-          `/api/v1/payments/query-stk/${encodeURIComponent(checkoutRequestId)}?mode=${activeQueryMode}&orderId=${encodeURIComponent(orderId)}${currentStore?.id ? `&storeId=${encodeURIComponent(currentStore.id)}` : ''}`,
+          resolveApiUrl(
+            `/api/v1/payments/query-stk/${encodeURIComponent(checkoutRequestId)}?mode=${resolvedAirtimePaymentMethod}&orderId=${encodeURIComponent(orderId)}${currentStore?.id ? `&storeId=${encodeURIComponent(currentStore.id)}` : ''}`
+          ),
           { headers: authHdrs }
         );
         if (stageRef.current !== 'stk_waiting') return false;
@@ -561,26 +580,26 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
     return false;
   };
 
-  // Real-time M-Pesa + Instalipa callback polling while on circular spinner page
+  // Real-time M-Pesa + Instalipa callback polling while waiting for STK or SIM Toolkit payment
   useEffect(() => {
-    if (stage !== 'stk_waiting' || !orderId) return;
+    if ((stage !== 'stk_waiting' && stage !== 'manual_pending') || !orderId) return;
     let isMounted = true;
     let pollCount = 0;
 
     const tick = async () => {
       if (!isMounted) return;
       pollCount += 1;
-      const shouldQueryDaraja = pollCount >= 6 && pollCount % 5 === 0;
+      const shouldQueryDaraja = stage === 'stk_waiting' && pollCount >= 6 && pollCount % 5 === 0;
       await pollOnce(shouldQueryDaraja);
     };
 
     tick();
-    const pollTimer = setInterval(tick, 2000);
+    const pollTimer = setInterval(tick, stage === 'manual_pending' ? 3500 : 2000);
     return () => {
       isMounted = false;
       clearInterval(pollTimer);
     };
-  }, [stage, orderId, checkoutRequestId, liveGateway, activePaidAmount]);
+  }, [stage, orderId, checkoutRequestId, liveGateway, activePaidAmount, resolvedAirtimePaymentMethod]);
 
   const formatCountdown = (secs: number) => {
     const m = Math.floor(secs / 60);
@@ -593,15 +612,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
     Math.max(0, ((TOTAL_WAIT_SECONDS - countdown) / TOTAL_WAIT_SECONDS) * 100)
   );
 
-  const isSafaricomCarrier = selectedCarrier?.id === 'safaricom';
-  const effectiveSameNumberMode = isSafaricomCarrier && (sameNumberMode || isCustomTillOnly);
 
-  const resolvedAirtimePaymentMethod: 'till' | 'paybill' =
-    effectiveSameNumberMode &&
-    storeCapabilities?.customCredentialsEnabled &&
-    (storeCapabilities.credentialMode === 'till' || storeCapabilities.credentialMode === 'both')
-      ? 'till'
-      : 'paybill';
 
   const handlePaySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -654,6 +665,12 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
 
     const cleanRec = cleanKenyanPhone(finalRecipientRaw);
     const cleanPay = cleanKenyanPhone(finalPayerRaw);
+    const computedAccountRef =
+      resolvedAirtimePaymentMethod === 'paybill'
+        ? effectiveSameNumberMode
+          ? 'Airtime'
+          : `A${cleanRec}`
+        : null;
 
     setIsSubmitting(true);
     setFailureDetail('');
@@ -662,6 +679,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
     setAirtimeDispatchRef(null);
     setAirtimeDispatchMessage('');
     setAirtimeDispatchedAmount(numericAmount);
+    setActiveAccountRefDisplay(computedAccountRef || 'Airtime');
 
     try {
       const createdId = await createOrder({
@@ -672,7 +690,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
         recipientPhone: cleanRec,
         payerPhone: cleanPay,
         paymentMethodType: resolvedAirtimePaymentMethod,
-        accountReference: resolvedAirtimePaymentMethod === 'paybill' ? 'Airtime' : null,
+        accountReference: computedAccountRef,
         bundleId: `airtime-${selectedCarrier.id}`,
         bundleName: `${selectedCarrier.name} Airtime (KES ${numericAmount})`,
         network: selectedCarrier.name,
@@ -697,7 +715,7 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
           category: 'airtime',
           purchaseType: effectiveSameNumberMode ? 'self' : 'other',
           paymentMethodType: resolvedAirtimePaymentMethod,
-          accountReference: resolvedAirtimePaymentMethod === 'paybill' ? 'Airtime' : null,
+          accountReference: computedAccountRef,
           storeId: currentStore?.id || null,
         }),
       });
@@ -727,17 +745,147 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
       setActivePayerDisplay(cleanPay);
       setActiveRecipientDisplay(cleanRec);
       setActivePaidAmount(numericAmount);
+      setActiveAccountRefDisplay(stkData.accountReference || computedAccountRef || 'Airtime');
       navigateToConfirmationPage(selectedCarrier);
       onShowToast(
         stkData.customerMessage ||
           (resolvedAirtimePaymentMethod === 'till'
             ? `Till (${tillNumber}) STK push sent to ${maskPhoneNumber(cleanPay)}.`
-            : `Paybill (${paybillNumber}) STK push sent to ${maskPhoneNumber(cleanPay)} • Account: Airtime.`)
+            : `Paybill (${paybillNumber}) STK push sent to ${maskPhoneNumber(cleanPay)} • Account: ${stkData.accountReference || computedAccountRef || 'Airtime'}.`)
       );
     } catch (err: any) {
       onShowToast(err?.message || 'Failed to initiate airtime checkout.');
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleManualPaybillAirtime = async () => {
+    if (!selectedCarrier) {
+      onShowToast('Please select a mobile network card first.');
+      return;
+    }
+    const numericAmount = Math.round(Number(amount));
+    if (
+      !Number.isFinite(numericAmount) ||
+      numericAmount < instalipaDefaults.minAmountKes ||
+      numericAmount > instalipaDefaults.maxAmountKes
+    ) {
+      onShowToast(
+        `Airtime amount must be between KSh ${instalipaDefaults.minAmountKes} and KSh ${instalipaDefaults.maxAmountKes.toLocaleString()}.`
+      );
+      return;
+    }
+
+    const finalRecipientRaw = effectiveSameNumberMode ? singlePhone : recipientPhone;
+    const finalPayerRaw = effectiveSameNumberMode ? singlePhone : payerPhone;
+
+    if (effectiveSameNumberMode) {
+      if (!isSafaricomPhone(finalRecipientRaw)) {
+        onShowToast('Enter a valid Safaricom number first (e.g. 0712345678).');
+        return;
+      }
+    } else {
+      if (!isValidKenyanPhone(finalRecipientRaw)) {
+        onShowToast('Enter a valid recipient phone number to receive airtime.');
+        return;
+      }
+      if (!isSafaricomPhone(finalPayerRaw)) {
+        onShowToast('Enter a valid Safaricom M-Pesa paying number.');
+        return;
+      }
+    }
+
+    const cleanRec = cleanKenyanPhone(finalRecipientRaw);
+    const cleanPay = cleanKenyanPhone(finalPayerRaw);
+    const computedAccountRef = effectiveSameNumberMode ? 'Airtime' : `A${cleanRec}`;
+
+    setIsSubmitting(true);
+    setFailureDetail('');
+    setMpesaRef('');
+    setAirtimeStatus('pending');
+    setAirtimeDispatchRef(null);
+    setAirtimeDispatchMessage('');
+    setAirtimeDispatchedAmount(numericAmount);
+    setManualMpesaCode('');
+
+    try {
+      const createdId = await createOrder({
+        customerType: user ? 'registered' : 'guest',
+        userId: user?.uid || null,
+        userEmail: user?.email || null,
+        purchaseType: effectiveSameNumberMode ? 'self' : 'other',
+        recipientPhone: cleanRec,
+        payerPhone: cleanPay,
+        paymentMethodType: resolvedAirtimePaymentMethod,
+        accountReference: resolvedAirtimePaymentMethod === 'paybill' ? computedAccountRef : null,
+        bundleId: `airtime-${selectedCarrier.id}`,
+        bundleName: `${selectedCarrier.name} Airtime (KES ${numericAmount})`,
+        network: selectedCarrier.name,
+        category: 'airtime',
+        amount: numericAmount,
+        discountAmount: 0,
+        storeId: currentStore?.id || null,
+        storeName: currentStore?.name || null,
+      });
+
+      const manualRes = await apiCreateManualPayment({
+        orderId: createdId,
+        paymentMethod: resolvedAirtimePaymentMethod,
+        payerPhone: cleanPay,
+        accountReference: resolvedAirtimePaymentMethod === 'paybill' ? computedAccountRef : null,
+      });
+
+      setOrderId(createdId);
+      setCheckoutRequestId('');
+      setManualPaymentInfo(manualRes);
+      setActivePayerDisplay(cleanPay);
+      setActiveRecipientDisplay(cleanRec);
+      setActivePaidAmount(numericAmount);
+      setActiveAccountRefDisplay(manualRes.accountReference || computedAccountRef);
+      setStage('manual_pending');
+      onShowToast('Manual Paybill instructions ready. Payment will be verified automatically every 10 seconds.');
+    } catch (err: any) {
+      onShowToast(err?.message || 'Unable to generate manual Paybill instructions.');
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleVerifyManualAirtime = async () => {
+    if (!orderId || !manualPaymentInfo) return;
+    setIsCheckingNow(true);
+    try {
+      const cleanedCode = manualMpesaCode.trim().toUpperCase();
+      if (cleanedCode) {
+        await apiCreateManualPayment({
+          orderId,
+          paymentMethod: manualPaymentInfo.paymentMethod === 'manual_till' ? 'till' : 'paybill',
+          payerPhone: activePayerDisplay || undefined,
+          mpesaCode: cleanedCode,
+          accountReference: manualPaymentInfo.accountReference || activeAccountRefDisplay || null,
+        });
+      }
+      const done = await pollOnce(false);
+      if (!done) {
+        const rec = await apiReconcilePayment({
+          orderId,
+          mode: resolvedAirtimePaymentMethod,
+        }).catch(() => null);
+        if (rec?.normalizedStatus === 'completed' && rec.mpesaRef) {
+          completeAirtimePayment(orderId, rec.orderId || rec.mpesaRef, rec.mpesaRef, rec);
+        } else {
+          onShowToast(
+            cleanedCode
+              ? 'Code recorded for verification. We will confirm automatically once Safaricom posts the payment.'
+              : 'Still awaiting Safaricom confirmation. We check automatically every 10 seconds.'
+          );
+        }
+      }
+    } catch (err: any) {
+      onShowToast(err?.message || 'Unable to verify payment right now.');
+    } finally {
+      setIsCheckingNow(false);
     }
   };
 
@@ -1080,6 +1228,18 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                       </>
                     )}
                   </button>
+                  {resolvedAirtimePaymentMethod === 'paybill' && (
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={handleManualPaybillAirtime}
+                      className="w-full py-2 px-3 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-900 text-xs font-bold cursor-pointer transition-colors disabled:opacity-50"
+                    >
+                      {effectiveSameNumberMode
+                        ? `Or Pay via SIM Toolkit: Paybill ${paybillNumber} · Account: Airtime`
+                        : `Or Pay via SIM Toolkit: Paybill ${paybillNumber} · Account: A${cleanKenyanPhone(recipientPhone) || '07xxxxxxxx'}`}
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={navigateToCarrierGrid}
@@ -1089,6 +1249,104 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                   </button>
                 </div>
               </form>
+            )}
+
+            {/* STAGE: MANUAL SIM TOOLKIT PAYBILL INSTRUCTIONS */}
+            {stage === 'manual_pending' && manualPaymentInfo && (
+              <div className="p-4 sm:p-5 space-y-3">
+                <div className="text-center space-y-1">
+                  <span className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800">
+                    Pending Safaricom Verification
+                  </span>
+                  <h3 className="text-base font-bold text-gray-900">
+                    Pay via M-Pesa SIM Toolkit
+                  </h3>
+                  <p className="text-xs text-gray-600">
+                    Airtime goes to <strong className="font-mono text-gray-900">{maskPhoneNumber(activeRecipientDisplay)}</strong> immediately once confirmed.
+                  </p>
+                </div>
+
+                <div className="bg-gray-50 border border-gray-200 rounded-xl p-3 text-xs space-y-2">
+                  {manualPaymentInfo.paybillNumber && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-gray-600 font-medium">Paybill Business No</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(manualPaymentInfo.paybillNumber!);
+                          onShowToast('Paybill copied!');
+                        }}
+                        className="font-mono font-bold text-gray-900 bg-white border border-gray-200 px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>{manualPaymentInfo.paybillNumber}</span>
+                        <Copy className="w-3 h-3 text-gray-400" />
+                      </button>
+                    </div>
+                  )}
+                  {manualPaymentInfo.accountReference && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-gray-600 font-medium">Account Number</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          navigator.clipboard.writeText(manualPaymentInfo.accountReference!);
+                          onShowToast('Account number copied!');
+                        }}
+                        className="font-mono font-bold text-sky-900 bg-sky-50 border border-sky-200 px-2 py-0.5 rounded flex items-center gap-1 cursor-pointer"
+                      >
+                        <span>{manualPaymentInfo.accountReference}</span>
+                        <Copy className="w-3 h-3 text-sky-600" />
+                      </button>
+                    </div>
+                  )}
+                  <div className="flex items-center justify-between pt-1 border-t border-gray-200">
+                    <span className="text-gray-600 font-medium">Exact Amount</span>
+                    <span className="font-bold text-[#0a9f35]">KSh {manualPaymentInfo.exactAmount.toLocaleString()}</span>
+                  </div>
+                </div>
+
+                <ol className="text-[11px] text-gray-700 space-y-1 bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 list-decimal list-inside">
+                  {manualPaymentInfo.instructions.map((step, idx) => (
+                    <li key={idx}>{step}</li>
+                  ))}
+                </ol>
+
+                <div className="space-y-1.5">
+                  <label className="block text-[11px] font-semibold text-gray-700">
+                    Optional: Enter M-Pesa Code for faster check
+                  </label>
+                  <div className="flex gap-1.5">
+                    <input
+                      type="text"
+                      value={manualMpesaCode}
+                      onChange={(e) => setManualMpesaCode(e.target.value.toUpperCase())}
+                      placeholder="e.g. UA12BC34DE"
+                      maxLength={16}
+                      className="flex-1 px-2.5 py-2 rounded-lg border border-gray-300 text-xs font-mono font-bold uppercase text-gray-900 focus:outline-none focus:border-[#0a9f35]"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleVerifyManualAirtime}
+                      disabled={isCheckingNow}
+                      className="px-3 py-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-bold cursor-pointer disabled:opacity-60 flex items-center gap-1"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${isCheckingNow ? 'animate-spin' : ''}`} />
+                      <span>{isCheckingNow ? 'Checking' : 'Check'}</span>
+                    </button>
+                  </div>
+                  <p className="text-[10px] text-gray-500">
+                    Auto-checking Safaricom records every 10 seconds. No refresh needed.
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={resetToForm}
+                  className="w-full py-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-xs font-semibold text-gray-700 cursor-pointer"
+                >
+                  Back to Airtime Form
+                </button>
+              </div>
             )}
 
             {/* STAGE: CONFIRMATION SPINNER */}
@@ -1145,7 +1403,9 @@ export const BuyAirtimePage: React.FC<BuyAirtimePageProps> = ({ onBack, onShowTo
                   <div className="flex justify-between">
                     <span className="text-gray-500">Channel</span>
                     <span className="font-mono font-semibold text-gray-900">
-                      {resolvedAirtimePaymentMethod === 'till' ? `Till ${tillNumber}` : `Paybill ${paybillNumber} · Airtime`}
+                      {resolvedAirtimePaymentMethod === 'till'
+                        ? `Till ${tillNumber}`
+                        : `Paybill ${paybillNumber} · ${activeAccountRefDisplay || 'Airtime'}`}
                     </span>
                   </div>
                   <div className="flex justify-between">
