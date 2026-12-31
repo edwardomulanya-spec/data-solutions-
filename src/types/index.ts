@@ -100,6 +100,7 @@ export interface Bundle {
   active: boolean;
   order?: number;
   storeId?: string | null;
+  storeSlug?: string | null;
   storeOwnerUid?: string | null;
   // Availability Time Feature
   availabilityType?: AvailabilityType; // 'always' | 'daily_window' | 'custom'

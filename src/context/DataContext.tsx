@@ -58,6 +58,7 @@ import {
   upsertAccountLookup,
   removeAccountLookup,
 } from '../lib/identityUtils';
+import { doesOfferBelongToStore, isMainStoreOffer } from '../lib/storeOfferScope';
 
 export const DEFAULT_EXTERNAL_SYNC: ExternalSyncConfig = {
   enabled: false,
@@ -2071,15 +2072,22 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const currentStore = activeStoreSlug
-    ? stores.find((s) => s.slug === activeStoreSlug || s.id === activeStoreSlug) || null
+  const normalizedActiveStoreKey = activeStoreSlug ? activeStoreSlug.trim().toLowerCase() : '';
+  const currentStore = normalizedActiveStoreKey && normalizedActiveStoreKey !== 'main'
+    ? stores.find(
+        (s) =>
+          (s.slug || '').trim().toLowerCase() === normalizedActiveStoreKey ||
+          (s.id || '').trim().toLowerCase() === normalizedActiveStoreKey
+      ) || null
     : null;
 
-  // Only show bundles that have been added by the admin manually in Firestore or store owner
-  // When a store is visited via ?store=slug, show only that store's custom products (blank when first created!)
-  const activeBundles = currentStore
-    ? bundles.filter((b) => b.storeId === currentStore.id)
-    : bundles.filter((b) => !b.storeId || b.storeId === 'main');
+  // Strictly show only offers owned by the active store (never leak other stores' or main store offers)
+  const isViewingSubStore = Boolean(normalizedActiveStoreKey && normalizedActiveStoreKey !== 'main');
+  const activeBundles = isViewingSubStore
+    ? currentStore
+      ? bundles.filter((b) => doesOfferBelongToStore(b, currentStore))
+      : []
+    : bundles.filter((b) => isMainStoreOffer(b));
 
   // Combined active reviews: if firestore has loaded reviews, use them; else fallback to defaults
   const displayReviews: Review[] = (reviewsLoaded && reviews.length > 0)

@@ -29,6 +29,7 @@ import {
   sanitizeSafeCatalogOrImageUrl,
   sanitizeSafeExternalUrl,
 } from '../lib/securityUtils';
+import { doesOfferBelongToStore, isMainStoreOffer } from '../lib/storeOfferScope';
 
 interface BundleMarketplaceProps {
   onSelectBundle: (bundle: Bundle, mode?: 'self' | 'other') => void;
@@ -48,6 +49,7 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
     siteSettings,
     subscriptionPlans,
     setActiveStoreSlug,
+    activeStoreSlug,
     getBundleRatingSummary,
     currentStore,
     loading,
@@ -116,12 +118,14 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
     (currentStore.subscription?.expiresAt && new Date(currentStore.subscription.expiresAt).getTime() < Date.now())
   );
 
-  // Filter store-specific or main-store bundles
+  // Strictly display only offers owned by the currently open store (never show another store's offers)
+  const normalizedStoreSlug = activeStoreSlug ? activeStoreSlug.trim().toLowerCase() : '';
+  const isViewingSubStore = Boolean(normalizedStoreSlug && normalizedStoreSlug !== 'main');
   const baseStoreBundles = bundles.filter((b) => {
-    if (currentStore) {
-      return b.storeId === currentStore.id;
+    if (isViewingSubStore) {
+      return currentStore ? doesOfferBelongToStore(b, currentStore) : false;
     }
-    return !b.storeId || b.storeId === 'main';
+    return isMainStoreOffer(b);
   });
 
   // Helper to match offer category
@@ -398,7 +402,7 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
       )}
 
       {/* Loading or Blank State when No Offers */}
-      {loading && baseStoreBundles.length === 0 ? (
+      {(loading || (isViewingSubStore && !currentStore)) && baseStoreBundles.length === 0 ? (
         <div className="bg-white rounded-2xl p-10 sm:p-14 border border-gray-200 text-center w-full my-6 shadow-xs space-y-3">
           <div className="w-10 h-10 rounded-full border-3 border-emerald-200 border-t-[#0a9f35] animate-spin mx-auto" />
           <p className="text-sm font-bold text-gray-700">Loading available offers...</p>

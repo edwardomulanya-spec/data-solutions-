@@ -68,6 +68,7 @@ import {
   StoreDetailsData,
   SalesReportData,
 } from '../lib/pdfGenerator';
+import { doesOfferBelongToStore, isMainStoreOffer } from '../lib/storeOfferScope';
 import { UnifiedAccountSettingsPanel } from './UnifiedAccountSettingsPanel';
 import {
   X,
@@ -853,7 +854,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
   };
 
   const openStoreCommissionModal = (store: Store) => {
-    const storeOffers = allBundles.filter((b) => b.storeId === store.id);
+    const storeOffers = allBundles.filter((b) => doesOfferBelongToStore(b, store));
     const drafts: Record<string, string> = {};
     storeOffers.forEach((b) => {
       drafts[b.id] = String(b.commission ?? 0);
@@ -1766,8 +1767,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
 
   const adminOfferPool = allBundles.length > 0 ? allBundles : bundles;
   const filteredAdminBundles = adminOfferPool.filter((b) => {
-    if (bundleScopeFilter === 'main' && b.storeId && b.storeId !== 'main') return false;
-    if (bundleScopeFilter === 'stores' && (!b.storeId || b.storeId === 'main')) return false;
+    if (bundleScopeFilter === 'main' && !isMainStoreOffer(b)) return false;
+    if (bundleScopeFilter === 'stores' && isMainStoreOffer(b)) return false;
     if (bundleCategoryFilter !== 'all' && b.category !== bundleCategoryFilter) return false;
     if (bundleSearch.trim()) {
       const q = bundleSearch.toLowerCase();
@@ -9506,7 +9507,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
                 const fee = Number(planObj?.price ?? commissionModalStore.subscription?.monthlyFee ?? commissionModalStore.subscription?.price ?? 0);
                 const isPaid = fee > 0;
                 const sharePct = isPaid ? 100 : 50;
-                const storeProducts = allBundles.filter((b) => b.storeId === commissionModalStore.id);
+                const storeProducts = allBundles.filter((b) => doesOfferBelongToStore(b, commissionModalStore));
 
                 return (
                   <>

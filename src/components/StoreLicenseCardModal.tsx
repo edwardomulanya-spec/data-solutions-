@@ -18,6 +18,7 @@ import {
   getMainStoreLicenseData,
   getStoreLicenseData,
 } from '../lib/pdfGenerator';
+import { doesOfferBelongToStore, isMainStoreOffer } from '../lib/storeOfferScope';
 
 interface StoreLicenseCardModalProps {
   licenseTarget: string; // 'main' | 'MAIN-HUB-001' | store slug | store id | storeNumber
@@ -110,9 +111,9 @@ export const StoreLicenseCardModal: React.FC<StoreLicenseCardModalProps> = ({
   };
 
   const storeBundlesCount = isMainStore
-    ? bundles.filter((b) => !b.storeId).length
+    ? bundles.filter((b) => isMainStoreOffer(b)).length
     : matchedStore
-    ? bundles.filter((b) => b.storeId === matchedStore.id).length
+    ? bundles.filter((b) => doesOfferBelongToStore(b, matchedStore)).length
     : 0;
 
   // Build masked sensitive details list (strict format: first 3 + ******** + last 3 or 2)

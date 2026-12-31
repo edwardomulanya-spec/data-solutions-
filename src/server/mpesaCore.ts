@@ -44,6 +44,10 @@ import {
   updateFirebasePasswordViaIdToken,
 } from './authVerifier.js';
 import {
+  doesOfferBelongToStore,
+  isMainStoreOffer,
+} from '../lib/storeOfferScope.js';
+import {
   SYSTEM_SENDER_EMAIL,
   SYSTEM_SMTP_HOST,
   SYSTEM_SMTP_PORT,
@@ -6919,9 +6923,9 @@ export async function handleApiV1Request(
       try {
         let storeDocs: Array<{ id: string; data: any }> = [];
         try {
-          storeDocs = await dbQueryCollection('stores', { limitCount: 2000 }, firebaseToken);
+          storeDocs = await dbQueryCollection('stores', { fetchAll: true }, firebaseToken);
         } catch {
-          storeDocs = await dbQueryCollection('stores', { limitCount: 2000 });
+          storeDocs = await dbQueryCollection('stores', { fetchAll: true });
         }
         const stores = storeDocs
           .map((d) => ({ ...d.data, id: d.id }))
@@ -7088,9 +7092,9 @@ export async function handleApiV1Request(
 
       let dbDocs: Array<{ id: string; data: any }> = [];
       try {
-        dbDocs = await dbQueryCollection('bundles', { limitCount: 5000 }, firebaseToken);
+        dbDocs = await dbQueryCollection('bundles', { fetchAll: true }, firebaseToken);
       } catch {
-        dbDocs = await dbQueryCollection('bundles', { limitCount: 5000 });
+        dbDocs = await dbQueryCollection('bundles', { fetchAll: true });
       }
       let filtered = dbDocs.map((d) => ({ id: d.id, ...d.data }));
       filtered.sort((a: any, b: any) => (a.order ?? 99) - (b.order ?? 99));
@@ -7099,10 +7103,27 @@ export async function handleApiV1Request(
         filtered = filtered.filter((b: any) => b.active !== false);
       }
       if (storeIdFilter && storeIdFilter !== 'all') {
-        if (storeIdFilter === 'main') {
-          filtered = filtered.filter((b: any) => !b.storeId || b.storeId === 'main');
+        if (storeIdFilter.toLowerCase() === 'main') {
+          filtered = filtered.filter((b: any) => isMainStoreOffer(b));
         } else {
-          filtered = filtered.filter((b: any) => b.storeId === storeIdFilter);
+          let targetStore: { id: string; slug?: string | null } = { id: storeIdFilter, slug: storeIdFilter };
+          try {
+            const storeSnap = await dbGetDoc('stores', storeIdFilter, firebaseToken).catch(() => ({ exists: false, id: storeIdFilter, data: null }));
+            if (storeSnap.exists && storeSnap.data) {
+              targetStore = { id: storeSnap.id, slug: storeSnap.data.slug || null };
+            } else {
+              const allStores = await dbQueryCollection('stores', { fetchAll: true }).catch(() => [] as Array<{ id: string; data: any }>);
+              const bySlug = allStores.find(
+                (st) =>
+                  st.id === storeIdFilter ||
+                  String(st.data?.slug || '').toLowerCase() === storeIdFilter.toLowerCase()
+              );
+              if (bySlug) {
+                targetStore = { id: bySlug.id, slug: bySlug.data?.slug || null };
+              }
+            }
+          } catch {}
+          filtered = filtered.filter((b: any) => doesOfferBelongToStore(b, targetStore));
         }
       }
       if (network && network !== 'all') {
@@ -7182,6 +7203,7 @@ export async function handleApiV1Request(
         featured: Boolean(body?.featured),
         order: typeof body?.order === 'number' ? body.order : 99,
         storeId: body?.storeId && body.storeId !== 'main' ? String(body.storeId).slice(0, 128) : null,
+        storeSlug: body?.storeSlug && body.storeId && body.storeId !== 'main' ? String(body.storeSlug).slice(0, 128) : null,
         storeOwnerUid: body?.storeOwnerUid ? String(body.storeOwnerUid).slice(0, 128) : caller.uid,
         commission:
           caller.isSuperAdmin && body?.commission !== undefined && body?.commission !== null
@@ -7221,10 +7243,10 @@ export async function handleApiV1Request(
       const caller = await requireCaller(firebaseToken);
       const body = await parseBody(req);
       const scope = String(body?.scope || 'main').trim();
-      const docs = await dbQueryCollection('bundles', {}, firebaseToken);
+      const docs = await dbQueryCollection('bundles', { fetchAll: true }, firebaseToken);
       const targets = docs.filter((d) => {
         if (scope === 'all') return true;
-        if (scope === 'main') return !d.data?.storeId || d.data?.storeId === 'main';
+        if (scope === 'main') return isMainStoreOffer(d.data);
         return d.data?.storeId === scope;
       });
       await Promise.all(targets.map((d) => dbDeleteDoc('bundles', d.id, firebaseToken)));

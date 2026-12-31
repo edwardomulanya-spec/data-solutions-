@@ -39,6 +39,7 @@ export interface FsQueryOptions {
   orderByField?: string;
   orderByDir?: 'asc' | 'desc';
   limitCount?: number;
+  fetchAll?: boolean;
 }
 
 const requestAuthStorage = new AsyncLocalStorage<RequestAuthContext>();
@@ -403,14 +404,15 @@ export async function fsGetDoc(
 
 export async function fsListDocs(
   collection: string,
-  options: { pageSize?: number; orderBy?: string } = {},
+  options: { pageSize?: number; orderBy?: string; fetchAll?: boolean } = {},
   bearerToken?: string | null
 ): Promise<Array<{ id: string; data: Record<string, any> }>> {
-  const pageSize = Math.max(1, Math.min(5000, Number(options.pageSize || 500)));
   const structuredQuery: Record<string, any> = {
     from: [{ collectionId: collection }],
-    limit: pageSize,
   };
+  if (!options.fetchAll) {
+    structuredQuery.limit = Math.max(1, Math.min(5000, Number(options.pageSize || 500)));
+  }
 
   if (options.orderBy && typeof options.orderBy === 'string') {
     const parts = options.orderBy.trim().split(/\s+/);
@@ -459,12 +461,12 @@ export async function fsRunQuery(
   const limitCount = options.limitCount ? Math.max(1, Math.min(5000, Number(options.limitCount))) : 500;
 
   if (filters.length === 0 && !options.orderByField) {
-    return fsListDocs(collection, { pageSize: limitCount }, bearerToken);
+    return fsListDocs(collection, { pageSize: limitCount, fetchAll: options.fetchAll }, bearerToken);
   }
 
   const structuredQuery: Record<string, any> = {
     from: [{ collectionId: collection }],
-    limit: limitCount,
+    ...(options.fetchAll ? {} : { limit: limitCount }),
   };
 
   const restFilters = filters

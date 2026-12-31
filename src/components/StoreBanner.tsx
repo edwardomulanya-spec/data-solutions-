@@ -60,6 +60,7 @@ import {
   WalletTransaction,
 } from '../types';
 import { getStoreTheme, STORE_THEME_LIST } from '../lib/storeThemes';
+import { doesOfferBelongToStore } from '../lib/storeOfferScope';
 import {
   generatePaymentReceiptPdf,
   generateStoreDetailsPdf,
@@ -928,8 +929,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
   // Filter orders for this specific store
   const storeOrders = orders.filter((o) => o.storeId === currentStore.id);
 
-  // Filter bundles for this specific store
-  const storeBundles = bundles.filter((b) => b.storeId === currentStore.id);
+  // Filter bundles owned strictly by this specific store
+  const storeBundles = bundles.filter((b) => doesOfferBelongToStore(b, currentStore));
 
   // --- PRODUCT PACKAGE FORM HANDLERS (Identical to Main Store) ---
   const handleOpenAddProduct = () => {
@@ -988,6 +989,7 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
         dailyUnavailableEnd: editingProduct.availabilityType === 'daily_window' ? (editingProduct.dailyUnavailableEnd || '15:00') : null,
         active: editingProduct.active ?? true,
         storeId: currentStore.id,
+        storeSlug: currentStore.slug,
         storeOwnerUid: currentStore.ownerUid,
       });
 
