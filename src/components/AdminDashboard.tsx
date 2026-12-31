@@ -741,7 +741,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({ isOpen, onClose,
   };
 
   useEffect(() => {
-    if (isOpen && isAdmin) {
+    if (isOpen && isAdmin && allUsers.length === 0 && !usersLoading && !usersError) {
       refreshAdminData();
     }
   }, [isOpen, isAdmin]);

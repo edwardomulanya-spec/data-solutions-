@@ -50,6 +50,7 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
     setActiveStoreSlug,
     getBundleRatingSummary,
     currentStore,
+    loading,
   } = useData();
 
   const storeTheme = getStoreTheme(currentStore?.theme);
@@ -396,8 +397,13 @@ export const BundleMarketplace: React.FC<BundleMarketplaceProps> = ({
         </div>
       )}
 
-      {/* System Blank State when No Offers */}
-      {baseStoreBundles.length === 0 ? (
+      {/* Loading or Blank State when No Offers */}
+      {loading && baseStoreBundles.length === 0 ? (
+        <div className="bg-white rounded-2xl p-10 sm:p-14 border border-gray-200 text-center w-full my-6 shadow-xs space-y-3">
+          <div className="w-10 h-10 rounded-full border-3 border-emerald-200 border-t-[#0a9f35] animate-spin mx-auto" />
+          <p className="text-sm font-bold text-gray-700">Loading available offers...</p>
+        </div>
+      ) : baseStoreBundles.length === 0 ? (
         <div className="bg-white rounded-2xl p-10 sm:p-14 border border-gray-200 text-center w-full my-6 shadow-xs space-y-4">
           <div className="w-16 h-16 rounded-2xl bg-emerald-50 text-[#0a9f35] border border-emerald-100 flex items-center justify-center mx-auto">
             <Package className="w-8 h-8" />

@@ -6917,7 +6917,12 @@ export async function handleApiV1Request(
     // 1b. Direct Public Stores List Endpoint (GET /api/stores or /api/v1/stores)
     if (pathname === '/api/v1/stores' && req.method === 'GET') {
       try {
-        const storeDocs = await dbQueryCollection('stores', {}, firebaseToken);
+        let storeDocs: Array<{ id: string; data: any }> = [];
+        try {
+          storeDocs = await dbQueryCollection('stores', { limitCount: 2000 }, firebaseToken);
+        } catch {
+          storeDocs = await dbQueryCollection('stores', { limitCount: 2000 });
+        }
         const stores = storeDocs
           .map((d) => ({ ...d.data, id: d.id }))
           .sort((a: any, b: any) => {
@@ -7081,7 +7086,12 @@ export async function handleApiV1Request(
       const storeIdFilter = searchParams.get('storeId');
       const search = (searchParams.get('search') || '').trim().toLowerCase();
 
-      const dbDocs = await dbQueryCollection('bundles', {}, firebaseToken);
+      let dbDocs: Array<{ id: string; data: any }> = [];
+      try {
+        dbDocs = await dbQueryCollection('bundles', { limitCount: 5000 }, firebaseToken);
+      } catch {
+        dbDocs = await dbQueryCollection('bundles', { limitCount: 5000 });
+      }
       let filtered = dbDocs.map((d) => ({ id: d.id, ...d.data }));
       filtered.sort((a: any, b: any) => (a.order ?? 99) - (b.order ?? 99));
 
@@ -7361,11 +7371,11 @@ export async function handleApiV1Request(
       const firebaseSync = null;
       let userDocs: Array<{ id: string; data: any }> = [];
       try {
-        userDocs = await dbQueryCollection('users', {}, firebaseToken);
+        userDocs = await dbQueryCollection('users', { limitCount: 2000 }, firebaseToken);
       } catch (err: any) {
         console.warn('[admin/users] Token query on users collection failed, trying fallback read:', err?.message || err);
         try {
-          userDocs = await dbQueryCollection('users', {});
+          userDocs = await dbQueryCollection('users', { limitCount: 2000 });
         } catch (innerErr) {
           console.error('[admin/users] Fallback read on users collection also failed:', innerErr);
           userDocs = [];

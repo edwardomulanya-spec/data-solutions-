@@ -8,7 +8,6 @@ import { AuthModal } from './components/AuthModal';
 import { MemberDashboard } from './components/MemberDashboard';
 import { AdminDashboard } from './components/AdminDashboard';
 import { Footer } from './components/Footer';
-import { SplashLoader } from './components/SplashLoader';
 import { StoreBanner } from './components/StoreBanner';
 import { StoreLicenseCardModal } from './components/StoreLicenseCardModal';
 import { BuyAirtimePage } from './components/BuyAirtimePage';
@@ -23,8 +22,6 @@ const MainApp: React.FC = () => {
   const initialLicenseParam =
     typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('license') : null;
 
-  // 6-second green splash loader on site opening (skip when scanning a License QR ?license=...)
-  const [isLoadingOffers, setIsLoadingOffers] = useState<boolean>(!initialLicenseParam);
   const [activeLicenseTarget, setActiveLicenseTarget] = useState<string | null>(initialLicenseParam);
 
   // Modals state
@@ -312,15 +309,11 @@ const MainApp: React.FC = () => {
         isSuperAdminIdentity(user))
   );
 
+  const isWhiteStoreTheme = Boolean(currentStore && (currentStore.theme || 'white') === 'white');
+
   return (
     <>
-      {isLoadingOffers && (
-        <SplashLoader
-          durationSeconds={6}
-          onComplete={() => setIsLoadingOffers(false)}
-        />
-      )}
-      <div className="min-h-screen flex flex-col bg-[#f7f9fc]">
+      <div className={`min-h-screen flex flex-col ${isWhiteStoreTheme ? 'bg-white' : 'bg-[#f7f9fc]'}`}>
 
         {/* Super Admin Store Inspection Banner (Active when super admin is inspecting any store outside Admin Hub) */}
         {canAccessAdmin && searchedStore && !showingAdminPage && (

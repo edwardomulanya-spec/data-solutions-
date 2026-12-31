@@ -649,7 +649,7 @@
         "contactPhone": { "type": "string", "maxLength": 30 },
         "ownerUid": { "type": "string", "maxLength": 128 },
         "ownerEmail": { "type": "string", "maxLength": 128 },
-        "theme": { "type": "string", "enum": ["emerald", "sapphire", "crimson", "obsidian", "amber", "amethyst", "slate"] },
+        "theme": { "type": "string", "enum": ["white", "emerald", "sapphire", "crimson", "obsidian", "amber", "amethyst", "slate"] },
         "active": { "type": "boolean" },
         "verified": { "type": "boolean" }
       },

@@ -2011,8 +2011,8 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
 
       {/* Notice when Store starts completely blank */}
       {storeBundles.length === 0 && !isExpired && (
-        <div className={`${isWhite ? 'bg-emerald-50 border-t border-emerald-100 text-emerald-800' : 'bg-emerald-950/90 border-t border-emerald-900/60 text-emerald-200'} py-2.5 px-4 text-center text-xs flex items-center justify-center gap-2`}>
-          <Package className={`w-4 h-4 ${isWhite ? 'text-emerald-600' : 'text-emerald-400'}`} />
+        <div className={`${isWhite ? 'bg-gray-50 border-t border-gray-200 text-gray-700' : 'bg-emerald-950/90 border-t border-emerald-900/60 text-emerald-200'} py-2.5 px-4 text-center text-xs flex items-center justify-center gap-2`}>
+          <Package className={`w-4 h-4 ${isWhite ? 'text-gray-600' : 'text-emerald-400'}`} />
           <span>
             {currentStore.name} is currently blank with zero active offers.
             {canManageBundles ? ' Click "Add Product" above to add your own packages and set your own prices!' : ' Please check back soon as the store owner adds offers!'}
@@ -2894,8 +2894,12 @@ export const StoreBanner: React.FC<StoreBannerProps> = ({
                 <div className="flex items-center gap-2">
                   <span className="text-gray-500 font-bold text-[11px]">Selected Store Theme:</span>
                   <span
-                    className="px-2.5 py-1 rounded-md font-black text-white text-[11px] shadow-2xs"
-                    style={{ backgroundColor: getStoreTheme(editTheme).primaryColor }}
+                    className={`px-2.5 py-1 rounded-md font-black text-[11px] shadow-2xs ${
+                      editTheme === 'white'
+                        ? 'bg-white text-gray-900 border border-gray-300'
+                        : 'text-white'
+                    }`}
+                    style={editTheme === 'white' ? undefined : { backgroundColor: getStoreTheme(editTheme).primaryColor }}
                   >
                     {getStoreTheme(editTheme).name}
                   </span>

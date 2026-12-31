@@ -230,8 +230,15 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const canManageOrders = isAdmin || hasPermission('manage_orders') || hasPermission('view_analytics');
   const canApproveUsers = isAdmin || hasPermission('approve_users');
 
+  const canViewAllReviewsRef = useRef(canViewAllReviews);
+  canViewAllReviewsRef.current = canViewAllReviews;
+  const isAdminRef = useRef(isAdmin);
+  isAdminRef.current = isAdmin;
+  const lastPrivateSyncKeyRef = useRef<string | null>(null);
+
   const syncPublicData = useCallback(async () => {
     try {
+      const viewAllReviews = canViewAllReviewsRef.current;
       const [
         generalRes,
         extSyncRes,
@@ -245,12 +252,12 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
         apiGetDoc<ExternalSyncConfig>('site_settings', 'external_sync', false),
         apiGetOffers<Bundle>({ includeInactive: true, storeId: 'all' }),
         apiQueryCollection<RoleDefinition>('roles', {}, false),
-        apiQueryCollection<Store>('stores', {}, false),
+        apiQueryCollection<Store>('stores', { limitCount: 2000 }, false),
         apiQueryCollection<SubscriptionPlanItem>('subscription_plans', {}, false),
         apiQueryCollection<Review>(
           'reviews',
-          canViewAllReviews ? {} : { filters: [{ field: 'hidden', op: '==', value: false }] },
-          canViewAllReviews
+          viewAllReviews ? { limitCount: 1000 } : { filters: [{ field: 'hidden', op: '==', value: false }], limitCount: 1000 },
+          viewAllReviews
         ),
       ]);
 
@@ -329,7 +336,7 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       setLoading(false);
     }
-  }, [canViewAllReviews, isAdmin, user?.uid]);
+  }, []);
 
   const syncOrdersAndPrivateData = useCallback(
     async (storesSnapshot?: Store[]) => {
@@ -410,15 +417,23 @@ export const DataProvider: React.FC<{ children: React.ReactNode }> = ({ children
     [user, userProfile?.email, isAdmin, canManageOrders, canApproveUsers]
   );
 
-  // Sync public collections once on load
+  // Sync public collections strictly once on initial mount (manual browser refresh reloads fresh data)
   useEffect(() => {
     syncPublicData();
   }, [syncPublicData]);
 
-  // Sync authenticated collections once on load / user change
+  // Sync authenticated collections once per signed-in identity/role change
   useEffect(() => {
+    if (!user?.uid) {
+      lastPrivateSyncKeyRef.current = null;
+      syncOrdersAndPrivateData();
+      return;
+    }
+    const key = `${user.uid}:${isAdmin ? '1' : '0'}:${canManageOrders ? '1' : '0'}:${canApproveUsers ? '1' : '0'}`;
+    if (lastPrivateSyncKeyRef.current === key) return;
+    lastPrivateSyncKeyRef.current = key;
     syncOrdersAndPrivateData();
-  }, [user, syncOrdersAndPrivateData]);
+  }, [user?.uid, isAdmin, canManageOrders, canApproveUsers, syncOrdersAndPrivateData]);
 
   const refreshAdminData = useCallback(async () => {
     await Promise.allSettled([syncPublicData(), syncOrdersAndPrivateData()]);

@@ -406,7 +406,7 @@ export async function fsListDocs(
   options: { pageSize?: number; orderBy?: string } = {},
   bearerToken?: string | null
 ): Promise<Array<{ id: string; data: Record<string, any> }>> {
-  const pageSize = Math.max(1, Math.min(500, Number(options.pageSize || 100)));
+  const pageSize = Math.max(1, Math.min(5000, Number(options.pageSize || 500)));
   const structuredQuery: Record<string, any> = {
     from: [{ collectionId: collection }],
     limit: pageSize,
@@ -456,7 +456,7 @@ export async function fsRunQuery(
   bearerToken?: string | null
 ): Promise<Array<{ id: string; data: Record<string, any> }>> {
   const filters = Array.isArray(options.filters) ? options.filters : [];
-  const limitCount = options.limitCount ? Math.max(1, Math.min(500, Number(options.limitCount))) : 200;
+  const limitCount = options.limitCount ? Math.max(1, Math.min(5000, Number(options.limitCount))) : 500;
 
   if (filters.length === 0 && !options.orderByField) {
     return fsListDocs(collection, { pageSize: limitCount }, bearerToken);
